@@ -48,10 +48,11 @@ export interface Marks {
 
 /**
  * The context menu of a row, as the mockup draws it: the command that stops a Foreign process, the port, the command
- * line of a Job, the logs command, the command that restarts a Service, then, after a separator, Stop when `stop` is
- * given, which a Service or an Isolated Compose service that runs has, and Mark as Seen or Mark as Unseen when the row
- * is a failure, which `marks` says. Stop shows `⌘.`, the key of the Stop of the Actions menu: the line names that item
- * and Rust reads the key from it, so the 2 cannot drift. The key only shows here, the menu bar acts on it.
+ * line of a Job, the logs command, the command that restarts a Service, or starts it when it never ran, then, after a
+ * separator, Stop when `stop` is given, which a Service or an Isolated Compose service that runs has, and Mark as Seen
+ * or Mark as Unseen when the row is a failure, which `marks` says. Stop shows `⌘.`, the key of the Stop of the Actions
+ * menu: the line names that item and Rust reads the key from it, so the 2 cannot drift. The key only shows here, the
+ * menu bar acts on it.
  */
 export function rowMenu(
   selected: Selected,
@@ -73,7 +74,10 @@ export function rowMenu(
   if (logs !== null) {
     lines.push(copy("Copy Logs Command", logs));
   }
-  if (selected.kind === "service") {
+  // A Service that never ran has nothing to restart, its command starts it.
+  if (selected.kind === "service" && selected.service.state === "stopped") {
+    lines.push(copy("Copy Up Command", inWorktree(selected.worktree.path, ["up", selected.service.service])));
+  } else if (selected.kind === "service") {
     lines.push(
       copy("Copy Restart Command", inWorktree(selected.worktree.path, ["restart", selected.service.service])),
     );

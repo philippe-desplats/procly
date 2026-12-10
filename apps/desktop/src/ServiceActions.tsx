@@ -16,6 +16,7 @@ export function ServiceActions({
   cwd,
   running,
   restartable,
+  neverStarted = false,
   onChanged,
 }: {
   name: string;
@@ -24,6 +25,8 @@ export function ServiceActions({
   running: boolean;
   /** Whether the Daemon holds the environment a Restart replays, `false` when the status does not tell. */
   restartable: boolean;
+  /** Whether the Service is declared and has no row of its own, so that the command to copy starts it with `up`. */
+  neverStarted?: boolean;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -84,7 +87,7 @@ export function ServiceActions({
           </button>
         ) : null}
       </div>
-      {restartable ? null : <CopyBox text={commandIn(cwd, `restart ${name}`)} />}
+      {restartable ? null : <CopyBox text={commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`)} />}
       {error === null ? null : (
         <p role="alert" className="error">
           {error}

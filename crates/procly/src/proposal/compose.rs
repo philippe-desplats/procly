@@ -279,7 +279,7 @@ fn unread_variable(mapping: &Value) -> Option<String> {
 /// default, one sentence per variable.
 fn unread_ports(name: &str, service: &Value) -> Vec<String> {
     // The sentence is written in a TOML comment, which a line break in the name would end.
-    let name = name.replace(char::is_control, " ");
+    let name = super::single_line(name);
     let mut sentences = Vec::new();
     for variable in port_entries(service).filter_map(unread_variable) {
         let sentence =

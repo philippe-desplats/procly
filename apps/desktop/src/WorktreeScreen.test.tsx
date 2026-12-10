@@ -529,6 +529,53 @@ describe("the Worktree screen", () => {
     expect(calls.map((call) => call.command)).not.toContain("restart_service");
   });
 
+  it("draws a declared Service that never ran muted, with no Stop and as no failure, and offers its up command", async () => {
+    const [repository] = scene.response === "status" ? scene.repositories : [];
+    const [worktree] = repository?.worktrees ?? [];
+    if (scene.response !== "status" || repository === undefined || worktree === undefined) {
+      throw new Error("the scene is a status of 1 Worktree");
+    }
+    const stopped = {
+      service: "worker",
+      port: null,
+      reattached: false,
+      started_at: 0,
+      restartable: false,
+      state: "stopped",
+    } as const;
+    const calls = app(
+      {},
+      {
+        ...scene,
+        repositories: [
+          { ...repository, worktrees: [{ ...worktree, services: [...worktree.services, stopped] }] },
+        ],
+      },
+    );
+
+    const center = await openWorktree();
+    const row = within(center)
+      .getAllByRole("listitem")
+      .find((item) => partsOf(item).name === "worker");
+    expect(row && partsOf(row)).toEqual({
+      glyph: "ended",
+      name: "worker",
+      word: "stopped",
+      where: undefined,
+      ports: [],
+    });
+    expect(row?.querySelector(".word")).toHaveClass("tone-ended");
+    expect(row?.querySelector(".tone-fail")).toBeNull();
+
+    const panel = within(pick(center, "worker"));
+    expect(panel.getByText("Declared, never started.")).toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: "Stop worker" })).not.toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: "Restart worker" })).not.toBeInTheDocument();
+    expect(panel.getByText(`(cd ${PATH} && procly up worker)`)).toBeInTheDocument();
+    expect(panel.queryByText("Started")).not.toBeInTheDocument();
+    expect(calls.map((call) => call.command)).not.toContain("stop_service");
+  });
+
   it("offers the command to copy for an Isolated Compose service, whose environment the status does not tell", async () => {
     app();
 

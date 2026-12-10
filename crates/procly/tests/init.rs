@@ -1340,6 +1340,21 @@ fn the_port_variables_of_another_task_do_not_count() {
     }
 }
 
+#[test]
+fn every_task_the_group_runs_has_to_pass_the_port_variables() {
+    let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(says_dropped("turbo run dev lint", &[("turbo.json", lint_only)]));
+    // The value of an option is no task, so `20` and `stream` ask nothing of the configuration.
+    let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped(
+        "turbo run dev --concurrency 20 --ui stream",
+        &[("turbo.json", dev_only)]
+    ));
+    let both =
+        r#"{"globalEnv": ["CI"], "tasks": {"dev": {"env": ["PORT_*"]}, "lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped("turbo run dev lint", &[("turbo.json", both)]));
+}
+
 /// A `turbo.json` that passes no port variable through.
 const DROPPING: (&str, &str) = ("turbo.json", r#"{"globalPassThroughEnv": ["CI"]}"#);
 
@@ -1552,7 +1567,7 @@ fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group()
     );
 }
 
-/// Whether init says the port variables are dropped for a monorepo whose apps got no port, with `config` as its
+/// Whether init says the port variables are dropped for a monorepo whose Services got no port, with `config` as its
 /// `turbo.json`.
 fn says_dropped_without_ports(config: &str) -> bool {
     let procly = Procly::new();

@@ -281,7 +281,7 @@ fn running_group(procly: &Procly) -> PathBuf {
 }
 
 const COVERED_NOTE: &str =
-    "procly: web is covered by the Group dev, this is the output of dev, every app of the Group included\n";
+    "procly: web is covered by the Group dev, this is the output of dev, every process it started included\n";
 
 #[test]
 fn a_followed_covered_service_names_its_group_once_on_stderr_before_its_output() {

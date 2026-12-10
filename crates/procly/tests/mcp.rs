@@ -336,6 +336,23 @@ fn status_returns_the_status_json_of_the_cli() {
 }
 
 #[test]
+fn status_lists_a_declared_service_that_never_ran_as_the_cli_does() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    fs::write(main.join("procly.toml"), "[services.api]\nrun = \"true\"\n").expect("write procly.toml");
+    let mut server = McpServer::start_in(&procly, &main);
+
+    let tool = server.text("status", json!({}));
+
+    let document: Value = serde_json::from_str(&tool).expect("a JSON document");
+    let services = &document["repositories"][0]["worktrees"][0]["services"];
+    assert_eq!(services[0]["service"], "api", "{tool}");
+    assert_eq!(services[0]["state"], "stopped", "{tool}");
+    let cli = procly.procly_in(&main, &["status", "--json"]);
+    assert_eq!(tool, stdout(&cli));
+}
+
+#[test]
 fn procly_mcp_starts_the_daemon_on_demand() {
     let procly = Procly::new();
     let mut server = McpServer::start(&procly);

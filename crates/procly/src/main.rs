@@ -25,7 +25,7 @@ mod unit;
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ use crate::ansi::Sequences;
 use crate::protocol::{
     BlockOutcome, BlockReport, CheckStatus, Conflict, EjectReport, ErrorKind, Held, HooksOutcome, InitReport, JobEnd,
     KeptBecause, KeptLease, LeaseHeld, Occupant, ReleaseReport, Released, Request, Response, ServiceEnd, Spared,
-    StartOutcome, StatusReport, Stopped, UpService, Written,
+    StartOutcome, Stopped, UpService, Written,
 };
 use crate::state_dir::StateDir;
 
@@ -211,8 +211,8 @@ enum Command {
                       docs/exit-codes.md and docs/json.md."
     )]
     Logs(LogsArgs),
-    /// Print the Repository, the current Worktree, its Services and its Jobs. A declared Service of the current
-    /// Worktree that never ran is `stopped`.
+    /// Print the Repository, the current Worktree, its Services and its Jobs. A declared Service that never ran is
+    /// `stopped`.
     Status {
         /// Report every Worktree of every Repository the Daemon knows, not only the current one.
         #[arg(long)]
@@ -673,10 +673,11 @@ fn logs(state: &StateDir, args: &LogsArgs) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// The line of stderr that tells a reader of `logs` why the output of other apps shows up for `service`.
+/// The line of stderr that tells a reader of `logs` why the output of other processes of the Group shows up for
+/// `service`.
 fn covered_note(service: &str, group: &str) -> String {
     format!(
-        "procly: {service} is covered by the Group {group}, this is the output of {group}, every app of the Group \
+        "procly: {service} is covered by the Group {group}, this is the output of {group}, every process it started \
          included"
     )
 }
@@ -713,10 +714,8 @@ fn up(state: &StateDir, service: Option<String>, gitignore: bool, json: bool) ->
 /// Runs `status`, printing the report as text or as one JSON document.
 fn status_report(state: &StateDir, all: bool, json: bool) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
-    let request = Request::Status { cwd: cwd.clone(), all };
-    match client::send(state, &request)? {
-        Response::Status(mut report) => {
-            list_declared(&mut report, &cwd);
+    match client::send(state, &Request::Status { cwd, all })? {
+        Response::Status(report) => {
             print(&if json {
                 status::json(&report)
             } else {
@@ -725,31 +724,6 @@ fn status_report(state: &StateDir, all: bool, json: bool) -> anyhow::Result<Exit
             Ok(ExitCode::SUCCESS)
         }
         other => unexpected(other),
-    }
-}
-
-/// Adds to the Worktree holding `cwd` the Services it declares that never ran, which the Daemon has no row for. A
-/// configuration that cannot be read adds none and is named on stderr, the report stays the one of the Daemon.
-fn list_declared(report: &mut StatusReport, cwd: &Path) {
-    // The Daemon resolved the same directory to answer, outside a Repository nothing is declared.
-    let Ok(Some(here)) = topology::canonicalize(cwd).and_then(|cwd| topology::resolve(&cwd)) else {
-        return;
-    };
-    let root = here.worktree.path;
-    let Some(worktree) = report
-        .repositories
-        .iter_mut()
-        .flat_map(|repository| repository.worktrees.iter_mut())
-        .find(|status| status.worktree.path == root)
-    else {
-        return;
-    };
-    match config::load(config::user_settings().as_deref(), &root) {
-        Ok(config) => status::list_stopped(worktree, &config),
-        Err(error) => {
-            let error = anyhow::Error::from(error);
-            eprintln!("procly: cannot list the declared Services that never ran: {error:#}");
-        }
     }
 }
 

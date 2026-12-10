@@ -1,9 +1,10 @@
 //! The status report: Repositories and their Worktrees, with the Services and the Jobs started in each.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::{Registry, environment, foreign, foreign_cache};
+use crate::config::{Config, IsolationMode};
 use crate::protocol::{
     CoveredService, JobStatus, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
 };
@@ -12,7 +13,9 @@ use crate::topology::{self, Topology, Worktree};
 /// The Worktree holding `cwd`, or with `all` every Worktree of every Repository the Daemon ran a Service or a Job
 /// in, plus the Repository holding `cwd`. Outside any Repository, the Jobs started in `cwd` stand in for the
 /// Worktree. Each Worktree also lists its Foreign processes, which every process group and container Procly runs
-/// is not. A Service is `restartable` when an environment is `held` for it.
+/// is not. A Service is `restartable` when an environment is `held` for it. Each Worktree git lists also gets a
+/// `stopped` row for each Service its `procly.toml` declares that has no row, see [`list_stopped`], and a Worktree git
+/// no longer lists gets none, without its configuration being read.
 pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Result<StatusReport> {
     let Registry {
         jobs,
@@ -82,6 +85,13 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
             }
         })
         .collect();
+    for status in repositories
+        .iter_mut()
+        .flat_map(|repository| repository.worktrees.iter_mut())
+        .filter(|status| status.listed)
+    {
+        list_declared(registry, status);
+    }
     let reported: Vec<PathBuf> = repositories
         .iter()
         .flat_map(|repository| repository.worktrees.iter().map(|status| status.worktree.path.clone()))
@@ -107,6 +117,74 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         repositories,
         jobs_outside_repositories,
     })
+}
+
+/// Adds to `status` the Services its `procly.toml` declares that have no row, as [`list_stopped`] does. A
+/// configuration that cannot be read adds none, and the reason goes to the log of the Daemon once, until it reads
+/// again or the reason changes, since the app asks for the status every few seconds. Blocking: it reads the
+/// configuration.
+fn list_declared(registry: &Registry, status: &mut WorktreeStatus) {
+    let root = status.worktree.path.clone();
+    let unread = match super::read_config(&root) {
+        Ok(config) => {
+            list_stopped(status, &config);
+            None
+        }
+        Err(error) => Some(format!("{error:#}")),
+    };
+    let mut logged = registry
+        .unread_configs
+        .lock()
+        .expect("no thread panics while it holds the unread configurations");
+    match unread {
+        Some(reason) if logged.get(&root) != Some(&reason) => {
+            eprintln!(
+                "cannot list the declared Services of {} that never ran: {reason}",
+                root.display()
+            );
+            logged.insert(root, reason);
+        }
+        Some(_) => {}
+        None => {
+            logged.remove(&root);
+        }
+    }
+}
+
+/// Lists in `status` each Service `config` declares that has no row, as `stopped`, after the rows of the Services that
+/// ran and by name. Left out: a Service a Group covers while the row of the Group is not ended, a Shared or Logical
+/// Compose service, whose container serves every Worktree, and an Isolated one whose container runs.
+fn list_stopped(status: &mut WorktreeStatus, config: &Config) {
+    let covered: BTreeSet<&String> = status
+        .services
+        .iter()
+        .filter(|row| !matches!(row.state, ServiceState::Ended { .. }))
+        .filter_map(|row| config.services.get(&row.service)?.covers.as_ref())
+        .flatten()
+        .collect();
+    let stopped: Vec<ServiceStatus> = config
+        .services
+        .iter()
+        .filter(|(name, declared)| {
+            let has_row = status.services.iter().any(|row| row.service == **name);
+            let listed = declared.compose.is_none()
+                || (config.isolation(declared) == IsolationMode::Isolated
+                    && !status.containers.iter().any(|container| container.service == **name));
+            listed && !has_row && !covered.contains(name)
+        })
+        .map(|(name, _)| ServiceStatus {
+            service: name.clone(),
+            port: None,
+            reattached: false,
+            started_at: 0,
+            restartable: false,
+            stale_leases: Vec::new(),
+            urls: BTreeMap::new(),
+            covers: Vec::new(),
+            state: ServiceState::NeverStarted,
+        })
+        .collect();
+    status.services.extend(stopped);
 }
 
 /// What the Services, the Jobs and the containers of `registry` run now, which is never a Foreign process.
@@ -217,4 +295,107 @@ fn jobs_where(
         .filter(|(topology, _)| belongs(topology.as_ref()))
         .map(|(_, job)| job.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ContainerStatus, ServiceEnd};
+
+    /// A Worktree with a row for each of `rows` and an Isolated container for each of `containers`.
+    fn worktree_running(rows: &[(&str, ServiceState)], containers: &[&str]) -> WorktreeStatus {
+        WorktreeStatus {
+            worktree: Worktree {
+                path: PathBuf::from("/src/app"),
+                slug: "app".to_owned(),
+                main: true,
+            },
+            branch: None,
+            listed: true,
+            services: rows
+                .iter()
+                .map(|(service, state)| ServiceStatus {
+                    service: (*service).to_owned(),
+                    port: None,
+                    reattached: false,
+                    started_at: 0,
+                    restartable: false,
+                    stale_leases: Vec::new(),
+                    urls: BTreeMap::new(),
+                    covers: Vec::new(),
+                    state: state.clone(),
+                })
+                .collect(),
+            jobs: vec![],
+            foreign: vec![],
+            containers: containers
+                .iter()
+                .map(|service| ContainerStatus {
+                    service: (*service).to_owned(),
+                    project: "app".to_owned(),
+                    compose: (*service).to_owned(),
+                    port: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_declared_services_that_could_show_a_row_and_do_not_are_listed_as_stopped() {
+        let config: Config = toml::from_str(
+            r#"
+            [services]
+            api = { run = "true" }
+            worker = { run = "true" }
+            dev = { run = "true", covers = ["web"] }
+            web = { run = "true" }
+            old = { run = "true", covers = ["docs"] }
+            docs = { run = "true" }
+            never = { run = "true", covers = ["seed"] }
+            seed = { run = "true" }
+            mail = { compose = "mail" }
+            db = { compose = "db", driver = "postgres" }
+            cache = { compose = "cache", isolation = "isolated" }
+            queue = { compose = "queue", isolation = "isolated" }
+            "#,
+        )
+        .expect("a configuration");
+        let ended = ServiceState::Ended {
+            end: ServiceEnd::Stopped,
+        };
+        let mut status = worktree_running(
+            &[
+                ("dev", ServiceState::Healthy),
+                ("old", ended.clone()),
+                ("worker", ended),
+            ],
+            &["cache"],
+        );
+
+        list_stopped(&mut status, &config);
+
+        let added: Vec<&ServiceStatus> = status.services[3..].iter().collect();
+        let names: Vec<&str> = added.iter().map(|row| row.service.as_str()).collect();
+        assert_eq!(names, ["api", "docs", "never", "queue", "seed"]);
+        for row in added {
+            let expected = worktree_running(&[(&row.service, ServiceState::NeverStarted)], &[]);
+            assert_eq!(
+                serde_json::to_value(row).expect("a row serializes"),
+                serde_json::to_value(&expected.services[0]).expect("a row serializes"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_that_is_starting_or_restarting_still_hides_the_services_it_covers() {
+        let config: Config =
+            toml::from_str("[services]\ndev = { run = \"true\", covers = [\"web\"] }\nweb = { run = \"true\" }\n")
+                .expect("a configuration");
+
+        for state in [ServiceState::Starting, ServiceState::Restarting] {
+            let mut status = worktree_running(&[("dev", state.clone())], &[]);
+            list_stopped(&mut status, &config);
+            assert_eq!(status.services.len(), 1, "{state:?}");
+        }
+    }
 }
