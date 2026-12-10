@@ -1738,6 +1738,16 @@ fn a_directory_name_with_a_line_break_does_not_break_out_of_the_comment() {
     assert_eq!(run_and_port(&proposal, "api").1, Some(3333), "{proposal}");
 }
 
+#[test]
+fn the_port_of_an_env_example_is_named_http_even_for_a_script_that_serves_https() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("web", "next dev --experimental-https", "PORT=3443\n")]);
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "web").1, Some(3443), "{proposal}");
+}
+
 /// Asserts that `comment` is the line right above the table of `service` in `proposal`.
 fn assert_comment_above(proposal: &str, service: &str, comment: &str) {
     let table = format!("\n{comment}\n[services.{service}]\n");
