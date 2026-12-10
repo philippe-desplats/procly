@@ -163,6 +163,8 @@ mod tests {
         for (command, named) in [
             ("turbo run dev", &["dev"][..]),
             ("turbo dev lint --filter web", &["dev", "lint"]),
+            ("turbo watch dev", &["dev"]),
+            ("pnpm --silent turbo dev", &["dev"]),
             ("./node_modules/.bin/turbo run dev -- build", &["dev"]),
             ("turbo", &[]),
             ("echo 'turbo run dev'", &[]),

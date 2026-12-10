@@ -1,6 +1,6 @@
 # Proposing a configuration
 
-`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, with the `PORT` key of a package's `.env.example`, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
+`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, with the `PORT` key of a package's `.env.example` and, for a Group over turbo, its `turbo.json`, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
 
 ```console
 $ cd ~/code/acme
@@ -52,7 +52,7 @@ A `package.json` in a directory that holds its own `procly.toml` belongs to a se
 procly: sample/project/package.json has a dev script, but sample/project holds its own procly.toml, so it is a separate project and is not proposed.
 ```
 
-The proposal declares what the Worktree states and leaves out what it would have to invent. Read it, then run `procly up`. Procly reads nothing else, so a Repository that starts its servers through a `Procfile` or a `Makefile` gets no proposal for them.
+The proposal declares what the Worktree states and leaves out what it would have to invent. Read it, then run `procly up`. Init proposes Services from nothing else, so a Repository that starts its servers through a `Procfile` or a `Makefile` gets no proposal for them.
 
 ## Package scripts
 
@@ -118,6 +118,14 @@ When init sees a port written for an app the Group covers, the line on stderr na
 ```text
 procly: the Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in apps/web/.env.example.
 ```
+
+When the command the Group runs invokes turbo (`turbo dev`, `pnpm turbo run dev`), init also reads `turbo.json` at the root of the Worktree, else `turbo.jsonc`, comments tolerated. In strict mode turbo passes a task only the variables that file lists, so init looks for the port variables of the Group under `globalPassThroughEnv`, `globalEnv`, and the `passThroughEnv` and `env` of the task the command names, under `tasks` or `pipeline`. Either a wildcard that starts with `PORT_`, such as `PORT_*`, or every `PORT_<SERVICE>_<NAME>` of the Services the Group covers is enough. Otherwise a second line goes on stderr, and under the first one in the comment above the Group:
+
+```text
+procly: the Group dev runs turbo, and turbo.json does not pass PORT_* through to its tasks, add "PORT_*" to globalPassThroughEnv in turbo.json.
+```
+
+A Group that does not run turbo gets no such line, nor does a Worktree with neither file, nor one whose file cannot be read or does not hold a JSON object, which never stops `init`. Init changes neither file, see [the recipe for a turbo monorepo](configuration.md#a-turbo-monorepo). It reads no further than that: a root script that reaches turbo through another script is not seen to run it, and neither the `envMode` of the file, a task of one package such as `web#dev`, nor the `turbo.json` of a package is read.
 
 ## The compose file
 
