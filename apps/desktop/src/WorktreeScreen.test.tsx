@@ -381,7 +381,7 @@ describe("the Worktree screen", () => {
     const panel = within(inspector());
     expect(panel.getByRole("heading", { name: "legacy-db" })).toBeInTheDocument();
     expect(panel.getByText("started outside Procly")).toBeInTheDocument();
-    expect(panel.getByText("Foreign process in web-fix")).toBeInTheDocument();
+    expect(panel.getByText("Foreign container in web-fix")).toBeInTheDocument();
     expect(panel.getByText("5432")).toHaveClass("port");
     expect(panel.getByText("Compose").nextElementSibling).toHaveTextContent("project legacy, service db");
     expect(panel.queryByText(/kill/)).not.toBeInTheDocument();

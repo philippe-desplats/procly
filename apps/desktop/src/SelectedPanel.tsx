@@ -269,7 +269,7 @@ function ForeignPanel({ worktree, process }: { worktree: WorktreeStatus; process
     <section aria-label="Selection">
       <header className="inspector-head">
         <h2 className="title">{process.kind === "process" ? process.command : process.name}</h2>
-        <p className="caption foreign-where">{`Foreign process in ${worktreeLabel(worktree)}`}</p>
+        <p className="caption foreign-where">{`Foreign ${process.kind} in ${worktreeLabel(worktree)}`}</p>
       </header>
       <div className="state-line">
         <State {...statement.state} />
