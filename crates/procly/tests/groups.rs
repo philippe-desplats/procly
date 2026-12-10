@@ -4,7 +4,9 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Procly, assert_success, eventually, free_port, git_repository, stderr, stdout, test_server};
+use common::{
+    Procly, assert_success, eventually, free_port, git_repository, json_succeeded, stderr, stdout, test_server,
+};
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -765,9 +767,48 @@ fn logs_of_a_service_covered_by_a_running_group_print_the_output_of_the_group() 
         logs.contains(&format!("listening on {web}\n")) && logs.contains(&format!("listening on {api}\n"))
     });
     let logs = procly.procly_in(&main, &["logs", "web"]);
+    let group_logs = procly.procly_in(&main, &["logs", "dev"]);
 
     assert_success(&logs);
-    assert_eq!(stdout(&logs), stdout(&procly.procly_in(&main, &["logs", "dev"])));
+    assert_eq!(stdout(&logs), stdout(&group_logs));
+    assert_eq!(
+        stderr(&logs),
+        "procly: web is covered by the Group dev, this is the output of dev, every app of the Group included\n"
+    );
+    assert_eq!(stderr(&group_logs), "");
+
+    // Both streams in one file, which keeps the order they were written in.
+    let both = procly.scratch().join("both");
+    let file = std::fs::File::create(&both).unwrap();
+    let status = procly
+        .command()
+        .current_dir(&main)
+        .args(["logs", "web"])
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .expect("the procly binary runs");
+    assert!(status.success(), "{status}");
+    assert_eq!(
+        std::fs::read_to_string(&both).unwrap(),
+        format!("{}{}", stderr(&logs), stdout(&logs))
+    );
+}
+
+#[test]
+fn logs_json_names_the_group_for_a_service_it_covers_and_no_group_otherwise() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, &server_service("worker", free_port(), ""));
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["up", "worker"]));
+
+    let covered = json_succeeded(&procly.procly_in(&main, &["logs", "web", "--json"]));
+    let group = json_succeeded(&procly.procly_in(&main, &["logs", "dev", "--json"]));
+    let alone = json_succeeded(&procly.procly_in(&main, &["logs", "worker", "--json"]));
+
+    assert_eq!(covered["group"], "dev");
+    assert_eq!(group.get("group"), None);
+    assert_eq!(alone.get("group"), None);
 }
 
 #[test]

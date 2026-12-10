@@ -38,7 +38,8 @@ pub enum Request {
     Wait { job: String },
     /// Answers the recent output of the Job `name`, or else of the Service `name` of the Worktree holding `cwd`. An
     /// ended Job that was evicted is no longer found, as for [`Request::Wait`]. The
-    /// output of a Compose service is the one of its container, read with `docker compose` in `env`.
+    /// output of a Compose service is the one of its container, read with `docker compose` in `env`. For a Service a
+    /// running Group covers, it is the output of the Group, which [`Response::Logs`] then names.
     ///
     /// With `follow`, the answer is a stream: [`Response::Logs`] with the backlog, then [`Response::Output`] as output
     /// arrives, through the automatic restarts of a Service that crashed, then [`Response::LogsEnded`] once the Job
@@ -142,6 +143,10 @@ pub enum Response {
     },
     Logs {
         output: String,
+        /// The running Group the output is the one of, when [`Request::Logs`] asked for a Service it covers. Left out
+        /// otherwise, and absent from the answers of a Daemon that predates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     Status(StatusReport),
     /// The Service is healthy.
@@ -1215,6 +1220,29 @@ mod tests {
         .unwrap();
         assert_eq!(line, "{\"version\":23,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
         assert!(matches!(decode::<Request>(&line), Ok(Request::Wait { job }) if job == "3f9a1c2e"));
+    }
+
+    #[test]
+    fn an_output_names_its_group_only_when_it_has_one_and_reads_without_it() {
+        let covered = encode(Response::Logs {
+            output: "a\n".to_owned(),
+            group: Some("dev".to_owned()),
+        })
+        .unwrap();
+        assert_eq!(
+            covered,
+            "{\"version\":23,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
+        );
+        let alone = encode(Response::Logs {
+            output: "a\n".to_owned(),
+            group: None,
+        })
+        .unwrap();
+        assert_eq!(alone, "{\"version\":23,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
+        assert!(matches!(
+            decode::<Response>(&alone),
+            Ok(Response::Logs { group: None, .. })
+        ));
     }
 
     #[test]

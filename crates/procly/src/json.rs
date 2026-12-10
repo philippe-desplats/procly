@@ -59,6 +59,9 @@ pub(crate) struct Wait<'a> {
 pub(crate) struct Logs<'a> {
     pub(crate) name: &'a str,
     pub(crate) output: &'a str,
+    /// The Group the output is the one of, when `name` is a Service it covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<&'a str>,
 }
 
 /// One line of `logs --follow`: the Job or Service followed and what happened to its output.
@@ -73,8 +76,12 @@ pub(crate) struct Follow<'a> {
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(crate) enum FollowEvent<'a> {
-    /// The recent output when the follow started.
-    Backlog { output: &'a str },
+    /// The recent output when the follow started, and the Group it is the one of, as in [`Logs`].
+    Backlog {
+        output: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        group: Option<&'a str>,
+    },
     /// Output printed since the line before.
     Output { output: &'a str },
     /// Output the follow missed, as it was read too slowly.
@@ -330,7 +337,8 @@ mod tests {
         assert_eq!(
             render(&Logs {
                 name: "web",
-                output: "a\n"
+                output: "a\n",
+                group: None
             })
             .unwrap(),
             "{\"schema_version\":1,\"name\":\"web\",\"output\":\"a\\n\"}\n"

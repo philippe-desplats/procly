@@ -192,7 +192,9 @@ enum Command {
     /// Print the recent output of a running or ended Job, or of a Service of the current Worktree.
     #[command(
         after_help = "A Job identifier printed by `procly run` names that Job, any other name a Service of the current \
-                      Worktree, whose output is kept across a restart of the Daemon. The output of a Compose service \
+                      Worktree, whose output is kept across a restart of the Daemon. For a Service a running Group \
+                      covers, it is the output of the Group, and a line on stderr names the Group, or the `group` key \
+                      with `--json`. The output of a Compose service \
                       is the last 1000 lines of its container, read with `docker compose logs`. With `--follow` the \
                       output streams as it arrives, through the automatic restarts of a Service, until the Job or the Service \
                       ends or Ctrl-C, and `--json` then prints one JSON object per line, ended by an `ended` line \
@@ -642,19 +644,31 @@ fn logs(state: &StateDir, args: &LogsArgs) -> anyhow::Result<ExitCode> {
         follow: false,
     };
     match client::send(state, &request)? {
-        Response::Logs { output } => {
+        Response::Logs { output, group } => {
             if json {
                 json::print(&json::Logs {
                     name: job_or_service,
                     output: &output,
+                    group: group.as_deref(),
                 })?;
             } else {
+                if let Some(group) = group {
+                    eprintln!("{}", covered_note(job_or_service, &group));
+                }
                 print(&output)?;
             }
             Ok(ExitCode::SUCCESS)
         }
         other => unexpected(other),
     }
+}
+
+/// The line of stderr that tells a reader of `logs` why the output of other apps shows up for `service`.
+fn covered_note(service: &str, group: &str) -> String {
+    format!(
+        "procly: {service} is covered by the Group {group}, this is the output of {group}, every app of the Group \
+         included"
+    )
 }
 
 /// The environment of this command, handed to the Job or Service it starts. Variables that are not UTF-8 are left out.
