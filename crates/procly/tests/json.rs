@@ -99,6 +99,17 @@ fn logs_json_carries_the_name_and_the_output() {
 }
 
 #[test]
+fn logs_json_of_a_job_names_no_group() {
+    let procly = Procly::new();
+    let job = procly.run(&["echo hello"]);
+    assert_success(&procly.procly(&["wait", &job]));
+
+    let document = json_succeeded(&procly.procly(&["logs", "--json", &job]));
+
+    assert_eq!(document.get("group"), None);
+}
+
+#[test]
 fn up_json_carries_the_outcome_and_the_lease_of_the_service_it_reached() {
     let procly = Procly::new();
     let main = git_repository(procly.scratch(), "app");
@@ -331,8 +342,19 @@ fn init_json_carries_the_proposal_and_whether_it_was_written() {
     let procly = Procly::new();
     let main = repository_with_a_dev_script(&procly);
 
-    let written = json_succeeded(&procly.procly_in(&main, &["init", "--json"]));
-    let left = json_succeeded(&procly.procly_in(&main, &["init", "--json"]));
+    // The document does not carry the notes of the proposal, so stderr does, here that the Service has no port.
+    let init = || {
+        let output = procly.procly_in(&main, &["init", "--json"]);
+        assert_success(&output);
+        assert_eq!(
+            stderr(&output),
+            "procly: the Service app has no port: none was found in its dev script nor in .env.example, declare one if \
+             the Service listens.\n"
+        );
+        json_document(&output)
+    };
+    let written = init();
+    let left = init();
 
     assert_eq!(written["schema_version"], json_schema_version(&procly));
     assert_eq!(written["file"], json!(main.join("procly.toml")));

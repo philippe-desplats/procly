@@ -147,7 +147,10 @@ A Group and the Services it covers never run side by side in one Worktree:
 - `procly up web` while `dev` runs starts nothing and answers `web reused (via dev) http://localhost:3000 port 3000`, with the Lease of `web`.
 - `procly up dev` while `web` or `api` runs on its own is refused with exit code 5, a Conflict, and nothing is started or stopped, not even what `dev` needs. The message names the command that stops each of them, such as `procly down web`, to run first. The same holds for any `up` or `restart` whose start order holds `dev` while it does not run, or restarts `dev` itself. Up to v0.5.0 it exited with 125, and up to v0.5.1 what came before `dev` in the start order was started or stopped, see [exit codes](exit-codes.md).
 - `procly down web` while `dev` runs is refused with exit code 125 and points to `procly down dev`, since `web` is not a process of its own.
-- `procly up dev` forgets the ended rows of the Services it covers, since the Group now stands for them. `procly status` then lists `dev` and no row of `web` or `api`, so that no ended row offers a Restart that would restart the whole Group. The ended rows of the Services it does not cover stay.
+- `procly up dev` prints, after the line of `dev`, the line `procly up web` would print for each Service it covers, in the order of `covers`, with the outcome of `dev`: `web started (via dev) http://localhost:3000 port 3000`, then `api started (via dev) http://localhost:4000 port 4000`. A covered Service without a port prints its name, outcome and Group alone. The lines are on stdout like the line of `dev`, and `procly up` without a Service and `procly restart dev` print them the same way after the line of `dev`, `restart` with `restarted`. Up to v0.5 `procly up dev` printed `dev started` alone, and the change is recorded here since the CLI output is public interface (ADR 0009). With `--json` they are rows with `via` set to `dev`, see [JSON output](json.md#up).
+- `procly up dev` forgets the ended rows of the Services it covers, since the Group now stands for them. `procly status` then lists `dev` and no row of `web` or `api`, so that no ended row offers a Restart that would restart the whole Group. It lists them under the line of `dev` instead, as `covers web http://localhost:3000 port 3000`, while `dev` runs, and under `covers` on the row of `dev` with `--json`, see [JSON output](json.md#status). An ended Group lists none. The ended rows of the Services it does not cover stay.
+- `procly logs web` while `dev` runs prints the output of `dev`, every process it started included, since the Group is the one process that prints. A line on stderr says so before the output, `procly: web is covered by the Group dev, this is the output of dev, every process it started included`, and stdout stays what `procly logs dev` prints. `--follow` prints the line once. With `--json` the Group is the [`group` key of the document](json.md#logs) instead of the line.
+- A process of the tree of `dev` that is none of the Services it covers, such as a queue worker the same root script starts beside the covered Services, has no line in `up` nor in `status`, since no Service declares it. Its output is in `procly logs dev`, with the output of every other process `dev` started.
 
 `up dev` starts what `dev` needs and what the Services it covers need, but not the covered Services. A need that points to a Service of the same Group is the Group itself, and a Service outside the Group that needs a covered Service starts the Group instead, since a Group never starts over a covered Service that runs alone. A Group refuses `ports`, `env`, and the `health` keys `port`, `path` and `status`, which are the ones of the Services it covers, and `health.timeout` is its own. It does not need a Service it covers, and it covers at least 1 Service, each one a declared Process service that is not itself a Group, and no Service is covered by 2 Groups. The Leases of a covered Service count as used as long as its Group runs, and are dated again when it ends.
 
@@ -156,15 +159,30 @@ A Group and the Services it covers never run side by side in one Worktree:
 An app that reads its port from a file of its own, such as `PORT=3001` in its `.env`, listens on that port in every Worktree. In the Main worktree that is its Lease. In a secondary Worktree the Lease is another port, the Group fails at once with a Port mismatch, and 2 Worktrees running the Group would fight over the same port. Pick one of these:
 
 - Have each app read its Lease from `PORT_<SERVICE>_<NAME>`, which the Group injects, such as `PORT_WEB_HTTP`, and fall back to its own file when the variable is unset. With Next.js, `next dev --port ${PORT_WEB_HTTP:-3001}` in the `dev` script of `web`.
-- When the task runner filters the environment, declare those variables to it. Turborepo in strict mode passes a task only the variables its `turbo.json` lists, under `globalEnv` or the `env` of the task:
-
-  ```json
-  { "globalEnv": ["PORT", "PORT_API_HTTP", "PORT_WEB_HTTP"] }
-  ```
-
+- When the task runner filters the environment, let those variables through. With Turborepo, follow [the recipe for a turbo monorepo](#a-turbo-monorepo).
 - Or start the Services one by one, `procly up api` then `procly up web`. Each one then gets `PORT` on its own, the variable most dev servers already read.
 
-`procly init` says so above the Group it proposes, and names on stderr the apps whose port it sees written in their `dev` script or in a `.env.example`, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
+`procly init` says so above the Group it proposes, and names on stderr the apps whose port it sees written in their `dev` script or in a `.env.example`. For a Group over turbo it also says when `turbo.json` does not pass `PORT_*` through, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
+
+#### A turbo monorepo
+
+Turborepo in strict mode passes a task only the variables its `turbo.json` lists, and an app that reads `PORT` does not read `PORT_API_HTTP`. These 3 changes let 2 Worktrees run the Group side by side, here for the apps `api` and `web`:
+
+```diff
+ turbo.json
+-  "globalPassThroughEnv": ["CI"]
++  "globalPassThroughEnv": ["PORT_*", "CI"]
+ apps/api/package.json
+-  "dev": "node ace serve --hmr"
++  "dev": "PORT=${PORT_API_HTTP:-$PORT} node ace serve --hmr"
+ apps/web/package.json
+-  "dev": "next dev"
++  "dev": "PORT=${PORT_WEB_HTTP:-$PORT} next dev"
+```
+
+List `PORT_*` under `globalPassThroughEnv`, or the `passThroughEnv` of the task, rather than under `globalEnv` or `env`. Turborepo documents that [passthrough values do not contribute to hashes for caching](https://turborepo.dev/docs/reference/configuration#globalpassthroughenv), while those 2 other keys do. A port does not change what a task builds, so a Worktree with other ports has no reason to miss the cache.
+
+Each script gives its app the Lease of its Service as the `PORT` it reads. When `PORT_API_HTTP` is unset, as under `procly up api`, which sets `PORT` itself, the script passes on the `PORT` it was given. Run outside Procly with no `PORT` in the shell, it sets `PORT` to an empty value, so check that the app then still reads its own file.
 
 ## `procly up` without arguments
 
@@ -577,6 +595,22 @@ Up to v0.1, `procly up` printed an `http` URL and the port of the health check a
 
 `procly status` gives a running Service the same URLs, by the same rule. Its line shows the URL of the Lease its health check probes where it showed the port alone, then the URL of each other Lease whose scheme is known: `service web healthy https://localhost:3000 port 3000` where it printed `service web healthy port 3000` up to v0.5. A Lease of no known scheme keeps the line as it was. With `--json`, the Service carries them under `urls`, see [JSON output](json.md#status).
 
+A Group has no Lease of its own, so its line names none. `procly up` and `procly status` follow it with a line for each Service it covers, with the Leases of that Service by the same rule, see [Groups](#groups):
+
+```console
+$ procly up dev
+dev started
+web started (via dev) http://localhost:3000 port 3000
+api started (via dev) http://localhost:4000 port 4000
+$ procly status
+repository /home/me/app/.git
+  worktree app (main) /home/me/app on main
+    service dev healthy
+      covers web http://localhost:3000 port 3000
+      covers api http://localhost:4000 port 4000
+    no jobs
+```
+
 ### Services that serve HTTPS
 
 A dev server that serves HTTPS only, such as `next dev --experimental-https` or an AdonisJS server with its own certificates, declares its port with the Port name `https`:
@@ -748,4 +782,4 @@ What `procly worktree init` does in a fresh Worktree, see [Preparing a Worktree]
 
 ## Starting from a proposal
 
-`procly init` proposes a `procly.toml` for a Repository that has none, from its `dev` scripts and its compose file, see [Proposing a configuration](init.md).
+`procly init` proposes a `procly.toml` for a Repository that has none, from its `dev` scripts and its compose file, see [Proposing a configuration](init.md). A script that writes no port gets the `PORT` of its package's `.env.example`.

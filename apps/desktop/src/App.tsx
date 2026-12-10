@@ -59,7 +59,7 @@ import type { RepositoryStatus } from "./protocol/RepositoryStatus";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { ContainerRow, foreignDetail, RemovedMark, ServiceRow, worktreeWhere } from "./Rows";
-import { foreignWord, jobEndWord, serviceEndWord } from "./state";
+import { foreignWord, jobEndWord, runs, serviceEndWord } from "./state";
 import { TitleBar } from "./TitleBar";
 import { formatMoment } from "./time";
 import { useOpening } from "./useOpening";
@@ -278,7 +278,7 @@ export function App({
     const failed = key !== null && failures.some((known) => sameFailure(known, key));
     // Stop is offered where the inspector offers it: on a Service that runs and on an Isolated Compose service.
     const service =
-      picked.kind === "service" && picked.service.state !== "ended"
+      picked.kind === "service" && runs(picked.service)
         ? picked.service.service
         : picked.kind === "compose"
           ? picked.container.service

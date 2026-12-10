@@ -1,3 +1,4 @@
+mod ansi;
 mod client;
 mod config;
 mod daemon;
@@ -23,7 +24,7 @@ mod topology;
 mod unit;
 
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
+use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -34,6 +35,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 // in this crate.
 use procly_client::{protocol, state_dir};
 
+use crate::ansi::Sequences;
 use crate::protocol::{
     BlockOutcome, BlockReport, CheckStatus, Conflict, EjectReport, ErrorKind, Held, HooksOutcome, InitReport, JobEnd,
     KeptBecause, KeptLease, LeaseHeld, Occupant, ReleaseReport, Released, Request, Response, ServiceEnd, Spared,
@@ -74,6 +76,10 @@ struct LogsArgs {
     /// Stream the output as it arrives, until the Job or the Service ends or Ctrl-C.
     #[arg(long)]
     follow: bool,
+    /// Keep the terminal escape sequences of the output, colours included, also through a pipe and with --json.
+    /// Without it they are kept only in text written on a terminal.
+    #[arg(long)]
+    color: bool,
     job_or_service: String,
 }
 
@@ -192,7 +198,10 @@ enum Command {
     /// Print the recent output of a running or ended Job, or of a Service of the current Worktree.
     #[command(
         after_help = "A Job identifier printed by `procly run` names that Job, any other name a Service of the current \
-                      Worktree, whose output is kept across a restart of the Daemon. The output of a Compose service \
+                      Worktree, whose output is kept across a restart of the Daemon. For a Service a running Group \
+                      covers, it is the output of the Group, and a line on stderr names the Group, or the `group` key \
+                      with `--json`. Escape sequences are left out unless stdout is a terminal, always \
+                      with `--json`, and `--color` keeps them. The output of a Compose service \
                       is the last 1000 lines of its container, read with `docker compose logs`. With `--follow` the \
                       output streams as it arrives, through the automatic restarts of a Service, until the Job or the Service \
                       ends or Ctrl-C, and `--json` then prints one JSON object per line, ended by an `ended` line \
@@ -202,7 +211,8 @@ enum Command {
                       docs/exit-codes.md and docs/json.md."
     )]
     Logs(LogsArgs),
-    /// Print the Repository, the current Worktree and its Jobs.
+    /// Print the Repository, the current Worktree, its Services and its Jobs. A declared Service that never ran is
+    /// `stopped`.
     Status {
         /// Report every Worktree of every Repository the Daemon knows, not only the current one.
         #[arg(long)]
@@ -313,7 +323,7 @@ enum Command {
     Guard,
     /// Propose a `procly.toml` for this Worktree from the `dev` scripts of its `package.json` files and its compose
     /// file, print it on stdout and write it to the root of the Worktree. A `procly.toml` that exists is never
-    /// overwritten.
+    /// overwritten. A script that writes no port gets the `PORT` of its package's `.env.example`.
     #[command(
         after_help = "Exit codes: 0 when the proposal is printed, also when a procly.toml existed and was left as it \
                       is, 125 when Procly itself fails, such as for a Worktree with no dev script and no compose \
@@ -631,8 +641,9 @@ fn daemon(state: &StateDir, command: Option<&DaemonCommand>) -> anyhow::Result<E
 /// Prints the recent output of the Job or the Service `job_or_service`, or with `follow` its output as it arrives.
 fn logs(state: &StateDir, args: &LogsArgs) -> anyhow::Result<ExitCode> {
     let (job_or_service, json) = (args.job_or_service.as_str(), args.json.json);
+    let mut sequences = Sequences::new(args.color, json, std::io::stdout().is_terminal());
     if args.follow {
-        return follow::run(state, job_or_service, json);
+        return follow::run(state, job_or_service, json, sequences);
     }
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let request = Request::Logs {
@@ -642,19 +653,33 @@ fn logs(state: &StateDir, args: &LogsArgs) -> anyhow::Result<ExitCode> {
         follow: false,
     };
     match client::send(state, &request)? {
-        Response::Logs { output } => {
+        Response::Logs { output, group } => {
+            let output = sequences.filter(&output);
             if json {
                 json::print(&json::Logs {
                     name: job_or_service,
                     output: &output,
+                    group: group.as_deref(),
                 })?;
             } else {
+                if let Some(group) = group {
+                    eprintln!("{}", covered_note(job_or_service, &group));
+                }
                 print(&output)?;
             }
             Ok(ExitCode::SUCCESS)
         }
         other => unexpected(other),
     }
+}
+
+/// The line of stderr that tells a reader of `logs` why the output of other processes of the Group shows up for
+/// `service`.
+fn covered_note(service: &str, group: &str) -> String {
+    format!(
+        "procly: {service} is covered by the Group {group}, this is the output of {group}, every process it started \
+         included"
+    )
 }
 
 /// The environment of this command, handed to the Job or Service it starts. Variables that are not UTF-8 are left out.
@@ -721,6 +746,7 @@ fn answer_up(state: &StateDir, request: &Request, json: bool) -> anyhow::Result<
             needs,
             urls,
             warnings,
+            covers,
         } => {
             let requested = UpService {
                 service,
@@ -731,6 +757,7 @@ fn answer_up(state: &StateDir, request: &Request, json: bool) -> anyhow::Result<
                 ports,
                 urls,
                 warnings,
+                covers,
             };
             let restart = matches!(request, Request::Restart { .. });
             up_reached(&requested, &needs, restart, json)
@@ -777,27 +804,31 @@ fn error_exit(kind: Option<ErrorKind>) -> u8 {
 }
 
 /// Prints the Service `up` was asked for, healthy, after the `needs` it brought up first. The text of a `restart` says
-/// that the Service asked for was `restarted`, its document keeps the outcome of `up`.
+/// that the Service asked for was `restarted`, its document keeps the outcome of `up`. Each Service a Group covers
+/// follows the line or the row of its Group.
 fn up_reached(requested: &UpService, needs: &[UpService], restart: bool, json: bool) -> anyhow::Result<ExitCode> {
     // With `--json` the document carries the warnings, an agent that calls the MCP tool never reads stderr.
     if json {
         let services = needs
             .iter()
+            .flat_map(with_covers)
             .map(|need| json::Reached::new(need, Some(&requested.service)))
-            .chain([json::Reached::new(requested, None)])
+            .chain(with_covers(requested).map(|up| json::Reached::new(up, None)))
             .collect();
         json::print(&json::Up::Healthy { services })?;
         return Ok(ExitCode::SUCCESS);
     }
     warn(needs.iter().chain([requested]));
-    // Stdout is the requested Service alone, what it needed is told on stderr.
-    for need in needs {
+    // Stdout is the requested Service alone, with the Services it covers, what it needed is told on stderr.
+    for need in needs.iter().flat_map(with_covers) {
         eprintln!("{} (needed by {})", reached_line(need), requested.service);
     }
-    if restart {
-        println!("{}", restarted_line(requested));
-    } else {
-        println!("{}", reached_line(requested));
+    for up in with_covers(requested) {
+        if restart {
+            println!("{}", restarted_line(up));
+        } else {
+            println!("{}", reached_line(up));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -805,15 +836,24 @@ fn up_reached(requested: &UpService, needs: &[UpService], restart: bool, json: b
 /// Prints every Service `up` brought up or found running, since every Service was asked for, in the order they came up.
 fn up_all(services: &[UpService], json: bool) -> anyhow::Result<ExitCode> {
     if json {
-        let services = services.iter().map(|up| json::Reached::new(up, None)).collect();
+        let services = services
+            .iter()
+            .flat_map(with_covers)
+            .map(|up| json::Reached::new(up, None))
+            .collect();
         json::print(&json::Up::Healthy { services })?;
         return Ok(ExitCode::SUCCESS);
     }
     warn(services);
-    for up in services {
+    for up in services.iter().flat_map(with_covers) {
         println!("{}", reached_line(up));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The Service `up` reached, followed by each Service it covers when it is a Group.
+fn with_covers(up: &UpService) -> impl Iterator<Item = &UpService> {
+    std::iter::once(up).chain(&up.covers)
 }
 
 /// Prints why a Service is not healthy, on stderr and, with `json`, in a document on stdout.
@@ -1908,6 +1948,7 @@ mod tests {
                 .map(|&(name, url)| (name.to_owned(), url.to_owned()))
                 .collect(),
             warnings: Vec::new(),
+            covers: Vec::new(),
         }
     }
 

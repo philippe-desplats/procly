@@ -292,34 +292,34 @@ impl Services {
     }
 
     /// The recent output of the Service `name` of `worktree`, running or ended, or else of the running Group covering
-    /// it, whose process prints for it. `None` when the Daemon knows no such Service.
-    pub(crate) fn output_of(&self, worktree: &Path, name: &str) -> Option<String> {
-        self.find(worktree, name).map(|service| service.output())
+    /// it, whose process prints for it, with the name of that Group in this second case. `None` when the Daemon knows
+    /// no such Service.
+    pub(crate) fn output_of(&self, worktree: &Path, name: &str) -> Option<(String, Option<String>)> {
+        self.find(worktree, name)
+            .map(|(service, group)| (service.output(), group))
     }
 
     /// Follows the output of the Service `name` of `worktree`, found as [`Services::output_of`] finds it, and returns
-    /// the Service whose end ends the follow.
-    pub(crate) fn follow(&self, worktree: &Path, name: &str) -> Option<(Arc<Service>, Follow)> {
-        self.find(worktree, name).map(|service| {
+    /// the Service whose end ends the follow, with the name of the Group when it is one covering `name`.
+    pub(crate) fn follow(&self, worktree: &Path, name: &str) -> Option<(Arc<Service>, Follow, Option<String>)> {
+        self.find(worktree, name).map(|(service, group)| {
             let follow = output::follow(&service.output);
-            (service, follow)
+            (service, follow, group)
         })
     }
 
-    /// The Service `name` of `worktree`, running or ended, or else the running Group covering it.
-    fn find(&self, worktree: &Path, name: &str) -> Option<Arc<Service>> {
+    /// The Service `name` of `worktree`, running or ended, or else the running Group covering it, with its name.
+    fn find(&self, worktree: &Path, name: &str) -> Option<(Arc<Service>, Option<String>)> {
         let table = self.table();
+        if let Some(service) = table.get(&(worktree.to_owned(), name.to_owned())) {
+            return Some((Arc::clone(service), None));
+        }
         table
-            .get(&(worktree.to_owned(), name.to_owned()))
-            .or_else(|| {
-                table
-                    .iter()
-                    .find(|((path, _), service)| {
-                        path == worktree && service.is_running() && service.covers.iter().any(|covered| covered == name)
-                    })
-                    .map(|(_, group)| group)
+            .iter()
+            .find(|((path, _), service)| {
+                path == worktree && service.is_running() && service.covers.iter().any(|covered| covered == name)
             })
-            .map(Arc::clone)
+            .map(|((_, group), service)| (Arc::clone(service), Some(group.clone())))
     }
 
     /// Refuses the Group `group` of `worktree` when a Service of `covers` runs on its own, naming each one in the order
@@ -567,6 +567,7 @@ impl Services {
                     restartable: false,
                     stale_leases: Vec::new(),
                     urls: BTreeMap::new(),
+                    covers: Vec::new(),
                     state,
                 };
                 ((worktree.clone(), name.clone()), service.topology.clone(), status)

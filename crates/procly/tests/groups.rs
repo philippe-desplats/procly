@@ -4,7 +4,9 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Procly, assert_success, eventually, free_port, git_repository, stderr, stdout, test_server};
+use common::{
+    Procly, assert_success, eventually, free_port, git_repository, json_succeeded, stderr, stdout, test_server,
+};
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -104,8 +106,15 @@ fn a_group_runs_as_one_unit_with_the_leases_and_derived_variables_of_every_servi
     let output = procly.procly_in(&main, &["up", "dev"]);
 
     assert_success(&output);
-    assert_eq!(stdout(&output), "dev started\n");
     let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "dev started\n{}{}",
+            covered_line("web", "started", web),
+            covered_line("api", "started", api)
+        )
+    );
     assert!(
         listens(web) && listens(api),
         "both covered Services listen once up returns"
@@ -171,6 +180,291 @@ fn a_start_request_for_a_covered_service_while_the_group_runs_answers_reused_via
     // Nothing of its own was started: stopping the Group is all it takes to free the port.
     assert_success(&procly.procly_in(&main, &["down", "dev"]));
     eventually("the covered Service is gone", || !listens(web));
+}
+
+/// The line `up` prints for the covered Service `service` reached through the Group `dev` on the Lease `port`.
+fn covered_line(service: &str, outcome: &str, port: u16) -> String {
+    format!("{service} {outcome} (via dev) http://localhost:{port} port {port}\n")
+}
+
+#[test]
+fn up_of_a_group_prints_where_to_reach_each_service_it_covers_after_its_own_line() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (starts, seen) = (procly.scratch().join("starts"), procly.scratch().join("seen"));
+    write(
+        &main,
+        "procly.toml",
+        &monorepo(free_port(), free_port(), &starts, &seen),
+    );
+
+    let started = procly.procly_in(&main, &["up", "dev"]);
+
+    assert_success(&started);
+    let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+    // In the order the Group covers them, on stdout like the line of the Group.
+    assert_eq!(
+        stdout(&started),
+        format!(
+            "dev started\n{}{}",
+            covered_line("web", "started", web),
+            covered_line("api", "started", api)
+        )
+    );
+    let reused = procly.procly_in(&main, &["up", "dev"]);
+    assert_eq!(
+        stdout(&reused),
+        format!(
+            "dev reused\n{}{}",
+            covered_line("web", "reused", web),
+            covered_line("api", "reused", api)
+        )
+    );
+    assert_eq!(stderr(&reused), "");
+}
+
+#[test]
+fn up_without_arguments_prints_the_services_a_group_covers_after_it() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+
+    let output = procly.procly_in(&main, &["up"]);
+
+    assert_success(&output);
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "dev reused\n{}{}",
+            covered_line("web", "reused", web),
+            covered_line("api", "reused", api)
+        )
+    );
+}
+
+#[test]
+fn up_json_of_a_group_has_a_row_per_service_it_covers_reached_via_the_group() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+
+    let document = json_succeeded(&procly.procly_in(&main, &["up", "dev", "--json"]));
+
+    let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+    let rows = document["services"].as_array().expect("a list of Services");
+    let reached: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["service"].as_str(),
+                row["outcome"].as_str(),
+                row["via"].as_str(),
+                row["url"].as_str().map(str::to_owned),
+                row["needed_by"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reached,
+        [
+            (Some("dev"), Some("started"), None, None, None),
+            (
+                Some("web"),
+                Some("started"),
+                Some("dev"),
+                Some(format!("http://localhost:{web}")),
+                None
+            ),
+            (
+                Some("api"),
+                Some("started"),
+                Some("dev"),
+                Some(format!("http://localhost:{api}")),
+                None
+            ),
+        ]
+    );
+    // The Group has no Lease of its own, the row of a covered Service is the one `up <covered> --json` gives.
+    assert_eq!(rows[0]["port"], serde_json::Value::Null);
+    assert_eq!(rows[1]["port"], web);
+    assert_eq!(rows[1]["ports"], serde_json::json!({ "http": web }));
+    assert_eq!(
+        rows[1]["urls"],
+        serde_json::json!({ "http": format!("http://localhost:{web}") })
+    );
+    let alone = json_succeeded(&procly.procly_in(&main, &["up", "web", "--json"]));
+    let mut through_the_group = rows[1].clone();
+    through_the_group["outcome"] = "reused".into();
+    assert_eq!(alone["services"][0], through_the_group);
+}
+
+#[test]
+fn a_covered_service_without_a_port_is_listed_without_a_url_and_an_ended_group_lists_none() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let server = test_server();
+    write(
+        &main,
+        "procly.toml",
+        &format!(
+            "{}[services.worker]\nrun = 'sleep 600'\n\
+             [services.dev]\ncovers = ['web', 'worker']\nrun = '{server} --port $PORT_WEB_HTTP'\n",
+            server_service("web", free_port(), ""),
+            server = server.display()
+        ),
+    );
+
+    let up = procly.procly_in(&main, &["up", "dev"]);
+
+    assert_success(&up);
+    let web = lease_of(&procly, &main, "web");
+    assert_eq!(
+        stdout(&up),
+        format!(
+            "dev started\n{}worker started (via dev)\n",
+            covered_line("web", "started", web)
+        )
+    );
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(
+        text.contains(&format!(
+            "      covers web http://localhost:{web} port {web}\n      covers worker\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        status_row(&procly, &main, "dev")["covers"][1],
+        serde_json::json!({ "service": "worker", "port": null, "ports": {}, "urls": {} })
+    );
+
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+
+    let ended = status_row(&procly, &main, "dev");
+    assert_eq!(ended["state"], "ended", "{ended}");
+    assert_eq!(ended.get("covers"), None);
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(!text.contains("covers"), "{text}");
+}
+
+#[test]
+fn a_group_brought_up_as_a_need_is_followed_by_the_services_it_covers_on_stderr_and_in_the_json() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, &server_service("app", free_port(), "needs = ['web']\n"));
+
+    let output = procly.procly_in(&main, &["up", "app"]);
+
+    assert_success(&output);
+    let (web, api, app) = (
+        lease_of(&procly, &main, "web"),
+        lease_of(&procly, &main, "api"),
+        lease_of(&procly, &main, "app"),
+    );
+    assert_eq!(
+        stdout(&output),
+        format!("app started http://localhost:{app} port {app}\n")
+    );
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "dev started (needed by app)\n\
+             web started (via dev) http://localhost:{web} port {web} (needed by app)\n\
+             api started (via dev) http://localhost:{api} port {api} (needed by app)\n"
+        )
+    );
+    let document = json_succeeded(&procly.procly_in(&main, &["up", "app", "--json"]));
+    let rows: Vec<_> = document["services"]
+        .as_array()
+        .expect("a list of Services")
+        .iter()
+        .map(|row| (row["service"].as_str(), row["via"].as_str(), row["needed_by"].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("dev"), None, Some("app")),
+            (Some("web"), Some("dev"), Some("app")),
+            (Some("api"), Some("dev"), Some("app")),
+            (Some("app"), None, None),
+        ]
+    );
+}
+
+#[test]
+fn up_json_without_arguments_has_a_row_per_service_a_group_covers_after_it() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+
+    let document = json_succeeded(&procly.procly_in(&main, &["up", "--json"]));
+
+    let rows: Vec<_> = document["services"]
+        .as_array()
+        .expect("a list of Services")
+        .iter()
+        .map(|row| (row["service"].as_str(), row["via"].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("dev"), None),
+            (Some("web"), Some("dev")),
+            (Some("api"), Some("dev"))
+        ]
+    );
+}
+
+/// The row of `service` in what `procly status --json` lists for the Worktree `dir`.
+fn status_row(procly: &Procly, dir: &Path, service: &str) -> serde_json::Value {
+    let output = procly.procly_in(dir, &["status", "--json"]);
+    assert_success(&output);
+    let status: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("a JSON status");
+    status["repositories"][0]["worktrees"][0]["services"]
+        .as_array()
+        .expect("a list of Services")
+        .iter()
+        .find(|row| row["service"] == service)
+        .unwrap_or_else(|| panic!("no row of {service} in {status}"))
+        .clone()
+}
+
+#[test]
+fn status_lists_under_a_running_group_where_to_reach_each_service_it_covers() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+
+    let group = text
+        .lines()
+        .position(|line| line.starts_with("    service dev healthy"))
+        .unwrap_or_else(|| panic!("no line of dev in {text}"));
+    let covered: Vec<&str> = text.lines().skip(group + 1).take(2).collect();
+    assert_eq!(
+        covered,
+        [
+            format!("      covers web http://localhost:{web} port {web}"),
+            format!("      covers api http://localhost:{api} port {api}"),
+        ]
+    );
+    let row = status_row(&procly, &main, "dev");
+    assert_eq!(
+        row["covers"],
+        serde_json::json!([
+            {
+                "service": "web",
+                "port": web,
+                "ports": { "http": web },
+                "urls": { "http": format!("http://localhost:{web}") },
+            },
+            {
+                "service": "api",
+                "port": api,
+                "ports": { "http": api },
+                "urls": { "http": format!("http://localhost:{api}") },
+            },
+        ])
+    );
 }
 
 #[test]
@@ -452,8 +746,8 @@ fn a_group_starting_makes_the_daemon_forget_the_ended_rows_of_the_services_it_co
     assert_success(&procly.procly_in(&main, &["down", "web"]));
     assert_eq!(
         listed_services(&procly, &main),
-        ["web"],
-        "the Service that ended alone keeps its ended row until a Group stands for it"
+        ["web", "api", "dev"],
+        "the Service that ended alone keeps its ended row until a Group stands for it, the ones that never ran follow"
     );
 
     assert_success(&procly.procly_in(&main, &["up", "dev"]));
@@ -544,9 +838,16 @@ fn up_without_arguments_starts_a_group_and_not_the_services_it_covers() {
     let output = procly.procly_in(&main, &["up"]);
 
     assert_success(&output);
-    assert_eq!(stdout(&output), "dev started\n");
+    let (web, api) = (lease_of(&procly, &main, "web"), lease_of(&procly, &main, "api"));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "dev started\n{}{}",
+            covered_line("web", "started", web),
+            covered_line("api", "started", api)
+        )
+    );
     assert_eq!(start_count(&starts), 1);
-    let api = lease_of(&procly, &main, "api");
     let covered = procly.procly_in(&main, &["up", "api"]);
     assert_eq!(
         stdout(&covered),
@@ -633,7 +934,14 @@ fn a_group_running_when_the_daemon_was_killed_is_reattached_and_still_covers_its
         format!("web reused (via dev) http://localhost:{web} port {web}\n")
     );
     let group = procly.procly_in(&main, &["up", "dev"]);
-    assert_eq!(stdout(&group), "dev reused\n");
+    assert_eq!(
+        stdout(&group),
+        format!(
+            "dev reused\n{}{}",
+            covered_line("web", "reused", web),
+            covered_line("api", "reused", api)
+        )
+    );
     assert_eq!(start_count(&starts), 1);
     assert_success(&procly.procly_in(&main, &["down", "dev"]));
     eventually("both Services are gone", || !listens(web) && !listens(api));
@@ -765,9 +1073,48 @@ fn logs_of_a_service_covered_by_a_running_group_print_the_output_of_the_group() 
         logs.contains(&format!("listening on {web}\n")) && logs.contains(&format!("listening on {api}\n"))
     });
     let logs = procly.procly_in(&main, &["logs", "web"]);
+    let group_logs = procly.procly_in(&main, &["logs", "dev"]);
 
     assert_success(&logs);
-    assert_eq!(stdout(&logs), stdout(&procly.procly_in(&main, &["logs", "dev"])));
+    assert_eq!(stdout(&logs), stdout(&group_logs));
+    assert_eq!(
+        stderr(&logs),
+        "procly: web is covered by the Group dev, this is the output of dev, every process it started included\n"
+    );
+    assert_eq!(stderr(&group_logs), "");
+
+    // Both streams in one file, which keeps the order they were written in.
+    let both = procly.scratch().join("both");
+    let file = std::fs::File::create(&both).unwrap();
+    let status = procly
+        .command()
+        .current_dir(&main)
+        .args(["logs", "web"])
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .status()
+        .expect("the procly binary runs");
+    assert!(status.success(), "{status}");
+    assert_eq!(
+        std::fs::read_to_string(&both).unwrap(),
+        format!("{}{}", stderr(&logs), stdout(&logs))
+    );
+}
+
+#[test]
+fn logs_json_names_the_group_for_a_service_it_covers_and_no_group_otherwise() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, &server_service("worker", free_port(), ""));
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["up", "worker"]));
+
+    let covered = json_succeeded(&procly.procly_in(&main, &["logs", "web", "--json"]));
+    let group = json_succeeded(&procly.procly_in(&main, &["logs", "dev", "--json"]));
+    let alone = json_succeeded(&procly.procly_in(&main, &["logs", "worker", "--json"]));
+
+    assert_eq!(covered["group"], "dev");
+    assert_eq!(group.get("group"), None);
+    assert_eq!(alone.get("group"), None);
 }
 
 #[test]
@@ -795,7 +1142,10 @@ fn a_group_that_covers_one_service_is_reached_through_it_and_up_starts_the_other
     // The Group stands for `web`, and `api` starts on its own.
     assert_eq!(
         stdout(&output),
-        format!("api started http://localhost:{api} port {api}\ndev started\n")
+        format!(
+            "api started http://localhost:{api} port {api}\ndev started\n{}",
+            covered_line("web", "started", web)
+        )
     );
     let through_the_group = procly.procly_in(&main, &["up", "web"]);
     assert_eq!(

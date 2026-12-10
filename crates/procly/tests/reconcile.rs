@@ -404,7 +404,12 @@ fn a_daemon_stopped_cleanly_leaves_no_service_for_the_next_one_to_reconcile() {
     assert!(!common::is_alive(server));
     let output = procly.procly_in(&main, &["status"]);
     assert_success(&output);
-    assert!(!stdout(&output).contains("service web"), "{}", stdout(&output));
+    // The Daemon has no row for it, so it is listed as the declared Service it is.
+    assert!(
+        stdout(&output).contains("\n    service web stopped\n"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]

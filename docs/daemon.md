@@ -137,4 +137,4 @@ When a Job ends and a bound is exceeded, the oldest Job that ended with exit cod
 
 `wait` and `logs` on an evicted Job fail as for an identifier that never existed, with exit code 125 and `no job <id>` on stderr. The Daemon also forgets its ended Jobs when it restarts, and a [Worktree release](worktree-release.md) forgets those of its Worktree.
 
-Ended Services are not bounded. Each stays reported by `procly status` under its Worktree and name until `up` starts it again, a Worktree release forgets it, or the Daemon restarts.
+Ended Services are not bounded. Each stays reported by `procly status` under its Worktree and name until `up` starts it again, a Worktree release forgets it, or the Daemon restarts. After one of the last 2, `procly status` lists a declared one as [`stopped`](json.md#services-that-never-ran).

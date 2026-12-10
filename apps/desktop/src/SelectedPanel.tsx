@@ -23,6 +23,7 @@ import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
 import { inWorktree } from "./shell";
+import { runs } from "./state";
 import { State } from "./StateMark";
 import { formatMoment } from "./time";
 import type { Line } from "./transcript";
@@ -35,7 +36,7 @@ function targetOf(selected: Followed): OutputTarget {
         mode: "follow",
         name: selected.service.service,
         cwd: selected.worktree.path,
-        running: selected.service.state !== "ended",
+        running: runs(selected.service),
       };
     case "job":
       return {
@@ -104,8 +105,9 @@ function Actions({ selected, onChanged }: { selected: Followed; onChanged: () =>
         <ServiceActions
           name={selected.service.service}
           cwd={selected.worktree.path}
-          running={selected.service.state !== "ended"}
+          running={runs(selected.service)}
           restartable={selected.service.restartable}
+          neverStarted={selected.service.state === "stopped"}
           onChanged={onChanged}
         />
       );
@@ -371,17 +373,22 @@ function Facts({ selected, at }: { selected: Followed; at: number }) {
               <dt>Port</dt>
               <dd className="port-line">
                 <PortPill port={selected.service.port} />
-                {selected.service.state === "ended" ? null : (
+                {runs(selected.service) ? (
                   <OpenLocalhost
                     port={selected.service.port}
                     url={leaseUrl(selected.service, selected.service.port)}
                   />
-                )}
+                ) : null}
               </dd>
             </>
           )}
-          <dt>Started</dt>
-          <dd>{formatMoment(selected.service.started_at, at)}</dd>
+          {/* A Service that never ran has no start to tell. */}
+          {selected.service.state === "stopped" ? null : (
+            <>
+              <dt>Started</dt>
+              <dd>{formatMoment(selected.service.started_at, at)}</dd>
+            </>
+          )}
         </>
       ) : null}
       {selected.kind === "compose" && selected.container.port !== null ? (

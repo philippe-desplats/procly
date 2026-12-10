@@ -6,13 +6,15 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use nix::sys::signal::{SigSet, Signal};
 
+use crate::ansi::Sequences;
 use crate::json::{self, FollowEvent};
 use crate::protocol::{Request, Response};
 use crate::state_dir::StateDir;
-use crate::{caller_env, client, print, unexpected};
+use crate::{caller_env, client, covered_note, print, unexpected};
 
-/// Follows the output of the Job or the Service `name`, as text or as one JSON document per line with `json`.
-pub(crate) fn run(state: &StateDir, name: &str, json: bool) -> anyhow::Result<ExitCode> {
+/// Follows the output of the Job or the Service `name`, as text or as one JSON document per line with `json`. The
+/// backlog and every piece that follows go through the same `sequences`, so one cut between 2 of them is whole.
+pub(crate) fn run(state: &StateDir, name: &str, json: bool, mut sequences: Sequences) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let request = Request::Logs {
         name: name.to_owned(),
@@ -25,12 +27,35 @@ pub(crate) fn run(state: &StateDir, name: &str, json: bool) -> anyhow::Result<Ex
     exit_on_interrupt()?;
     for response in responses {
         match response? {
-            Response::Logs { output } if json => print_event(name, FollowEvent::Backlog { output: &output })?,
-            Response::Output { text } if json => print_event(name, FollowEvent::Output { output: &text })?,
-            Response::Logs { output: text } | Response::Output { text } => print(&text)?,
-            Response::OutputDropped { bytes } if json => print_event(name, FollowEvent::Dropped { bytes })?,
+            Response::Logs { output, group } if json => print_event(
+                name,
+                FollowEvent::Backlog {
+                    output: &sequences.filter(&output),
+                    group: group.as_deref(),
+                },
+            )?,
+            Response::Output { text } if json => {
+                let output = sequences.filter(&text);
+                // A piece holding nothing but sequences leaves nothing to tell.
+                if !output.is_empty() {
+                    print_event(name, FollowEvent::Output { output: &output })?;
+                }
+            }
+            // The backlog comes first and only once, even through the restarts of the Service.
+            Response::Logs { output, group } => {
+                if let Some(group) = group {
+                    eprintln!("{}", covered_note(name, &group));
+                }
+                print(&sequences.filter(&output))?;
+            }
+            Response::Output { text } => print(&sequences.filter(&text))?,
             Response::OutputDropped { bytes } => {
-                eprintln!("procly: {bytes} bytes of output dropped, read too slowly");
+                sequences.reset();
+                if json {
+                    print_event(name, FollowEvent::Dropped { bytes })?;
+                } else {
+                    eprintln!("procly: {bytes} bytes of output dropped, read too slowly");
+                }
             }
             Response::LogsEnded => {
                 if json {

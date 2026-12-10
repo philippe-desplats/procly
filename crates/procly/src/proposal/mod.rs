@@ -1,12 +1,13 @@
 //! `procly init`: a `procly.toml` proposed from the package scripts and the compose file of a Worktree.
 //!
 //! The proposal is a starting point to review, not a guess to trust: it declares only what the Worktree states, and
-//! leaves out what it would have to invent, such as the port of a dev server that names none.
+//! leaves out what it would have to invent, such as the port of a dev server that its package states nowhere.
 
 mod compose;
 mod cover;
 mod group;
 mod scripts;
+mod turbo;
 
 pub(crate) use compose::bundled_driver;
 
@@ -161,6 +162,12 @@ fn service_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// `text` on a single line, each control character a space, so that a name read from the Worktree, which may hold a
+/// line break, does not end the TOML comment or the line of stderr it is written in.
+fn single_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// A `procly.toml` proposed, and what the proposal tells the user about it.
 #[derive(Debug)]
 pub(crate) struct Proposed {
@@ -193,8 +200,8 @@ pub(crate) fn propose(worktree: &Path, from: &Path, repository: &str) -> Result<
     })
 }
 
-/// `body` with each comment of `comments` written as a line right above the table of its Service. A Service name of a
-/// proposal is a bare TOML key, so its table is written `[services.<name>]`.
+/// `body` with each comment of `comments` written right above the table of its Service, one comment line per line of
+/// its text. A Service name of a proposal is a bare TOML key, so its table is written `[services.<name>]`.
 fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
     let mut text = String::with_capacity(body.len());
     for line in body.split_inclusive('\n') {
@@ -203,7 +210,7 @@ fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
             .strip_prefix("[services.")
             .and_then(|rest| rest.strip_suffix(']'))
             .and_then(|name| comments.get(name));
-        if let Some(comment) = comment {
+        for comment in comment.into_iter().flat_map(|comment| comment.lines()) {
             text.push_str("# ");
             text.push_str(comment);
             text.push('\n');

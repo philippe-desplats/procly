@@ -12,7 +12,10 @@ import type { Response } from "./protocol/Response";
 const AT = Date.UTC(2026, 10, 7, 21, 0, 0);
 const PATH = "/p/work/acme/web-fix";
 
-/** A Worktree with a Service listening on a port, a Job that failed and a Foreign process. */
+/**
+ * A Worktree with a Service listening on a port, a declared Service that never ran, a Job that failed and a Foreign
+ * process.
+ */
 const scene: Response = {
   response: "status",
   repositories: [
@@ -33,6 +36,14 @@ const scene: Response = {
               started_at: AT - 60_000,
               restartable: true,
               state: "healthy",
+            },
+            {
+              service: "worker",
+              port: null,
+              reattached: false,
+              started_at: 0,
+              restartable: false,
+              state: "stopped",
             },
           ],
           jobs: [
@@ -253,6 +264,18 @@ describe("the context menu of a row", () => {
     await choose(await shownMenu(calls), "Stop");
 
     expect(await screen.findByText("web is held by something else")).toHaveAttribute("role", "alert");
+  });
+
+  it("offers no Stop and no mark on a declared Service that never ran, and copies the command that starts it", async () => {
+    const calls = rust(unseen);
+    rightClick(await openWorktree(), /^worker/);
+
+    const entries = await shownMenu(calls);
+
+    expect(entries).toEqual([
+      { kind: "copy", title: "Copy Logs Command", text: "(cd /p/work/acme/web-fix && procly logs worker)" },
+      { kind: "copy", title: "Copy Up Command", text: "(cd /p/work/acme/web-fix && procly up worker)" },
+    ]);
   });
 
   it("offers no Stop on a Job, which only a Service or an Isolated Compose service has", async () => {

@@ -19,7 +19,7 @@ pub struct Worktree {
 }
 
 /// Bumped on any incompatible change, the Daemon refuses a request carrying another version.
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -38,7 +38,8 @@ pub enum Request {
     Wait { job: String },
     /// Answers the recent output of the Job `name`, or else of the Service `name` of the Worktree holding `cwd`. An
     /// ended Job that was evicted is no longer found, as for [`Request::Wait`]. The
-    /// output of a Compose service is the one of its container, read with `docker compose` in `env`.
+    /// output of a Compose service is the one of its container, read with `docker compose` in `env`. For a Service a
+    /// running Group covers, it is the output of the Group, which [`Response::Logs`] then names.
     ///
     /// With `follow`, the answer is a stream: [`Response::Logs`] with the backlog, then [`Response::Output`] as output
     /// arrives, through the automatic restarts of a Service that crashed, then [`Response::LogsEnded`] once the Job
@@ -142,6 +143,10 @@ pub enum Response {
     },
     Logs {
         output: String,
+        /// The running Group the output is the one of, when [`Request::Logs`] asked for a Service it covers. Left out
+        /// otherwise, and absent from the answers of a Daemon that predates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     Status(StatusReport),
     /// The Service is healthy.
@@ -160,6 +165,9 @@ pub enum Response {
         urls: BTreeMap<String, String>,
         /// What went wrong without failing `up`, such as a Portless alias that could not be made.
         warnings: Vec<String>,
+        /// As the `covers` of [`UpService`], when the Service is a Group.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        covers: Vec<UpService>,
     },
     /// Every Service `up` without a Service brought up or found running, in the order it brought them up.
     UpAll {
@@ -510,6 +518,10 @@ pub struct UpService {
     pub urls: BTreeMap<String, String>,
     /// What went wrong without failing `up`, such as a Portless alias that could not be made.
     pub warnings: Vec<String>,
+    /// For a Group, each Service it covers, in the order it covers them, reached through it with its outcome. Left
+    /// out when empty: for any other Service, and in the answer of a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<UpService>,
 }
 
 /// A Compose service a Worktree let go of, whose container keeps running while another Worktree needs it.
@@ -788,8 +800,25 @@ pub struct ServiceStatus {
     /// the status of a Daemon older than the key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub urls: BTreeMap<String, String>,
+    /// Each Service the running Group covers, in the order it covers them, with its Leases and where to reach them.
+    /// Left out when empty: for an ended Group, any other Service, and in the status of a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<CoveredService>,
     #[serde(flatten)]
     pub state: ServiceState,
+}
+
+/// A Service a running Group covers, as the status of the Group lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CoveredService {
+    pub service: String,
+    /// The Lease its health check probes, if it has a Port name.
+    pub port: Option<u16>,
+    /// Every Lease of the Service, by Port name.
+    pub ports: BTreeMap<String, u16>,
+    /// Where to reach each Lease whose scheme Procly knows, by Port name, as the `urls` of [`UpService`] give them.
+    pub urls: BTreeMap<String, String>,
 }
 
 /// A Lease of the Main worktree that differs from the declared port of its Port name, kept while its Service runs.
@@ -815,6 +844,12 @@ pub enum ServiceState {
     Ended {
         end: ServiceEnd,
     },
+    /// A declared Service that has no row, shown as `stopped`, which is not the end [`ServiceEnd::Stopped`] of a
+    /// Service that did run. The Daemon sends one for each such Service of each Worktree git lists in a status, read
+    /// from its `procly.toml`, with no port, no start time, and neither re-attached nor restartable. A Daemon of
+    /// [`PROTOCOL_VERSION`] 23 or before sends none.
+    #[serde(rename = "stopped")]
+    NeverStarted,
 }
 
 /// A declared Service, as the Guard matches a command it blocks against it.
@@ -1213,8 +1248,31 @@ mod tests {
             job: "3f9a1c2e".to_owned(),
         })
         .unwrap();
-        assert_eq!(line, "{\"version\":23,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
+        assert_eq!(line, "{\"version\":24,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
         assert!(matches!(decode::<Request>(&line), Ok(Request::Wait { job }) if job == "3f9a1c2e"));
+    }
+
+    #[test]
+    fn an_output_names_its_group_only_when_it_has_one_and_reads_without_it() {
+        let covered = encode(Response::Logs {
+            output: "a\n".to_owned(),
+            group: Some("dev".to_owned()),
+        })
+        .unwrap();
+        assert_eq!(
+            covered,
+            "{\"version\":24,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
+        );
+        let alone = encode(Response::Logs {
+            output: "a\n".to_owned(),
+            group: None,
+        })
+        .unwrap();
+        assert_eq!(alone, "{\"version\":24,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
+        assert!(matches!(
+            decode::<Response>(&alone),
+            Ok(Response::Logs { group: None, .. })
+        ));
     }
 
     #[test]
@@ -1226,7 +1284,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             conflict,
-            "{\"version\":23,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
+            "{\"version\":24,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
         );
         assert!(matches!(
             decode::<Response>(&conflict),
@@ -1242,7 +1300,7 @@ mod tests {
             kind: None,
         })
         .unwrap();
-        let before = "{\"version\":23,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
+        let before = "{\"version\":24,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
         assert_eq!(failure, before);
         assert!(matches!(
             decode::<Response>(before),
@@ -1259,7 +1317,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":23,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
+            "{\"version\":24,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1276,7 +1334,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":23,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
+            "{\"version\":24,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1284,7 +1342,7 @@ mod tests {
         ));
 
         // A request from a client that never heard of the flag is a real release.
-        let absent = "{\"version\":23,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
+        let absent = "{\"version\":24,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
         assert!(matches!(
             decode::<Request>(absent),
             Ok(Request::WorktreeRelease { dry_run: false, .. })
@@ -1452,6 +1510,7 @@ mod tests {
                 restartable: true,
                 stale_leases: Vec::new(),
                 urls: BTreeMap::new(),
+                covers: Vec::new(),
                 state: ServiceState::Healthy,
             }],
             jobs: Vec::new(),
@@ -1499,7 +1558,7 @@ mod tests {
 
     #[test]
     fn a_logs_request_without_follow_asks_for_the_backlog_only() {
-        let line = r#"{"version":23,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
+        let line = r#"{"version":24,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
         assert!(matches!(
             decode::<Request>(line),
             Ok(Request::Logs { follow: false, .. })
@@ -1514,20 +1573,20 @@ mod tests {
         .unwrap();
         assert_eq!(
             output,
-            "{\"version\":23,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
+            "{\"version\":24,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
         );
         assert!(matches!(decode::<Response>(&output), Ok(Response::Output { text }) if text == "ready\n"));
         let dropped = encode(Response::OutputDropped { bytes: 4096 }).unwrap();
         assert_eq!(
             dropped,
-            "{\"version\":23,\"response\":\"output_dropped\",\"bytes\":4096}\n"
+            "{\"version\":24,\"response\":\"output_dropped\",\"bytes\":4096}\n"
         );
         assert!(matches!(
             decode::<Response>(&dropped),
             Ok(Response::OutputDropped { bytes: 4096 })
         ));
         let ended = encode(Response::LogsEnded).unwrap();
-        assert_eq!(ended, "{\"version\":23,\"response\":\"logs_ended\"}\n");
+        assert_eq!(ended, "{\"version\":24,\"response\":\"logs_ended\"}\n");
         assert!(matches!(decode::<Response>(&ended), Ok(Response::LogsEnded)));
     }
 

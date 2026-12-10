@@ -430,6 +430,7 @@ mod tests {
             restartable: false,
             stale_leases: Vec::new(),
             urls: BTreeMap::new(),
+            covers: Vec::new(),
             state: ServiceState::Ended { end },
         }
     }
@@ -522,12 +523,13 @@ mod tests {
     }
 
     #[test]
-    fn a_service_that_still_runs_or_is_about_to_is_not_a_failure() {
+    fn a_service_that_still_runs_is_about_to_or_never_ran_is_not_a_failure() {
         let mut web = worktree("/p/work/acme/web");
         for (name, state) in [
             ("starting", ServiceState::Starting),
             ("healthy", ServiceState::Healthy),
             ("restarting", ServiceState::Restarting),
+            ("stopped", ServiceState::NeverStarted),
         ] {
             web.services.push(ServiceStatus {
                 service: name.to_owned(),
@@ -537,6 +539,7 @@ mod tests {
                 restartable: false,
                 stale_leases: Vec::new(),
                 urls: BTreeMap::new(),
+                covers: Vec::new(),
                 state,
             });
         }

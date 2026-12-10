@@ -1243,6 +1243,369 @@ fn a_proposed_group_is_said_to_isolate_secondary_worktrees_only_through_the_port
     assert_loads(&procly, &main, "dev");
 }
 
+/// A monorepo whose root `dev` script is `script`, with 2 apps whose `.env.example` gives each a port, so that the Group
+/// gets `PORT_API_HTTP` and `PORT_WEB_HTTP`, and the `extra` files.
+fn turbo_monorepo(procly: &Procly, script: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let root = format!(r#"{{"name": "acme", "workspaces": ["apps/*"], "scripts": {{"dev": "{script}"}}}}"#);
+    let mut files = vec![
+        ("package.json", root.as_str()),
+        (
+            "apps/web/package.json",
+            r#"{"name": "web", "scripts": {"dev": "next dev"}}"#,
+        ),
+        ("apps/web/.env.example", "PORT=3001\n"),
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    files.extend_from_slice(extra);
+    repository(procly, &files)
+}
+
+/// What stderr and the comment above the Group say when the file `file` drops the port variables, after `the ` or
+/// `The `.
+fn turbo_warning(file: &str) -> String {
+    format!(
+        "Group dev runs turbo, and {file} does not pass PORT_* through to its tasks, add \"PORT_*\" to \
+         globalPassThroughEnv in {file}."
+    )
+}
+
+#[test]
+fn a_turbo_json_that_drops_the_port_variables_is_said_on_stderr_and_above_the_group() {
+    let procly = Procly::new();
+    let main = turbo_monorepo(
+        &procly,
+        "turbo run dev",
+        &[(
+            "turbo.json",
+            r#"{"globalPassThroughEnv": ["CI"], "tasks": {"dev": {}}}"#,
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let warning = turbo_warning("turbo.json");
+    let notes = stderr(&output);
+    assert!(notes.contains(&format!("procly: the {warning}\n")), "{notes}");
+    let proposal = stdout(&output);
+    let sentence = GROUP_WARNING.replacen("the ", "The ", 1);
+    let comment = format!("# {sentence}.\n# The {warning}\n[services.dev]\n");
+    assert!(proposal.contains(&comment), "{proposal}");
+    assert_loads(&procly, &main, "dev");
+}
+
+/// Runs init on a turbo monorepo whose root `dev` script is `script`, with the `extra` files, asserts it proposed the
+/// Group, and tells whether it says the port variables are dropped, on stderr and in the proposal alike.
+fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
+    let procly = Procly::new();
+    let main = turbo_monorepo(&procly, script, extra);
+
+    let output = init(&procly, &main);
+
+    let (notes, proposal) = (stderr(&output), stdout(&output));
+    assert!(proposal.contains("[services.dev]"), "{script}: {proposal}");
+    let on_stderr = notes.contains("through to its tasks");
+    assert_eq!(
+        proposal.contains("through to its tasks"),
+        on_stderr,
+        "{script} {extra:?}: {notes}\n{proposal}"
+    );
+    on_stderr
+}
+
+#[test]
+fn a_turbo_json_that_passes_the_port_variables_through_by_any_key_gets_no_line() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_*", "CI"]}"#,
+        r#"{"globalEnv": ["PORT_*"]}"#,
+        r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"tasks": {"dev": {"env": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"dev": {"env": ["PORT_*"]}}}"#,
+    ] {
+        assert!(!says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+#[test]
+fn the_port_variables_of_another_task_do_not_count() {
+    for config in [
+        r#"{"tasks": {"build": {"env": ["PORT_*"], "passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"build": {"env": ["PORT_*"]}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+#[test]
+fn every_task_the_group_runs_has_to_pass_the_port_variables() {
+    let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(says_dropped("turbo run dev lint", &[("turbo.json", lint_only)]));
+    // The value of an option is no task, so `20` and `stream` ask nothing of the configuration.
+    let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped(
+        "turbo run dev --concurrency 20 --ui stream",
+        &[("turbo.json", dev_only)]
+    ));
+    let both =
+        r#"{"globalEnv": ["CI"], "tasks": {"dev": {"env": ["PORT_*"]}, "lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped("turbo run dev lint", &[("turbo.json", both)]));
+}
+
+/// A `turbo.json` that passes no port variable through.
+const DROPPING: (&str, &str) = ("turbo.json", r#"{"globalPassThroughEnv": ["CI"]}"#);
+
+#[test]
+fn a_group_that_does_not_run_turbo_gets_no_line_about_turbo_json() {
+    for script in [
+        "pnpm -r --parallel dev",
+        "turbo-ignore && pnpm -r dev",
+        // The only turbo command is left out of the Group, which runs the other one.
+        "turbo run build && pnpm -r dev",
+    ] {
+        assert!(!says_dropped(script, &[DROPPING]), "{script}");
+    }
+}
+
+#[test]
+fn a_group_over_turbo_with_no_turbo_json_gets_no_line() {
+    assert!(!says_dropped("turbo run dev", &[]));
+}
+
+#[test]
+fn every_way_a_root_script_runs_turbo_is_read() {
+    for script in [
+        "turbo dev",
+        "turbo run dev --filter=web --filter=api",
+        "turbo --filter web --filter api run dev",
+        "cross-env FORCE_COLOR=1 turbo watch dev",
+        "npx turbo run dev",
+        "pnpm turbo run dev",
+        "yarn turbo dev",
+        "bun run turbo dev",
+        // What is left once the command that starts no dev server is out.
+        "stripe listen & turbo run dev",
+        "concurrently \\\"turbo run dev\\\"",
+        "bash -c 'turbo run dev'",
+    ] {
+        assert!(says_dropped(script, &[DROPPING]), "{script}");
+    }
+}
+
+/// A `turbo.json` as Turborepo documents it, with comments, whose URL holds the 2 slashes of a comment.
+const COMMENTED: &str = r#"{
+  // See https://turborepo.dev/docs/reference/configuration
+  "$schema": "https://turborepo.dev/schema.json",
+  /* The ports of the Group go to the apps. */
+  "globalPassThroughEnv": ["PORT_*"] // no cache hash
+}
+// end"#;
+
+#[test]
+fn the_comments_of_turbo_json_and_turbo_jsonc_are_tolerated() {
+    let dropping = COMMENTED.replace("PORT_*", "CI");
+    for file in ["turbo.json", "turbo.jsonc"] {
+        assert!(!says_dropped("turbo run dev", &[(file, COMMENTED)]), "{file}");
+        assert!(says_dropped("turbo run dev", &[(file, &dropping)]), "{file}");
+    }
+}
+
+#[test]
+fn a_turbo_jsonc_is_named_in_the_line_and_read_only_without_a_turbo_json() {
+    let procly = Procly::new();
+    let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.jsonc", DROPPING.1)]);
+
+    let output = init(&procly, &main);
+
+    let warning = turbo_warning("turbo.jsonc");
+    assert!(stderr(&output).contains(&warning), "{}", stderr(&output));
+
+    let passing = r#"{"globalPassThroughEnv": ["PORT_*"]}"#;
+    assert!(!says_dropped(
+        "turbo run dev",
+        &[("turbo.json", passing), ("turbo.jsonc", DROPPING.1)]
+    ));
+    assert!(says_dropped("turbo run dev", &[DROPPING, ("turbo.jsonc", passing)]));
+}
+
+#[test]
+fn a_turbo_json_that_does_not_read_gets_no_line_and_init_succeeds() {
+    for files in [
+        // Not JSON, and the `turbo.jsonc` beside it is not read in its place.
+        &[
+            ("turbo.json", "{\"globalPassThroughEnv\": [\"CI\""),
+            ("turbo.jsonc", DROPPING.1),
+        ][..],
+        &[("turbo.json", "{\"globalPassThroughEnv\": [\"CI\"]} /* never closed")][..],
+        &[("turbo.json", "[]")][..],
+        // A directory in its place cannot be read.
+        &[("turbo.json/keep", ""), ("turbo.jsonc", DROPPING.1)][..],
+    ] {
+        assert!(!says_dropped("turbo run dev", files), "{files:?}");
+    }
+}
+
+#[test]
+fn every_port_variable_of_the_group_matched_by_some_entry_passes() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_*", "PORT_WEB_*"]}"#,
+        r#"{"globalPassThroughEnv": ["*_HTTP"]}"#,
+        r#"{"globalPassThroughEnv": ["P*_*_HTTP"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT_WEB_HTTP"]}"#,
+        r#"{"globalEnv": ["PORT_API_HTTP"], "tasks": {"dev": {"passThroughEnv": ["PORT_W*"]}}}"#,
+    ] {
+        assert!(!says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_API_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP", "NEXT_*"]}"#,
+        // A pattern matches a whole name.
+        r#"{"globalPassThroughEnv": ["*_HTT", "ORT_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_*_HTTPS"]}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    // Only the Services the Group covers count.
+    assert!(!says_dropped(
+        "turbo run dev --filter=web & stripe listen",
+        &[("turbo.json", r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP"]}"#)]
+    ));
+}
+
+#[test]
+fn an_entry_that_starts_with_a_bang_takes_out_what_it_matches() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_WEB_*"]}"#,
+        // Wherever it is listed, before what it takes out or under another key.
+        r#"{"globalPassThroughEnv": ["!PORT_API_HTTP", "*"]}"#,
+        r#"{"globalPassThroughEnv": ["*"], "tasks": {"dev": {"passThroughEnv": ["!PORT_*"]}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    let others = r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_ADMIN_*", "!CI"]}"#;
+    assert!(!says_dropped("turbo run dev", &[("turbo.json", others)]), "{others}");
+
+    // Without a port to name, a negation counts when it takes out every port variable.
+    for config in [
+        r#"{"globalPassThroughEnv": ["*", "!PORT_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_*", "!*"]}"#,
+    ] {
+        assert!(says_dropped_without_ports(config), "{config}");
+    }
+    let others = r#"{"globalPassThroughEnv": ["*", "!NEXT_*"]}"#;
+    assert!(!says_dropped_without_ports(others), "{others}");
+}
+
+#[test]
+fn a_turbo_json_in_loose_mode_gets_no_line() {
+    let loose = r#"{"envMode": "loose", "globalPassThroughEnv": ["CI"]}"#;
+    assert!(!says_dropped("turbo run dev", &[("turbo.json", loose)]));
+    for config in [
+        r#"{"envMode": "strict"}"#,
+        // Only the top level sets the mode.
+        r#"{"tasks": {"dev": {"envMode": "loose"}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+#[test]
+fn a_turbo_command_run_in_loose_mode_gets_no_line() {
+    for script in [
+        "turbo run dev --env-mode=loose",
+        "turbo run dev --env-mode loose",
+        "turbo --env-mode loose run dev",
+        "concurrently \\\"turbo run dev --env-mode=loose\\\"",
+    ] {
+        assert!(!says_dropped(script, &[DROPPING]), "{script}");
+    }
+    for script in [
+        "turbo run dev --env-mode=strict",
+        "turbo run dev --env-mode strict",
+        // What follows `--` goes to the tasks.
+        "turbo run dev -- --env-mode=loose",
+        // The other turbo command of the Group still runs in strict mode.
+        "turbo run dev --env-mode=loose & turbo run dev",
+    ] {
+        assert!(says_dropped(script, &[DROPPING]), "{script}");
+    }
+}
+
+#[test]
+fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[
+            (
+                "package.json",
+                r#"{"name": "acme", "workspaces": ["apps/*"], "scripts": {"dev": "turbo run dev"}}"#,
+            ),
+            (
+                "apps/my-app/package.json",
+                r#"{"name": "my-app", "scripts": {"dev": "next dev --experimental-https --port 3001"}}"#,
+            ),
+            ("turbo.json", r#"{"globalPassThroughEnv": ["PORT_MY_APP_HTTPS"]}"#),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert!(!stderr(&output).contains("through to its tasks"), "{}", stderr(&output));
+    let environment = procly.procly_in(&main, &["env", "dev"]);
+    assert_success(&environment);
+    assert!(
+        stdout(&environment).contains("PORT_MY_APP_HTTPS="),
+        "{}",
+        stdout(&environment)
+    );
+}
+
+/// Whether init says the port variables are dropped for a monorepo whose Services got no port, with `config` as its
+/// `turbo.json`.
+fn says_dropped_without_ports(config: &str) -> bool {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", config));
+    let main = repository(&procly, &files);
+
+    stderr(&init(&procly, &main)).contains("through to its tasks")
+}
+
+#[test]
+fn a_group_whose_apps_got_no_port_passes_by_a_wildcard_that_can_match_a_port_variable() {
+    for pattern in ["*", "PORT*", "PORT_*", "PORT_API_*"] {
+        let config = format!(r#"{{"globalPassThroughEnv": ["{pattern}"]}}"#);
+        assert!(!says_dropped_without_ports(&config), "{config}");
+    }
+    for pattern in ["NEXT_*", "PORT_", "PORT_API_HTTP"] {
+        let config = format!(r#"{{"globalPassThroughEnv": ["{pattern}"]}}"#);
+        assert!(says_dropped_without_ports(&config), "{config}");
+    }
+}
+
+#[test]
+fn a_group_whose_apps_got_no_port_still_needs_the_wildcard() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(DROPPING);
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert!(
+        stderr(&output).contains(&turbo_warning("turbo.json")),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn no_group_proposed_means_no_warning_about_it() {
     let procly = Procly::new();
@@ -1279,6 +1642,9 @@ fn a_port_in_the_env_example_of_a_covered_app_is_named_with_its_file() {
         group_warning(&output),
         format!("procly: {GROUP_WARNING}, and web has port 3001 written in apps/web/.env.example.")
     );
+    // The declared port of the Service is the one the Group sentence names, from the same file.
+    assert_comment_above(&stdout(&output), "web", "# port 3001 read from apps/web/.env.example");
+    assert_eq!(run_and_port(&stdout(&output), "web").1, Some(3001));
 }
 
 #[test]
@@ -1565,4 +1931,442 @@ fn packages_found_below_the_root_are_named_in_the_order_of_their_directories() {
         ["cd x/y && npm run dev", "cd x-y && npm run dev"],
         "{proposal}"
     );
+}
+
+/// A workspace without a Group whose packages are `apps`, each a name, a `dev` script and the text of its
+/// `.env.example`.
+fn apps_with_env_examples(procly: &Procly, apps: &[(&str, &str, &str)]) -> PathBuf {
+    let main = repository(
+        procly,
+        &[("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#)],
+    );
+    for (name, script, example) in apps {
+        let package = serde_json::json!({ "name": name, "scripts": { "dev": script } });
+        write(&main.join(format!("apps/{name}/package.json")), &package.to_string());
+        write(&main.join(format!("apps/{name}/.env.example")), example);
+    }
+    main
+}
+
+#[test]
+fn a_port_written_in_the_dev_script_wins_over_the_env_example() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("web", "next dev --port 4000", "PORT=3333\n"),
+            // Names ports, though not one init can take, so the example does not stand for them.
+            ("two", "a --port 3000 & b --port 3001", "PORT=3333\n"),
+        ],
+    );
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "web").1, Some(4000), "{proposal}");
+    assert_eq!(run_and_port(&proposal, "two").1, None, "{proposal}");
+    assert!(!proposal.contains("read from"), "{proposal}");
+}
+
+/// The lines of stderr that say a Service is proposed with no port.
+fn portless_warnings(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("has no port"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What stderr says of `service`, whose package in `apps/<service>` states no port.
+fn no_port_found(service: &str) -> String {
+    format!(
+        "procly: the Service {service} has no port: none was found in its dev script nor in \
+         apps/{service}/.env.example, declare one if the Service listens."
+    )
+}
+
+#[test]
+fn a_service_proposed_with_no_port_is_warned_about_and_nothing_else_of_the_env_files_is_printed() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("apps/api/.env", "PORT=4455\nAPP_KEY=secret-of-dot-env\n"));
+    files.push((
+        "apps/api/.env.example",
+        "APP_KEY=secret-of-the-example\nSMTP_PORT=5566\n",
+    ));
+    // A Compose service with no port, which is not a package Service.
+    files.push(("compose.yaml", "services:\n  queue:\n    image: acme/queue\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    // Each covered Service has its line, the Group and the Compose service have none.
+    assert_eq!(
+        portless_warnings(&output),
+        [no_port_found("api"), no_port_found("web")],
+        "{}",
+        stderr(&output)
+    );
+    let everything = format!("{}{}", stdout(&output), stderr(&output));
+    for value in ["4455", "secret-of-dot-env", "secret-of-the-example", "5566"] {
+        assert!(!everything.contains(value), "{value} in\n{everything}");
+    }
+    assert_eq!(run_and_port(&stdout(&output), "api").1, None);
+}
+
+#[test]
+fn a_service_proposed_with_a_port_gets_no_warning() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("web", "next dev --port 4000", ""),
+            ("api", "node ace serve", "PORT=3333\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(portless_warnings(&output), Vec::<String>::new(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_service_whose_script_writes_several_ports_is_warned_about_as_such() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("two", "a --port 3000 & b --port 3001", "PORT=3333\n")]);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        portless_warnings(&output),
+        [
+            "procly: the Service two has no port: its dev script writes several different ones, so none is taken, \
+          declare one if the Service listens."
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn the_comment_and_the_warning_name_the_service_by_the_name_it_was_given() {
+    let procly = Procly::new();
+    let main = tracked_repository(
+        &procly,
+        &[
+            ("a/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+            ("b/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+            ("b/.env.example", "PORT=3333\n"),
+            ("c/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_comment_above(&proposal, "app-2", "# port 3333 read from b/.env.example");
+    assert_eq!(
+        portless_warnings(&output),
+        [
+            "procly: the Service app has no port: none was found in its dev script nor in a/.env.example, declare one \
+             if the Service listens.",
+            "procly: the Service app-3 has no port: none was found in its dev script nor in c/.env.example, declare one \
+             if the Service listens.",
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn an_env_example_that_is_not_utf_8_still_gives_its_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("api", "node ace serve", "")]);
+    // A comment saved in Latin-1.
+    fs::write(main.join("apps/api/.env.example"), b"# cl\xe9\nPORT=3333\n").expect("write the example");
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3333), "{proposal}");
+}
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_out_of_the_comment() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("api", "node ace serve", "PORT=3333\n")]);
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_comment_above(&proposal, "api", "# port 3333 read from apps/a b/.env.example");
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3333), "{proposal}");
+}
+
+#[test]
+fn the_port_of_an_env_example_is_named_http_even_for_a_script_that_serves_https() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("web", "next dev --experimental-https", "PORT=3443\n")]);
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "web").1, Some(3443), "{proposal}");
+}
+
+#[test]
+fn a_covered_app_writing_several_ports_has_its_example_named_by_the_group_and_not_declared() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files[2] = (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"dev": "a --port 3000 & b --port 3001"}}"#,
+    );
+    files.push(("apps/web/.env.example", "PORT=3333\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        group_warning(&output),
+        format!("procly: {GROUP_WARNING}, and web has port 3333 written in apps/web/.env.example.")
+    );
+    assert_eq!(run_and_port(&stdout(&output), "web").1, None);
+    assert!(
+        portless_warnings(&output)
+            .iter()
+            .any(|line| line.contains("Service web has no port: its dev script writes several")),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn an_env_example_that_cannot_be_read_stops_init_naming_it_and_nothing_is_written() {
+    let procly = Procly::new();
+    // No Group covers the app, and a directory stands where its `.env.example` would be.
+    let main = repository(
+        &procly,
+        &[
+            ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+            (
+                "apps/web/package.json",
+                r#"{"name": "web", "scripts": {"dev": "vite"}}"#,
+            ),
+        ],
+    );
+    fs::create_dir(main.join("apps/web/.env.example")).expect("create the directory");
+
+    let output = procly.procly_in(&main, &["init"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    let example = main
+        .canonicalize()
+        .expect("the Worktree exists")
+        .join("apps/web/.env.example");
+    assert!(
+        stderr(&output).contains(&format!("cannot read {}", example.display())),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!main.join("procly.toml").exists());
+}
+
+/// Asserts that `comment` is the line right above the table of `service` in `proposal`.
+fn assert_comment_above(proposal: &str, service: &str, comment: &str) {
+    let table = format!("\n{comment}\n[services.{service}]\n");
+    assert!(
+        proposal.contains(&table),
+        "`{comment}` sits right above {service}\n{proposal}"
+    );
+}
+
+#[test]
+fn a_port_in_the_env_example_is_declared_for_its_service_with_a_comment_naming_the_file() {
+    // One case per way init finds a package: covered by a Group, a workspace without one, below a root without a
+    // `package.json`, and the root package itself.
+    let grouped: Vec<(&str, &str)> = [&MONOREPO[..], &[("apps/api/.env.example", "PORT=3333\n")]].concat();
+    let ungrouped: Vec<(&str, &str)> = vec![
+        ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    let nested: Vec<(&str, &str)> = vec![
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    let root: Vec<(&str, &str)> = vec![
+        (
+            "package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        (".env.example", "PORT=3333\n"),
+    ];
+    for (files, run, file) in [
+        (grouped, "cd apps/api && bun run dev", "apps/api/.env.example"),
+        (ungrouped, "cd apps/api && npm run dev", "apps/api/.env.example"),
+        (nested, "cd apps/api && npm run dev", "apps/api/.env.example"),
+        (root, "npm run dev", ".env.example"),
+    ] {
+        let procly = Procly::new();
+        let main = tracked_repository(&procly, &files);
+
+        let proposal = stdout(&init(&procly, &main));
+
+        assert_eq!(
+            run_and_port(&proposal, "api"),
+            (run.to_owned(), Some(3333)),
+            "{proposal}"
+        );
+        assert_comment_above(&proposal, "api", &format!("# port 3333 read from {file}"));
+        assert_loads(&procly, &main, "api");
+    }
+}
+
+/// The lines of stderr that name a port left out because its variable has no default.
+fn left_out_ports(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("which has no default"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The sentence `init` writes for the port of the compose service `service` read from `variable`.
+fn left_out(service: &str, variable: &str) -> String {
+    format!("{service} publishes ${{{variable}}}, which has no default, declare its port in procly.toml")
+}
+
+#[test]
+fn a_compose_port_read_from_a_variable_with_no_default_is_named_on_stderr_and_above_its_service() {
+    for ports in [
+        "      - '${DB_PORT}:5432'\n",
+        "      - '${DB_PORT:?set it}:5432'\n",
+        "      - target: 5432\n        published: ${DB_PORT}\n",
+    ] {
+        let procly = Procly::new();
+        let compose = format!("services:\n  postgres:\n    image: postgres:17\n    ports:\n{ports}");
+        // The `.env` of the Repository would resolve the variable, and is never read.
+        let main = repository(&procly, &[("compose.yml", &compose), (".env", "DB_PORT=5499\n")]);
+
+        let output = init(&procly, &main);
+
+        let proposal = stdout(&output);
+        let sentence = left_out("postgres", "DB_PORT");
+        assert_eq!(left_out_ports(&output), [format!("procly: {sentence}")], "{ports}");
+        assert_comment_above(&proposal, "postgres", &format!("# {sentence}"));
+        assert!(!proposal.contains("[services.postgres.ports]"), "{proposal}");
+        assert!(!proposal.contains("5499"), "{proposal}");
+        assert_loads(&procly, &main, "postgres");
+    }
+}
+
+#[test]
+fn each_port_left_out_of_a_compose_service_gets_its_own_line_above_it() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "\
+services:
+  mail:
+    image: axllent/mailpit
+    ports:
+      - '127.0.0.1:${SMTP_PORT}:1025'
+      - '[::1]:${SMTP_PORT}:1025'
+      - '$UI_PORT:8025'
+      - '9000:9000'
+",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    let smtp = left_out("mail", "SMTP_PORT");
+    let ui = left_out("mail", "UI_PORT");
+    assert_eq!(
+        left_out_ports(&output),
+        [format!("procly: {smtp}"), format!("procly: {ui}")]
+    );
+    assert_comment_above(&proposal, "mail", &format!("# {smtp}\n# {ui}"));
+    // The literal port is proposed as it would be without the others.
+    assert!(proposal.contains("[services.mail.ports]\nport = 9000\n"), "{proposal}");
+    assert_loads(&procly, &main, "mail");
+}
+
+#[test]
+fn a_compose_port_that_is_read_or_published_nowhere_is_not_named_as_left_out() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "\
+services:
+  postgres:
+    image: postgres:17
+    ports:
+      - '${DB_PORT:-5432}:5432'
+  worker:
+    image: busybox
+",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_eq!(left_out_ports(&output), Vec::<String>::new());
+    assert!(
+        proposal.contains("[services.postgres.ports]\ndb = 5432\n"),
+        "{proposal}"
+    );
+    assert!(!proposal.contains("which has no default"), "{proposal}");
+}
+
+#[test]
+fn a_compose_port_left_out_is_named_on_stderr_with_json_too() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "services:\n  db:\n    ports:\n      - '${DB_PORT}:5432'\n",
+        )],
+    );
+
+    let output = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&output);
+    assert_eq!(
+        left_out_ports(&output),
+        [format!("procly: {}", left_out("db", "DB_PORT"))]
+    );
+}
+
+#[test]
+fn a_line_break_in_the_name_of_a_compose_service_does_not_end_its_comment() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "services:\n  \"db\\n[services.injected]\\rrun\":\n    ports:\n      - '${DB_PORT}:5432'\n",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_comment_above(
+        &proposal,
+        "db--services-injected--run",
+        &format!("# {}", left_out("db [services.injected] run", "DB_PORT")),
+    );
+    assert_loads(&procly, &main, "db--services-injected--run");
 }

@@ -473,6 +473,7 @@ mod tests {
             restartable: true,
             stale_leases: Vec::new(),
             urls: BTreeMap::new(),
+            covers: Vec::new(),
             state: ServiceState::Ended {
                 end: ServiceEnd::Exited { code: 1 },
             },

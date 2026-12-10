@@ -128,9 +128,9 @@ Run from another Worktree of the same Repository, the same command starts its ow
 procly up web              # start web and what it needs, wait until healthy, print where to reach each of its ports
 procly up                  # start every declared Service, each after what it needs
 procly env web             # print the variables Procly injects into web, without starting it
-procly logs web            # the recent output of web
+procly logs web            # the recent output of web, without escape sequences unless on a terminal or with --color
 procly logs --follow web   # the output of web as it arrives, until it ends or Ctrl-C
-procly status              # the Services and Jobs of this Worktree
+procly status              # the Services and Jobs of this Worktree, a declared Service that never ran as stopped
 procly status --all        # every Worktree of every Repository the Daemon knows
 procly down web            # stop web with its whole process tree
 procly down                # stop every Service of this Worktree
@@ -143,7 +143,7 @@ procly wait "$job"             # print its output and exit with its exit code
 Setting up a Repository and its Worktrees:
 
 ```sh
-procly init                # propose a procly.toml from the dev scripts and the compose file
+procly init                # propose a procly.toml from the dev scripts, the .env.example ports and the compose file
 procly worktree init       # prepare a fresh Worktree: copy untracked files, run setup commands
 procly worktree release    # before removing a Worktree: stop its work, release its Leases, delete its output directory (its logs), keep the rest of its data
 procly worktree release --dry-run   # print what the release would do, change nothing

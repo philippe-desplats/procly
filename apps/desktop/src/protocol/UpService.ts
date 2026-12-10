@@ -20,4 +20,9 @@ urls: { [key in string]: string },
 /**
  * What went wrong without failing `up`, such as a Portless alias that could not be made.
  */
-warnings: Array<string>, };
+warnings: Array<string>, 
+/**
+ * For a Group, each Service it covers, in the order it covers them, reached through it with its outcome. Left
+ * out when empty: for any other Service, and in the answer of a Daemon older than the key.
+ */
+covers?: Array<UpService>, };

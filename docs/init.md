@@ -1,6 +1,6 @@
 # Proposing a configuration
 
-`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
+`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, with the `PORT` key of a package's `.env.example` and, for a Group over turbo, its `turbo.json`, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
 
 ```console
 $ cd ~/code/acme
@@ -27,6 +27,7 @@ With `--json`, stdout holds 1 document with the `file`, the `toml` proposed and 
 
 ```console
 $ procly init --json
+procly: the Service app has no port: none was found in its dev script nor in .env.example, declare one if the Service listens.
 {"schema_version":1,"file":"/home/me/code/acme/procly.toml","toml":"# Proposed by `procly init`. Review it before you commit it, `procly up` starts what it declares.\n\n[services.app]\nrun = \"npm run dev\"\n","written":true}
 ```
 
@@ -51,7 +52,7 @@ A `package.json` in a directory that holds its own `procly.toml` belongs to a se
 procly: sample/project/package.json has a dev script, but sample/project holds its own procly.toml, so it is a separate project and is not proposed.
 ```
 
-The proposal declares what the Worktree states and leaves out what it would have to invent. Read it, then run `procly up`. Procly reads nothing else, so a Repository that starts its servers through a `Procfile` or a `Makefile` gets no proposal for them.
+The proposal declares what the Worktree states and leaves out what it would have to invent. Read it, then run `procly up`. Init proposes Services from nothing else, so a Repository that starts its servers through a `Procfile` or a `Makefile` gets no proposal for them.
 
 ## Package scripts
 
@@ -67,7 +68,31 @@ A `dev` script that names one port, with `--port 3001`, `--port=3001`, `-p 3001`
 
 A script that also passes `--experimental-https` or `--https`, such as `next dev --experimental-https --port 3000` or `vite --https --port 5173`, serves HTTPS, so its Port name is `https` instead: the placeholder is `{ports.https}`, the Group that covers the Service reads `PORT_<SERVICE>_HTTPS`, and every surface gives the Lease an `https://` URL, see [Services that serve HTTPS](configuration.md#services-that-serve-https). A certificate path in the script, or the configuration file of a framework, is not read as a sign of HTTPS: name the port `https` yourself for such a server.
 
-A port below 1024, a script that names several different ports, and any other way of writing a port are not taken, the Service then runs through the package manager and declares no port. Add `ports = { http = <port> }` and the placeholder where the script reads its port, so that parallel Worktrees do not share it.
+A port below 1024 and any other way of writing a port are not read from a script, and a script that names several different ports gets none of them taken. The Service then runs through the package manager.
+
+### Ports named in a `.env.example`
+
+When the `dev` script of a package writes no port as above, init reads the `PORT` key of the `.env.example` of that package. Its number becomes the declared port of the Service, under the Port name `http`, even when the script serves HTTPS: name it `https` yourself for such a server. The script is not rewritten, and a comment above the table of the Service says where the number comes from:
+
+```toml
+# port 3333 read from apps/api/.env.example
+[services.api]
+run = "cd apps/api && bun run dev"
+
+[services.api.ports]
+http = 3333
+```
+
+Init prints no other key of the `.env.example`, and never reads a `.env` file or any other Env file. A script that writes a port keeps it over the `.env.example`, and one that writes several different ports gets none from either. A `.env.example` that exists but cannot be read stops `init` with exit code 125, as an unreadable `package.json` does.
+
+A package Service proposed with no port is named on stderr, with `--json` too, whether a Group covers it or not. A Group and a Compose service get no such line.
+
+```text
+procly: the Service web has no port: none was found in its dev script nor in apps/web/.env.example, declare one if the Service listens.
+procly: the Service two has no port: its dev script writes several different ones, so none is taken, declare one if the Service listens.
+```
+
+To declare one, add `ports = { http = <port> }`, with the placeholder where the script reads its port if the app does not read `PORT`, so that parallel Worktrees do not share it.
 
 ### The root script of a monorepo
 
@@ -94,6 +119,14 @@ When init sees a port written for an app the Group covers, the line on stderr na
 procly: the Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in apps/web/.env.example.
 ```
 
+When the command the Group runs invokes turbo (`turbo dev`, `pnpm turbo run dev`), init also reads `turbo.json` at the root of the Worktree, else `turbo.jsonc`, comments tolerated. In strict mode turbo passes a task only the variables that file lists, so init looks for the port variables of the Group, for each task the command names, under `globalPassThroughEnv`, `globalEnv`, and the `passThroughEnv` and `env` of that task, under `tasks` or `pipeline`. The value of an option of turbo is no task, such as `20` in `--concurrency 20`. Each entry is a pattern in which `*` stands for any run of characters, and an entry that starts with `!` takes out what it matches, whatever includes it. The variables pass when, for every task, an entry listed globally or for that task matches every `PORT_<SERVICE>_<NAME>` of the Services the Group covers, such as `PORT_*`, `*`, or the names one by one, and no `!` entry among them takes one of them out. With `turbo run dev lint` and `PORT_*` listed under `lint` alone, they do not pass, since `dev` does not get them. When those Services declare no port, there is no name to match, and only a wildcard that can match a `PORT_` variable passes, such as `PORT_*`, unless a `!` entry takes them all out. When the variables do not pass, a second line goes on stderr, and under the first one in the comment above the Group:
+
+```text
+procly: the Group dev runs turbo, and turbo.json does not pass PORT_* through to its tasks, add "PORT_*" to globalPassThroughEnv in turbo.json.
+```
+
+A Group that does not run turbo gets no such line, nor does a Worktree with neither file, nor one whose file cannot be read or does not hold a JSON object, which never stops `init`. Neither does turbo in loose mode, which passes its tasks the whole environment: `"envMode": "loose"` at the top level of the file, or `--env-mode=loose` (or `--env-mode loose`) in the turbo command. Init changes neither file, see [the recipe for a turbo monorepo](configuration.md#a-turbo-monorepo). A root script that reaches turbo through another script is not seen to run it. The line may show although turbo passes the variables when they are listed under the task of one package, such as `web#dev`, or in the `turbo.json` of a package, or when Turborepo 1 infers a mode that passes them, since init reads none of these.
+
 ## The compose file
 
 Procly looks for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, in that order, and reads the first as written, without Docker and without resolving its variables. Every service of the file becomes a Compose service of the same name, and nothing in the file is modified (ADR 0004).
@@ -104,6 +137,7 @@ Procly looks for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docke
 - A port written `${DB_PORT:-5432}` is declared at its default, and `DB_PORT` is derived from the Lease of its Port name, so that the compose file keeps interpolating the variable it already has. A variable that 2 services read is derived for the first only, since the Env file holds one template for it.
 - A service that publishes several ports gets the `health` port that its technology probes, else the first.
 - Ports with no host port, ranges, UDP ports and variables without a default are left out.
+- A TCP port left out because its host side is a variable with no default (`$DB_PORT`, `${DB_PORT}`, `${DB_PORT?message}` or `${DB_PORT:?message}`) is named on stderr, with `--json` too, as `procly: postgres publishes ${DB_PORT}, which has no default, declare its port in procly.toml`. The proposal carries the same sentence as a comment above the Compose service, one line per variable. `init` reads neither a `.env` nor the environment to resolve it. The line is written when the container side is one port, as a number or a variable, so a range gets none.
 
 Known technologies run in the mode that keeps their data apart at the least cost, see [Logical resources and Drivers](configuration.md#logical-resources-and-drivers). A Postgres image (`postgres`, `postgis`, `pgvector`, `timescaledb` and `postgresql`) that publishes a port is proposed Logical when its `POSTGRES_USER` and `POSTGRES_PASSWORD` are unset or `postgres`, the credentials the bundled Driver builds its URLs with, otherwise it is Shared, with the Driver `postgres` and a `dev` resource named after its `POSTGRES_DB`. Without a `POSTGRES_DB`, or with one that names a maintenance database (`postgres`, `template0` or `template1`), the resource is named after the Repository instead: the directory name of its Main worktree, the same from every Worktree, lowercased into letters, digits and underscores (`acme-shop` gives `acme_shop`) and cut to 29 characters. A Repository called after a maintenance database gets `_dev` appended, and one with no usable name gets `app`. Stderr says which name was chosen and why, so that you review it. The Services that use the database still have to read it, for example `DATABASE_URL = "{services.postgres.resources.dev.url}"` in their `env`. Every other service is proposed Shared. A Redis image (`redis`, `redis-stack`) that publishes a port is Logical too, with the Driver `redis` and a resource `main`, which the Driver numbers, so no `name` is set. Valkey and KeyDB, which the bundled Driver is not written for, are Shared.
 

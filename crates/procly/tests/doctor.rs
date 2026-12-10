@@ -37,10 +37,12 @@ esac
 "#;
 
 /// A fake `docker` whose `compose version` answers with the content of `compose-version` next to it, or fails when
-/// that file is missing. Any other command lists nothing.
+/// that file is missing. With a `compose-error` next to it, it fails with its content on stderr instead. Any other
+/// command lists nothing.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
+    [ ! -f "$dir/compose-error" ] || { cat "$dir/compose-error" >&2; exit 1; }
     [ -f "$dir/compose-version" ] || { echo "docker: 'compose' is not a docker command." >&2; exit 1; }
     cat "$dir/compose-version"
     exit 0
@@ -102,6 +104,7 @@ impl Setup {
             .current_dir(dir)
             .env("HOME", &self.home)
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("DOCKER_CONFIG")
             .env("PATH", path);
         command
     }
@@ -371,6 +374,99 @@ fn a_missing_docker_compose_is_a_problem_and_the_other_checks_still_run() {
     }
     assert_eq!(status(&document, "daemon"), "passed");
     assert_eq!(status(&document, "orphans"), "passed");
+}
+
+/// What `doctor` says when docker found no compose plugin with this `HOME` and `DOCKER_CONFIG`.
+fn no_plugin_message(home: &str, docker_config: &str) -> String {
+    format!(
+        "docker found no compose plugin in this environment, with HOME={home} and \
+         DOCKER_CONFIG={docker_config}, the plugin is usually declared in $HOME/.docker/config.json \
+         (cliPluginsExtraDirs)"
+    )
+}
+
+#[test]
+fn a_docker_refusing_the_short_flag_found_no_compose_plugin_in_the_home_and_docker_config_in_effect() {
+    let setup = Setup::healthy();
+    write(
+        &setup.bin,
+        "compose-error",
+        "unknown flag: --short\n\nUsage:  docker [OPTIONS] COMMAND [ARG...]\n",
+    );
+    let docker_config = setup.procly.scratch().join("docker-config");
+    let doctor = |args: &[&str]| {
+        setup
+            .command(&setup.main_worktree)
+            .env("DOCKER_CONFIG", &docker_config)
+            .args(args)
+            .output()
+            .expect("the procly binary runs")
+    };
+    let expected = no_plugin_message(&setup.home.display().to_string(), &docker_config.display().to_string());
+
+    let document = problems(&doctor(&["doctor", "--json"]));
+    let text = stdout(&doctor(&["doctor"]));
+
+    assert_eq!(status(&document, "docker_compose"), "failed");
+    assert_eq!(message(&document, "docker_compose"), expected);
+    assert_eq!(check(&document, "docker_compose")["fix"], json!("docker info"));
+    assert!(
+        text.contains(&format!(
+            "failed  docker_compose: {expected}\n        fix: docker info\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("brew"), "{text}");
+}
+
+#[test]
+fn a_docker_not_knowing_the_compose_command_found_no_compose_plugin_and_an_unset_variable_reads_unset() {
+    let setup = Setup::healthy();
+    write(
+        &setup.bin,
+        "compose-error",
+        "docker: unknown command: docker compose\n\nRun 'docker --help' for more information\n",
+    );
+
+    let without_docker_config = problems(&setup.doctor());
+    let without_home = problems(
+        &setup
+            .command(&setup.main_worktree)
+            .env_remove("HOME")
+            .args(["doctor", "--json"])
+            .output()
+            .expect("the procly binary runs"),
+    );
+
+    assert_eq!(
+        message(&without_docker_config, "docker_compose"),
+        no_plugin_message(&setup.home.display().to_string(), "unset")
+    );
+    assert_eq!(
+        check(&without_docker_config, "docker_compose")["fix"],
+        json!("docker info")
+    );
+    assert_eq!(
+        message(&without_home, "docker_compose"),
+        no_plugin_message("unset", "unset")
+    );
+}
+
+#[test]
+fn a_docker_compose_failing_for_another_reason_keeps_that_reason_and_the_install_fix() {
+    let setup = Setup::healthy();
+    // Both refusals of a missing plugin are in the line, neither at its start.
+    let reason = "cannot read config.json: unknown flag, docker: unknown command";
+    write(&setup.bin, "compose-error", &format!("{reason}\n"));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(
+        message(&document, "docker_compose"),
+        format!("docker compose v2 is unavailable: {reason}")
+    );
+    let install = cfg!(target_os = "macos").then_some("brew install --cask docker");
+    assert_eq!(check(&document, "docker_compose")["fix"], json!(install));
 }
 
 #[test]

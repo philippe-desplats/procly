@@ -3275,6 +3275,7 @@ dependencies = [
 name = "procly"
 version = "0.5.1"
 dependencies = [
+ "anstyle-parse",
  "anyhow",
  "clap",
  "nix 0.32.0",

@@ -69,6 +69,7 @@ fn progress(command: &str) -> Response {
 fn logs(output: &str) -> Response {
     Response::Logs {
         output: output.to_owned(),
+        group: None,
     }
 }
 
@@ -118,12 +119,12 @@ fn the_request_is_one_line_and_every_response_line_is_read_in_order_until_the_da
 
     assert_eq!(
         daemon.join().unwrap(),
-        "{\"version\":23,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n"
+        "{\"version\":24,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n"
     );
     assert!(matches!(&responses[..], [
         Response::SetupProgress { command, .. },
-        Response::Logs { output: a },
-        Response::Logs { output: b },
+        Response::Logs { output: a, .. },
+        Response::Logs { output: b, .. },
     ] if command == "bun install" && a == "a\n" && b == "b\n"));
 }
 
@@ -154,7 +155,7 @@ fn the_answer_is_the_first_response_that_is_not_setup_progress() {
 
     daemon.join().unwrap();
     assert_eq!(seen, ["bun install", "make build"]);
-    assert!(matches!(answer, Response::Logs { output } if output == "done\n"));
+    assert!(matches!(answer, Response::Logs { output, .. } if output == "done\n"));
 }
 
 #[test]
@@ -221,7 +222,7 @@ fn connect_or_start_starts_the_executable_it_is_given_with_the_daemon_argument()
         .unwrap();
 
     daemon.join().unwrap();
-    assert!(matches!(answer, Response::Logs { output } if output == "ok\n"));
+    assert!(matches!(answer, Response::Logs { output, .. } if output == "ok\n"));
     eventually("the executable to record its arguments", || {
         fs::read_to_string(&marker).is_ok_and(|args| args == "daemon\n")
     });
