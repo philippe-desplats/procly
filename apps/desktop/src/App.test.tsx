@@ -8,6 +8,7 @@ import { createDaemonStore, type FailureKey, type Failure, type NeedsYou, type U
 import recorded from "./fixtures/status.json";
 import overview from "./fixtures/status-overview.json";
 import { PortPill } from "./PortPill";
+import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { Response } from "./protocol/Response";
 import { partsOf } from "./test-rows";
 
@@ -849,9 +850,40 @@ describe("Needs you", () => {
     expect(row).toHaveAttribute("aria-pressed", "true");
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
+    expect(within(panel).getByText("Foreign process in main")).toBeInTheDocument();
     expect(within(panel).getByText("kill 4242")).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
+  });
+
+  it("calls a Foreign container of Needs you a container in the inspector", async () => {
+    const container: ForeignProcess = {
+      kind: "container",
+      name: "acme-db-1",
+      project: "acme",
+      service: "db",
+      ports: [5432],
+    };
+    const line: NeedsYou = { kind: "foreign", worktree: "/p/work/acme/web", process: container };
+    const withForeign: Response = JSON.parse(JSON.stringify(many)) as Response;
+    if (withForeign.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const web = withForeign.repositories
+      .flatMap((repository) => repository.worktrees)
+      .find((worktree) => worktree.path === line.worktree);
+    if (web === undefined) {
+      throw new Error("the recorded answer holds the Worktree of the Foreign container");
+    }
+    web.foreign = [container];
+    poller(answered(withForeign, { needsYou: [line] }));
+    render(<App store={createDaemonStore()} />);
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+
+    fireEvent.click(within(needs).getByRole("button", { name: /^acme-db-1/ }));
+
+    const panel = await screen.findByRole("region", { name: "Selection" });
+    expect(within(panel).getByText("Foreign container in main")).toBeInTheDocument();
   });
 
   it("draws an ended row as a failure when Rust lists it, unseen or Seen, and as routine otherwise", async () => {
