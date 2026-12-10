@@ -555,15 +555,16 @@ pub(super) fn granted(
 
 /// Checks that starting `services` in turn, in the Worktree of `topology`, would not be refused for a declared port,
 /// once the Services of `stopping` are stopped, which they still run. Nothing is granted nor stored. A Group stands
-/// for the Services it covers. Run before a Restart stops anything, and before a Group grants the Leases of the
-/// Services it covers, so that a refusal leaves everything as it was. Blocking.
+/// for the Services it covers. `then` is asked about each Service of `services` once its ports passed, so that the
+/// first refusal in their order is the one returned, whether it comes from the ports or from `then`. Blocking.
 pub(super) fn rehearse_start(
     registry: &Registry,
     topology: &Topology,
     config: &Config,
     services: &[String],
     stopping: &[String],
-) -> Result<(), EnvironmentError> {
+    then: impl Fn(&str, &ServiceConfig) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let branch = pinned_branch(topology, config)?;
     let mut rehearsal = registry.leases.rehearsal(&topology.worktree.path, stopping)?;
     for service in services {
@@ -587,6 +588,7 @@ pub(super) fn rehearse_start(
                 |request| rehearsal.grant(request),
             )??;
         }
+        then(service, declared)?;
     }
     Ok(())
 }

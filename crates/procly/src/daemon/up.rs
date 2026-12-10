@@ -72,21 +72,33 @@ impl Scope {
         })
     }
 
-    /// Checks that starting the Services of `order` in turn would not be refused for a declared port, once `stopping`
-    /// is stopped. Nothing is granted nor stored. Blocking.
+    /// Checks that starting the Services of `order` in turn, once `stopping` is stopped, would not be refused, for a
+    /// declared port or for a Group that does not run while a Service it covers runs on its own, and returns the first
+    /// refusal of `order`. A Group of `stopping` counts as not running. The Services it covers that run on their own
+    /// are listed there for their ports only: stopping the Group does not stop them. Nothing is granted nor stored.
+    /// Blocking.
     pub(super) fn rehearse_start(
         &self,
         registry: &Registry,
         order: &[String],
         stopping: &[String],
     ) -> anyhow::Result<()> {
-        Ok(environment::rehearse_start(
+        let worktree = self.worktree();
+        environment::rehearse_start(
             registry,
             &self.topology,
             &self.config,
             order,
             stopping,
-        )?)
+            |name, declared| {
+                if let Some(covers) = &declared.covers
+                    && (stopping.iter().any(|stopped| stopped == name) || !registry.services.runs(worktree, name))
+                {
+                    registry.services.refuse_covered_running(worktree, name, covers)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Whether the Compose service `name`, which must be declared, runs one container per Worktree.
@@ -147,9 +159,11 @@ pub(super) struct Caller<'a> {
 }
 
 /// Brings up the Services `name` needs, each one healthy before the next starts, then `name`, and answers with
-/// where to reach it. Without `name`, brings up every Service no Group covers. Stops at the first Service that does
-/// not become healthy. `env` is held as the environment of the last `up` of every Service it reaches. `peer` is the
-/// pid of the requesting command, when the kernel tells it.
+/// where to reach it. Without `name`, brings up every Service no Group covers. Starts nothing when a start of that
+/// order would be refused for a declared port of a Process service or a Group, or for a Group over a Service it covers
+/// that runs on its own. Stops at the first Service that does not become healthy. `env` is held as the environment of
+/// the last `up` of every Service of the order, a refused `up` included. `peer` is the pid of the requesting command,
+/// when the kernel tells it.
 pub(super) async fn up(
     registry: &Arc<Registry>,
     name: Option<String>,
@@ -175,6 +189,25 @@ pub(super) async fn up(
     // Before any start, so that a Service that does not become healthy can be restarted once its cause is fixed.
     for current in &order {
         registry.held.hold(scope.worktree(), current, &env);
+    }
+    let rehearsed = {
+        let (registry, scope, order) = (Arc::clone(registry), scope.clone(), order.clone());
+        // Reading the Leases and probing their ports is blocking.
+        blocking(START_FAILED, move || {
+            // A Compose service is judged when its container starts, a running one keeps its ports.
+            let judged: Vec<String> = order
+                .into_iter()
+                .filter(|current| scope.declared(current).is_ok_and(|declared| declared.compose.is_none()))
+                .collect();
+            Ok(scope.rehearse_start(&registry, &judged, &[]).map_err(refused))
+        })
+        .await
+    };
+    if let Err(response) = rehearsed
+        .map_err(|message| Box::new(Response::Error { message, kind: None }))
+        .and_then(|rehearsed| rehearsed)
+    {
+        return *response;
     }
     let caller = Caller {
         pid: peer,
@@ -526,7 +559,7 @@ async fn start(
 
 /// The answer to a start request that failed with `error`: a Conflict when it is a Group asked to start over a Service
 /// it covers that runs on its own, which the caller frees, and a failure of Procly otherwise.
-fn refused(error: anyhow::Error) -> Box<Response> {
+pub(super) fn refused(error: anyhow::Error) -> Box<Response> {
     let kind = match error.downcast_ref::<ServiceError>() {
         Some(ServiceError::CoveredRunning { .. }) => Some(ErrorKind::Conflict),
         Some(ServiceError::Spawn { .. } | ServiceError::Output { .. } | ServiceError::NoPid { .. }) | None => None,
@@ -568,8 +601,10 @@ fn start_service(
     environment::check(name, declared)?;
     // All or nothing, before the Env file is rendered, which moves the Leases its Derived variables read: a start
     // refused for a declared port, of the Service or of any Service its Group covers, moves and yields no Lease.
+    // Its ports only: `Services::start` judges a Group over the Services it covers, under the start mutex.
     if declared.compose.is_none() {
-        scope.rehearse_start(registry, &[name.to_owned()], &[])?;
+        let only = [name.to_owned()];
+        environment::rehearse_start(registry, &scope.topology, &scope.config, &only, &[], |_, _| Ok(()))?;
     }
     environment::mirror(registry, &scope.topology, &scope.config, gitignore)?;
     // The Services the Service covers when it is a Group, or the Group covering it.

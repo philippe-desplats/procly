@@ -126,7 +126,8 @@ fn parse_identity(line: &str) -> Option<Identity> {
 )]
 fn has_ended(pid: Pid) -> bool {
     // SAFETY: a zeroed `siginfo_t` is a valid value of the type, `waitid` only writes to it, and the pointer is valid for
-    // the whole call. No flag but `WNOHANG` and `WNOWAIT` is passed, so it neither blocks nor reaps.
+    // the whole call. The flags are `WEXITED | WNOHANG | WNOWAIT`: `WEXITED` only selects the children that ended, and
+    // of the 3, only `WNOHANG` and `WNOWAIT` change blocking and reaping, so the call neither blocks nor reaps.
     unsafe {
         let mut info: nix::libc::siginfo_t = std::mem::zeroed();
         let status = nix::libc::waitid(

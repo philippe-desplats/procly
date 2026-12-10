@@ -94,7 +94,7 @@ struct JsonFlag {
     after_help = "Exit codes: 0 on success, 2 on a usage error, 3 when `up` or `restart` finds the Service ended \
                   before it was healthy, 4 when `up` or `restart` finds a Port mismatch, 5 when `up` or `restart` finds \
                   a conflict, with what runs outside Procly or because a Group is asked to start over a Service it \
-                  covers that runs on its own, 6 when `gc --apply` could not delete \
+                  covers that runs on its own, and for a Group nothing is started or stopped, 6 when `gc --apply` could not delete \
                   every Orphan, 7 when `doctor` found a problem, 124 when `wait` finds the Job timed out or `up` or `restart` \
                   waited past the health timeout, 125 when Procly itself fails, otherwise `wait` exits with the Job's own code (128 + N for a Job killed by \
                   signal N) and `worktree init` with the code of the setup command that failed. See \
@@ -129,8 +129,8 @@ enum Command {
                             until Procly gave up restarting it), 4 when it listened on another port than its Lease \
                             (Port mismatch) and its process tree was stopped, 5 on a conflict, when what it needs is held \
                             outside Procly or a Group is asked to start over a Service it covers that runs on its own, \
-                            with the command that frees it, which Procly never runs, and the Group and the Services it \
-                            covers are not started or stopped, 124 when it \
+                            with the command that frees it, which Procly never runs, and for a Group nothing is started \
+                            or stopped, 124 when it \
                             did not become healthy \
                             within its health timeout and its process tree was stopped, 125 when Procly itself \
                             fails. See docs/exit-codes.md."
@@ -172,8 +172,11 @@ enum Command {
         after_help = "The Daemon holds no environment for a Service a previous Daemon started, nor after a Worktree \
                       release: run `procly up <service>` from a shell in the Worktree first. Exit codes: those of \
                       `procly up`, 0 when the Service is healthy, 3 when it stopped before it became healthy, 4 on a \
-                      Port mismatch, 5 on a conflict, 124 past its health timeout, 125 when Procly itself fails, such \
-                      as for a Service with no environment to restart with. See docs/exit-codes.md."
+                      Port mismatch, 5 on a conflict, when what it needs is held outside Procly or a Group is asked to \
+                      start over a Service it covers that runs on its own, with the command that frees it, which Procly \
+                      never runs, and for a Group nothing is started or stopped, also when there is no environment to \
+                      restart with, 124 past its health timeout, 125 when Procly itself fails, such as for a Service \
+                      with no environment to restart with and no Group to refuse. See docs/exit-codes.md."
     )]
     Restart {
         #[command(flatten)]

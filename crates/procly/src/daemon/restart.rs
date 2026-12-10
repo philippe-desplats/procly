@@ -23,8 +23,9 @@ struct Planned {
 /// Restarts the Service `service` of the Worktree holding `cwd`, logging who asked: stops it if it runs, through the
 /// path of `down`, then brings it up again, with the Services it needs that do not run, and answers as `up` does for
 /// one Service. It starts with the environment of its last `up` and its Lease, which in the Main worktree follows the
-/// declared port as on `up` (ADR 0006), and it stops nothing when that start would be refused for a declared port. A
-/// Service a Group covers is restarted through its Group, unless it runs on its own, which its Group cannot start over.
+/// declared port as on `up` (ADR 0006), and it stops and starts nothing when a start of its order would be refused for
+/// a declared port, or for a Group over a Service it covers that runs on its own. A Service a Group covers is restarted
+/// through its Group, unless it runs on its own, which its Group cannot start over.
 /// Without a held environment, nothing is stopped and the answer is an error. A Worktree release that begins once the
 /// environment is read wins: the Restart starts nothing more and answers an error.
 pub(super) async fn run(registry: &Arc<Registry>, service: String, cwd: PathBuf, peer: Option<i32>) -> Response {
@@ -32,13 +33,18 @@ pub(super) async fn run(registry: &Arc<Registry>, service: String, cwd: PathBuf,
         let (registry, service) = (Arc::clone(registry), service.clone());
         // Resolving the Topology runs git, reading the configuration is blocking, and naming the requester runs ps.
         blocking(RESTART_FAILED, move || {
-            Ok((plan(&registry, &service, &cwd)?, requester::describe(peer, &cwd)))
+            Ok(plan(&registry, &service, &cwd)
+                .map(|planned| (planned, requester::describe(peer, &cwd)))
+                .map_err(up::refused))
         })
         .await
     };
-    let (Planned { scope, target, order }, who) = match planned {
+    let (Planned { scope, target, order }, who) = match planned
+        .map_err(|message| Box::new(Response::Error { message, kind: None }))
+        .and_then(|planned| planned)
+    {
         Ok(planned) => planned,
-        Err(message) => return Response::Error { message, kind: None },
+        Err(response) => return *response,
     };
     let worktree = scope.worktree().to_owned();
     // A Service the running Group was found covering by an `up` holds the environment of that `up`, the Group may hold
@@ -99,7 +105,7 @@ fn plan(registry: &Registry, service: &str, cwd: &Path) -> anyhow::Result<Planne
         Some(_) | None => service.to_owned(),
     };
     let order = scope.start_order(Some(&target))?;
-    // Before anything is stopped, so that a start refused for a declared port leaves the Service running on its Lease.
+    // Before anything is stopped, so that a refused start leaves the Service running on its Lease.
     let mut stopping = vec![target.clone()];
     stopping.extend(
         scope
