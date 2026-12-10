@@ -147,6 +147,13 @@ fn split_default(inner: &str) -> Option<(&str, &str)> {
     inner.split_once(":-").or_else(|| inner.split_once('-'))
 }
 
+/// Whether `name` is a name a compose file can interpolate.
+fn is_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// The host side of a published port: a number, or a variable with a numeric default.
 fn host_port(text: &str) -> Option<(Option<String>, u16)> {
     let text = text.trim();
@@ -155,11 +162,30 @@ fn host_port(text: &str) -> Option<(Option<String>, u16)> {
     }
     let inner = text.strip_prefix("${")?.strip_suffix('}')?;
     let (variable, default) = split_default(inner)?;
-    let mut chars = variable.chars();
-    let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    identifier.then_some(())?;
+    is_variable_name(variable).then_some(())?;
     Some((Some(variable.to_owned()), default.trim().parse().ok()?))
+}
+
+/// The variable of a side written with no default: `$NAME`, `${NAME}`, or `${NAME?error}` and `${NAME:?error}`, which
+/// make Compose stop when the variable is missing.
+fn variable_without_default(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let Some(braced) = text.strip_prefix("${") else {
+        return text.strip_prefix('$').filter(|name| is_variable_name(name));
+    };
+    let inner = braced.strip_suffix('}')?;
+    // The brace that ends the side closes the one that opens it, which `${A:?x}-${B}` does not do.
+    inner.chars().try_fold(0_u32, |depth, c| match c {
+        '{' => Some(depth + 1),
+        '}' => depth.checked_sub(1),
+        _ => Some(depth),
+    })?;
+    let end = inner
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(inner.len());
+    let (name, operator) = inner.split_at(end);
+    let no_default = operator.is_empty() || operator.starts_with('?') || operator.starts_with(":?");
+    (no_default && is_variable_name(name)).then_some(name)
 }
 
 /// The parts of a short port mapping, split on the colons outside `${…}` and `[…]`.
@@ -180,18 +206,26 @@ fn colon_parts(text: &str) -> Vec<&str> {
     parts
 }
 
-/// A short mapping such as `"5432:5432"`, `"127.0.0.1:${DB_PORT:-5432}:5432"` or `"6379:6379/tcp"`. A mapping that
-/// publishes no host port, a range or a UDP port is not one Procly leases.
-fn short_mapping(text: &str) -> Option<PortMapping> {
+/// The host and container sides of a short mapping, as written, `None` for a mapping that has no host side or is not
+/// TCP.
+fn short_sides(text: &str) -> Option<(&str, &str)> {
+    // A protocol is a word: a `/` followed by anything else belongs to the message of a `${NAME:?message}`.
     let text = match text.rsplit_once('/') {
         Some((mapping, "tcp")) => mapping,
-        Some(_) => return None,
-        None => text,
+        Some((_, protocol)) if protocol.chars().all(|c| c.is_ascii_alphabetic()) => return None,
+        _ => text,
     };
     let parts = colon_parts(text);
     let ([host, target] | [_, host, target]) = parts.as_slice() else {
         return None;
     };
+    Some((host, target))
+}
+
+/// A short mapping such as `"5432:5432"`, `"127.0.0.1:${DB_PORT:-5432}:5432"` or `"6379:6379/tcp"`. A mapping that
+/// publishes no host port, a range or a UDP port is not one Procly leases.
+fn short_mapping(text: &str) -> Option<PortMapping> {
+    let (host, target) = short_sides(text)?;
     let (variable, port) = host_port(host)?;
     Some(PortMapping {
         variable,
@@ -200,8 +234,9 @@ fn short_mapping(text: &str) -> Option<PortMapping> {
     })
 }
 
-/// A long mapping, `{ target: 5432, published: "${DB_PORT:-5432}" }`.
-fn long_mapping(mapping: &Value) -> Option<PortMapping> {
+/// The host and container sides of a long mapping, as written, `None` for a mapping that has no host side or is not
+/// TCP.
+fn long_sides(mapping: &Value) -> Option<(String, String)> {
     if mapping
         .get("protocol")
         .and_then(Value::as_str)
@@ -214,21 +249,57 @@ fn long_mapping(mapping: &Value) -> Option<PortMapping> {
         Value::String(text) => Some(text.clone()),
         _ => None,
     };
-    let (variable, port) = host_port(&text("published")?)?;
+    Some((text("published")?, text("target")?))
+}
+
+/// A long mapping, `{ target: 5432, published: "${DB_PORT:-5432}" }`.
+fn long_mapping(mapping: &Value) -> Option<PortMapping> {
+    let (host, target) = long_sides(mapping)?;
+    let (variable, port) = host_port(&host)?;
     Some(PortMapping {
         variable,
         port,
-        target: text("target")?.parse().ok()?,
+        target: target.parse().ok()?,
     })
+}
+
+/// The entries of the `ports` of a compose service.
+fn port_entries(service: &Value) -> impl Iterator<Item = &Value> {
+    service.get("ports").and_then(Value::as_sequence).into_iter().flatten()
+}
+
+/// The variable of a mapping whose host port cannot be read because the variable has no default, when the container
+/// side is a single port, so that the mapping is one Procly would lease with a number there.
+fn unread_variable(mapping: &Value) -> Option<String> {
+    let (host, target) = match mapping {
+        Value::String(text) => short_sides(text).map(|(host, target)| (host.to_owned(), target.to_owned()))?,
+        Value::Mapping(_) => long_sides(mapping)?,
+        _ => return None,
+    };
+    let variable = variable_without_default(&host)?;
+    (host_port(&target).is_some() || variable_without_default(&target).is_some()).then(|| variable.to_owned())
+}
+
+/// What the proposal says of each port of the compose service `name` that it leaves out because its variable has no
+/// default, one sentence per variable.
+fn unread_ports(name: &str, service: &Value) -> Vec<String> {
+    // The sentence is written in a TOML comment, which a line break in the name would end.
+    let name = name.replace(char::is_control, " ");
+    let mut sentences = Vec::new();
+    for variable in port_entries(service).filter_map(unread_variable) {
+        let sentence =
+            format!("{name} publishes ${{{variable}}}, which has no default, declare its port in procly.toml");
+        // A port bound on 2 host addresses is declared once.
+        if !sentences.contains(&sentence) {
+            sentences.push(sentence);
+        }
+    }
+    sentences
 }
 
 /// The ports a compose service publishes.
 fn published(service: &Value) -> Vec<PortMapping> {
-    service
-        .get("ports")
-        .and_then(Value::as_sequence)
-        .into_iter()
-        .flatten()
+    port_entries(service)
         .filter_map(|mapping| match mapping {
             Value::String(text) => short_mapping(text),
             Value::Mapping(_) => long_mapping(mapping),
@@ -393,9 +464,14 @@ pub(super) fn propose(worktree: &Path, repository: &str, proposal: &mut Proposal
     let mut notes = Vec::new();
     for (name, service) in services {
         let Some(name) = name.as_str() else { continue };
-        proposal.add_with(&service_name(name, "compose"), |own| {
+        let own = proposal.add_with(&service_name(name, "compose"), |own| {
             compose_service(name, own, service, repository, &mut variables, &mut notes)
         });
+        let unread = unread_ports(name, service);
+        if !unread.is_empty() {
+            proposal.comments.insert(own, unread.join("\n"));
+            notes.extend(unread);
+        }
     }
     proposal.notes.extend(notes);
     Ok(())
@@ -499,6 +575,63 @@ mod tests {
             "1:2:3:4",
         ] {
             assert_eq!(short_mapping(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_side_written_with_no_default_names_its_variable() {
+        for text in [
+            "$DB_PORT",
+            "${DB_PORT}",
+            " ${DB_PORT} ",
+            "${DB_PORT?set it}",
+            "${DB_PORT:?set it}",
+            "${DB_PORT:?set-it, see ${DOCS}}",
+        ] {
+            assert_eq!(variable_without_default(text), Some("DB_PORT"), "{text}");
+        }
+        for text in [
+            "5432",
+            "${DB_PORT:-5432}",
+            "${DB_PORT-5432}",
+            "${DB_PORT:-}",
+            "${DB_PORT:+5432}",
+            "${DB_PORT:?x}-${OTHER}",
+            "$$DB_PORT",
+            "$DB_PORT-1",
+            "${7}",
+            "${}",
+            "${DB_PORT",
+        ] {
+            assert_eq!(variable_without_default(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_mapping_procly_would_lease_with_a_number_has_a_variable_left_unread() {
+        let unread = |text: &str| unread_variable(&serde_yaml_ng::from_str(text).unwrap());
+        for text in [
+            "'${P}:80'",
+            "'127.0.0.1:${P}:80/tcp'",
+            "'${P}:${P}'",
+            "'${P}:${TARGET:-80}'",
+            "'${P:?see apps/api/README}:80'",
+            "{ target: 80, published: '${P}' }",
+            "{ target: 80, published: '${P}', protocol: tcp }",
+        ] {
+            assert_eq!(unread(text).as_deref(), Some("P"), "{text}");
+        }
+        for text in [
+            "'${P}'",
+            "'${P}:53/udp'",
+            "'${P}:8000-8010'",
+            "'${IP}:80:80'",
+            "{ published: '${P}' }",
+            "{ target: 80 }",
+            "{ target: 80, published: '${P}', protocol: udp }",
+            "80",
+        ] {
+            assert_eq!(unread(text), None, "{text}");
         }
     }
 
