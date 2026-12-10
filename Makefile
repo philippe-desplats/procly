@@ -37,6 +37,12 @@ test:
 # suite can outlast 10 minutes and `test` stops at the first red test binary. It runs neither the app tests nor the checks
 # on the generated protocol types, and `check` does not use it. scripts/test-chunks.sh says which binary is in which
 # chunk, a new file under `crates/procly/tests/` goes to chunk 3. scripts/test-test-chunks.sh tests that script.
+#
+# Measured on 2026-12-10 on an 18 core Mac that was not idle, 1536 tests, test binaries already built. The load is the
+# 1 minute load average at the start and at the end of the chunk:
+#   chunk 1: 123 s, load 12 to 15
+#   chunk 2: 117 s, load 15 to 24
+#   chunk 3: 134 s, load 24 to 25
 .PHONY: test-chunks
 
 test-chunks:
