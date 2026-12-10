@@ -84,7 +84,7 @@ http = 3333
 
 Init prints no other key of the `.env.example`, and never reads a `.env` file or any other Env file. A script that writes a port keeps it over the `.env.example`, and one that writes several different ports gets none from either.
 
-A package Service proposed with no port is named on stderr, whether a Group covers it or not. A Group and a Compose service get no such line.
+A package Service proposed with no port is named on stderr, with `--json` too, whether a Group covers it or not. A Group and a Compose service get no such line.
 
 ```text
 procly: the Service web has no port: none was found in its dev script nor in apps/web/.env.example, declare one if the Service listens.
