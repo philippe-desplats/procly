@@ -264,7 +264,7 @@ fn port_entries(service: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The variable of a mapping whose host port cannot be read because the variable has no default, when the container
-/// side is a single port, so that the mapping is one Procly would lease with a number there.
+/// side is one port, written as a number or as a variable, which a range is not.
 fn unread_variable(mapping: &Value) -> Option<String> {
     let (host, target) = match mapping {
         Value::String(text) => short_sides(text).map(|(host, target)| (host.to_owned(), target.to_owned()))?,
@@ -603,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mapping_procly_would_lease_with_a_number_has_a_variable_left_unread() {
+    fn only_a_tcp_mapping_to_one_container_port_has_a_variable_left_unread() {
         let unread = |text: &str| unread_variable(&serde_yaml_ng::from_str(text).unwrap());
         for text in [
             "'${P}:80'",

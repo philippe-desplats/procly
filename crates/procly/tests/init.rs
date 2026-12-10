@@ -1967,6 +1967,26 @@ services:
 }
 
 #[test]
+fn a_compose_port_left_out_is_named_on_stderr_with_json_too() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "services:\n  db:\n    ports:\n      - '${DB_PORT}:5432'\n",
+        )],
+    );
+
+    let output = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&output);
+    assert_eq!(
+        left_out_ports(&output),
+        [format!("procly: {}", left_out("db", "DB_PORT"))]
+    );
+}
+
+#[test]
 fn a_line_break_in_the_name_of_a_compose_service_does_not_end_its_comment() {
     let procly = Procly::new();
     let main = repository(
