@@ -130,7 +130,7 @@ procly up                  # start every declared Service, each after what it ne
 procly env web             # print the variables Procly injects into web, without starting it
 procly logs web            # the recent output of web, without escape sequences unless on a terminal or with --color
 procly logs --follow web   # the output of web as it arrives, until it ends or Ctrl-C
-procly status              # the Services and Jobs of this Worktree
+procly status              # the Services and Jobs of this Worktree, a declared Service that never ran as stopped
 procly status --all        # every Worktree of every Repository the Daemon knows
 procly down web            # stop web with its whole process tree
 procly down                # stop every Service of this Worktree

@@ -746,8 +746,8 @@ fn a_group_starting_makes_the_daemon_forget_the_ended_rows_of_the_services_it_co
     assert_success(&procly.procly_in(&main, &["down", "web"]));
     assert_eq!(
         listed_services(&procly, &main),
-        ["web"],
-        "the Service that ended alone keeps its ended row until a Group stands for it"
+        ["web", "api", "dev"],
+        "the Service that ended alone keeps its ended row until a Group stands for it, the ones that never ran follow"
     );
 
     assert_success(&procly.procly_in(&main, &["up", "dev"]));

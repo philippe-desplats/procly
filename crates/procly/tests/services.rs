@@ -660,6 +660,113 @@ fn logs_on_a_terminal_keeps_the_escape_sequences_except_in_json() {
     );
 }
 
+/// The rows of the Services of each Worktree `status` reports from `dir`, with the root of the Worktree.
+fn status_services(procly: &Procly, dir: &Path, args: &[&str]) -> Vec<(String, serde_json::Value)> {
+    let output = procly.procly_in(dir, &[&["status", "--json"], args].concat());
+    assert_success(&output);
+    let document = common::json_document(&output);
+    document["repositories"]
+        .as_array()
+        .expect("a list of Repositories")
+        .iter()
+        .flat_map(|repository| repository["worktrees"].as_array().expect("a list of Worktrees"))
+        .map(|worktree| {
+            let path = worktree["path"].as_str().expect("the root of the Worktree");
+            (path.to_owned(), worktree["services"].clone())
+        })
+        .collect()
+}
+
+/// The row `status --json` gives a declared Service that never ran.
+fn never_ran(service: &str) -> serde_json::Value {
+    serde_json::json!({
+        "service": service,
+        "port": null,
+        "reattached": false,
+        "started_at": 0,
+        "restartable": false,
+        "state": "stopped",
+    })
+}
+
+#[test]
+fn status_lists_each_declared_service_that_never_ran_as_stopped() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    let config = format!("{}[services.api]\nrun = \"true\"\n", web_on(port));
+    write(&main, "procly.toml", &config);
+
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(
+        text.ends_with("\n    service api stopped\n    service web stopped\n    no jobs\n"),
+        "{text}"
+    );
+    let rows = status_services(&procly, &main, &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, serde_json::json!([never_ran("api"), never_ran("web")]));
+
+    // A Service that ran keeps the row of the Daemon, and the others are listed after it.
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    assert_success(&procly.procly_in(&main, &["down", "web"]));
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(
+        text.ends_with("\n    service web ended: stopped by procly down\n    service api stopped\n    no jobs\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_of_every_worktree_lists_the_stopped_services_of_the_current_one_only() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let other = common::git_worktree_add(&main, "app-other");
+    for dir in [&main, &other] {
+        write(dir, "procly.toml", "[services.api]\nrun = \"true\"\n");
+    }
+
+    let rows = status_services(&procly, &other, &["--all"]);
+
+    let mut expected = vec![
+        (main.display().to_string(), serde_json::json!([])),
+        (other.display().to_string(), serde_json::json!([never_ran("api")])),
+    ];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows = rows;
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn status_of_a_worktree_that_declares_no_service_still_says_no_jobs() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    write(&main, "procly.toml", "");
+
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+
+    let lines: Vec<&str> = text.lines().skip(2).collect();
+    assert_eq!(lines, ["    no jobs"], "{text}");
+}
+
+#[test]
+fn status_still_answers_when_the_configuration_cannot_be_read_and_says_why_nothing_is_listed() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    write(&main, "procly.toml", "[services.api]\nrunn = \"true\"\n");
+
+    let output = procly.procly_in(&main, &["status"]);
+
+    assert_success(&output);
+    assert!(stdout(&output).ends_with("\n    no jobs\n"), "{}", stdout(&output));
+    let message = common::stderr(&output);
+    assert!(
+        message.starts_with("procly: cannot list the declared Services that never ran: "),
+        "{message}"
+    );
+    assert!(message.contains("runn"), "{message}");
+}
+
 /// The size of every output file the Daemon holds in the state directory.
 fn output_files(procly: &Procly) -> Vec<u64> {
     procly

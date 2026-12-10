@@ -426,6 +426,27 @@ fn a_followed_output_loses_a_sequence_split_in_2_unless_color() {
     assert_eq!(lines, ["\x1b[32mok\x1b[0m", "\x1bcdone"]);
 }
 
+#[test]
+fn a_followed_piece_of_output_holding_only_sequences_prints_no_json_line() {
+    let procly = Procly::new();
+    let (clear, release) = (procly.scratch().join("clear"), procly.scratch().join("release"));
+    let job = procly.run(&[&format!(
+        r"echo before; while [ ! -e {} ]; do sleep 0.05; done; printf '\033c'; while [ ! -e {} ]; do sleep 0.05; done; echo after",
+        clear.display(),
+        release.display()
+    )]);
+    let captured = || stdout(&procly.procly(&["logs", "--color", &job]));
+    common::eventually("the job to print its first line", || captured() == "before\n");
+    let following = Following::start(&procly, procly.scratch(), &["--json", &job]);
+    assert_eq!(following.event(&job)["output"], "before\n");
+
+    std::fs::write(&clear, "").unwrap();
+    common::eventually("the job to clear its screen", || captured() == "before\n\x1bc");
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(following.event(&job)["output"], "after\n");
+}
+
 /// A `docker` in its own directory under `dir`, which answers a compose v2 version and the stack of project `acme`.
 fn fake_docker(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");

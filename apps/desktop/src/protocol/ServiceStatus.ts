@@ -34,4 +34,4 @@ urls?: { [key in string]: string },
  * Each Service the running Group covers, in the order it covers them, with its Leases and where to reach them.
  * Left out when empty: for an ended Group, any other Service, and in the status of a Daemon older than the key.
  */
-covers?: Array<CoveredService>, } & ({ "state": "starting" } | { "state": "healthy" } | { "state": "restarting" } | { "state": "ended", end: ServiceEnd, });
+covers?: Array<CoveredService>, } & ({ "state": "starting" } | { "state": "healthy" } | { "state": "restarting" } | { "state": "ended", end: ServiceEnd, } | { "state": "stopped" });
