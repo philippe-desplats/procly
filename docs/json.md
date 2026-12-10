@@ -231,7 +231,7 @@ A Worktree lists the Isolated containers Procly runs for it under `containers` w
 
 ### Services that never ran
 
-A Service the `procly.toml` of the Worktree of the current directory declares, and that has no row, is listed with a `state` of `stopped`, so that a Worktree whose Services are all stopped does not read as one that declares none. The rows come after the others, by name:
+A Service the `procly.toml` of the Worktree of the current directory declares, and that has no row, is listed with a `state` of `stopped`, so that a Worktree whose Services are all stopped does not read as one that declares none. That includes a Service whose row was forgotten, by a [Worktree release](worktree-release.md) or by a stop of the Daemon. The rows come after the others, by name:
 
 ```json
 {"service":"api","port":null,"reattached":false,"started_at":0,"restartable":false,"state":"stopped"}
