@@ -99,6 +99,17 @@ fn logs_json_carries_the_name_and_the_output() {
 }
 
 #[test]
+fn logs_json_of_a_job_names_no_group() {
+    let procly = Procly::new();
+    let job = procly.run(&["echo hello"]);
+    assert_success(&procly.procly(&["wait", &job]));
+
+    let document = json_succeeded(&procly.procly(&["logs", "--json", &job]));
+
+    assert_eq!(document.get("group"), None);
+}
+
+#[test]
 fn up_json_carries_the_outcome_and_the_lease_of_the_service_it_reached() {
     let procly = Procly::new();
     let main = git_repository(procly.scratch(), "app");
