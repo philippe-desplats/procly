@@ -334,6 +334,7 @@ mod tests {
             restartable: false,
             stale_leases: Vec::new(),
             urls: BTreeMap::new(),
+            covers: Vec::new(),
             state,
         }
     }

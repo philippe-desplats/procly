@@ -165,6 +165,9 @@ pub enum Response {
         urls: BTreeMap<String, String>,
         /// What went wrong without failing `up`, such as a Portless alias that could not be made.
         warnings: Vec<String>,
+        /// As the `covers` of [`UpService`], when the Service is a Group.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        covers: Vec<UpService>,
     },
     /// Every Service `up` without a Service brought up or found running, in the order it brought them up.
     UpAll {
@@ -515,6 +518,10 @@ pub struct UpService {
     pub urls: BTreeMap<String, String>,
     /// What went wrong without failing `up`, such as a Portless alias that could not be made.
     pub warnings: Vec<String>,
+    /// For a Group, each Service it covers, in the order it covers them, reached through it with its outcome. Left
+    /// out when empty: for any other Service, and in the answer of a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<UpService>,
 }
 
 /// A Compose service a Worktree let go of, whose container keeps running while another Worktree needs it.
@@ -793,8 +800,25 @@ pub struct ServiceStatus {
     /// the status of a Daemon older than the key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub urls: BTreeMap<String, String>,
+    /// Each Service the running Group covers, in the order it covers them, with its Leases and where to reach them.
+    /// Left out when empty: for an ended Group, any other Service, and in the status of a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<CoveredService>,
     #[serde(flatten)]
     pub state: ServiceState,
+}
+
+/// A Service a running Group covers, as the status of the Group lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CoveredService {
+    pub service: String,
+    /// The Lease its health check probes, if it has a Port name.
+    pub port: Option<u16>,
+    /// Every Lease of the Service, by Port name.
+    pub ports: BTreeMap<String, u16>,
+    /// Where to reach each Lease whose scheme Procly knows, by Port name, as the `urls` of [`UpService`] give them.
+    pub urls: BTreeMap<String, String>,
 }
 
 /// A Lease of the Main worktree that differs from the declared port of its Port name, kept while its Service runs.
@@ -1480,6 +1504,7 @@ mod tests {
                 restartable: true,
                 stale_leases: Vec::new(),
                 urls: BTreeMap::new(),
+                covers: Vec::new(),
                 state: ServiceState::Healthy,
             }],
             jobs: Vec::new(),

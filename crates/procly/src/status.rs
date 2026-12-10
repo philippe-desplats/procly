@@ -1,5 +1,6 @@
 //! The output of `procly status`: compact text by default, versioned JSON on request.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -66,7 +67,7 @@ pub(crate) fn text(report: &StatusReport) -> String {
 }
 
 fn service_line(text: &mut String, service: &ServiceStatus) {
-    let port = reach(service);
+    let port = reach(service.port, &service.urls);
     let state = match &service.state {
         ServiceState::Starting => format!("starting{port}"),
         ServiceState::Healthy => format!("healthy{port}"),
@@ -79,6 +80,15 @@ fn service_line(text: &mut String, service: &ServiceStatus) {
         ""
     };
     let _ = writeln!(text, "    service {} {state}{reattached}", service.service);
+    // Each Service a running Group covers, reached through the Group.
+    for covered in &service.covers {
+        let _ = writeln!(
+            text,
+            "      covers {}{}",
+            covered.service,
+            reach(covered.port, &covered.urls)
+        );
+    }
     for stale in &service.stale_leases {
         let _ = writeln!(
             text,
@@ -88,19 +98,19 @@ fn service_line(text: &mut String, service: &ServiceStatus) {
     }
 }
 
-/// Where a running Service is reached, as `up` names its Leases: ` <url> port <n>` for the Lease its health check
-/// probes, ` port <n>` when the scheme of that Lease is not known, then `, <url>` for each other Lease whose scheme
-/// is. Empty for a Service without a Lease to probe.
-fn reach(service: &ServiceStatus) -> String {
-    let Some(port) = service.port else {
+/// Where a running Service is reached, as `up` names its Leases: ` <url> port <n>` for the Lease `port` its health
+/// check probes, ` port <n>` when the scheme of that Lease is not known, then `, <url>` for each other Lease of `urls`.
+/// Empty for a Service without a Lease to probe.
+fn reach(port: Option<u16>, urls: &BTreeMap<String, String>) -> String {
+    let Some(port) = port else {
         return String::new();
     };
     let probed = |url: &&String| url.rsplit_once(':').and_then(|(_, lease)| lease.parse::<u16>().ok()) == Some(port);
-    let mut reach = match service.urls.values().find(probed) {
+    let mut reach = match urls.values().find(probed) {
         Some(url) => format!(" {url} port {port}"),
         None => format!(" port {port}"),
     };
-    for url in service.urls.values().filter(|url| !probed(url)) {
+    for url in urls.values().filter(|url| !probed(url)) {
         let _ = write!(reach, ", {url}");
     }
     reach
@@ -263,7 +273,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::protocol::{RepositoryStatus, WorktreeStatus};
+    use crate::protocol::{CoveredService, RepositoryStatus, WorktreeStatus};
     use crate::topology::Worktree;
 
     fn job(id: &str, command: &str, cwd: &str, state: JobState) -> JobStatus {
@@ -419,6 +429,7 @@ mod tests {
                 .iter()
                 .map(|&(port_name, url)| (port_name.to_owned(), url.to_owned()))
                 .collect(),
+            covers: Vec::new(),
             state: ServiceState::Healthy,
         }
     }
@@ -444,6 +455,35 @@ mod tests {
             "    service mailpit healthy port 4000\n"
         );
         assert_eq!(line(&running(None, &[])), "    service mailpit healthy\n");
+    }
+
+    #[test]
+    fn a_running_group_lists_each_service_it_covers_with_its_leases_under_its_own_line() {
+        let covered = |service: &str, port: Option<u16>, urls: &[(&str, &str)]| CoveredService {
+            service: service.to_owned(),
+            port,
+            ports: port.map(|port| ("http".to_owned(), port)).into_iter().collect(),
+            urls: urls
+                .iter()
+                .map(|&(port_name, url)| (port_name.to_owned(), url.to_owned()))
+                .collect(),
+        };
+        let mut dev = running(None, &[]);
+        dev.service = "dev".to_owned();
+        dev.covers = vec![
+            covered("web", Some(3000), &[("http", "http://localhost:3000")]),
+            covered("queue", Some(4000), &[]),
+            covered("worker", None, &[]),
+        ];
+        let mut text = String::new();
+
+        service_line(&mut text, &dev);
+
+        assert_eq!(
+            text,
+            "    service dev healthy\n      covers web http://localhost:3000 port 3000\n      covers queue port 4000\n      \
+             covers worker\n"
+        );
     }
 
     fn ports_of(service: &str, leased: u16, seen: &[u16]) -> ServicePorts {
