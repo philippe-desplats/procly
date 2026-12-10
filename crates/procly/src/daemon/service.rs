@@ -845,13 +845,13 @@ fn announce_restart(service: &Service, spec: &ServiceSpec, why: &str, delay: Dur
 /// that its pid, and the id of its session, stay its own while the tree is looked for. Returns how the leader ended.
 async fn reap_once_decided(process: &mut Process, tree: &Tree) -> std::process::ExitStatus {
     kill_tree(tree).await;
-    let status = process
+    // The tree stops holding the leader before its pid is freed, never after.
+    tree.reaped();
+    process
         .child
         .wait()
         .await
-        .expect("waiting fails only when the daemon lost track of its own child");
-    tree.reaped();
-    status
+        .expect("waiting fails only when the daemon lost track of its own child")
 }
 
 /// Watches the process of the Service until it ends for good: stopped, never healthy, or crashed more often than
