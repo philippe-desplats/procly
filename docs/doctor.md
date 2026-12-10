@@ -32,7 +32,7 @@ Doctor works without the Daemon. It runs the checks that need only the machine, 
 
 | Check | Passes when | The fix it names |
 | --- | --- | --- |
-| `docker_compose` | `docker compose version` answers with a major version of 2 or more, which the Compose services need. | On macOS `brew install --cask docker`, nothing elsewhere since the way to install it depends on the system. |
+| `docker_compose` | `docker compose version` answers with a major version of 2 or more, which the Compose services need. | On macOS `brew install --cask docker`, nothing elsewhere since the way to install it depends on the system. `docker info` when [docker found no compose plugin](#when-docker-finds-no-compose-plugin). |
 | `daemon` | A Daemon runs, it answers and runs the same version of procly as this command. A Daemon left running by an older procly, or speaking another protocol version, fails. | `procly daemon stop`, which stops the Daemon with its Services, so that the next command starts the new one, see [Stopping the Daemon](daemon.md#stopping-the-daemon). `procly status` when none runs, which starts one. `tail -n 20 <state directory>/daemon.log` for a Daemon that does not answer. |
 | `session_unit` | The [Session unit](daemon.md) is installed and the session manager has loaded it, so that the Daemon comes back with your session. The session manager is asked only when the unit file exists. A unit that is not installed is a `warning`, since the Session unit is optional and any command starts the Daemon. A unit that is installed but not loaded fails, since the file says you want the Daemon to come back and the session manager does not bring it. | `procly unit install` |
 | `state_documents` | Every document of the state directory can be read: the Leases, the indexes, the Logical resources, the Services, the containers, the Isolated containers, the Repositories that are Off, the Managed blocks and the Portless aliases. A document that is absent is fine. | `mv <document> <document>.broken` for a document that is corrupt. None for a document written by a newer procly, since moving it aside would lose what that one recorded. |
@@ -46,6 +46,17 @@ Doctor works without the Daemon. It runs the checks that need only the machine, 
 | `portless_aliases` | No [Portless alias](configuration.md#portless-aliases) Procly made outlived its Lease, which a removal that failed leaves behind. Aliases Procly did not make are not looked at. | `portless alias --remove <name>`, once for each alias. |
 
 The Leases of a Pinned branch have no Worktree, so `leased_ports` leaves them out.
+
+## When docker finds no compose plugin
+
+When the first line `docker compose version --short` prints on stderr starts with `unknown flag` or `docker: unknown command`, Docker answers but found no compose plugin in the environment `doctor` runs in. The plugin may well be installed: it is often declared in `$HOME/.docker/config.json`, under `cliPluginsExtraDirs`, and docker reads that file from the `DOCKER_CONFIG` directory when it is set and from `$HOME/.docker` otherwise, so another value of either can hide the plugin. So the message names both as they are in effect, `unset` for one that is not set:
+
+```console
+failed  docker_compose: docker found no compose plugin in this environment, with HOME=/tmp/sandbox and DOCKER_CONFIG=unset, the plugin is usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)
+        fix: docker info
+```
+
+`docker info` fixes nothing by itself: its Client section lists the plugins docker sees. Run it with the same `HOME` and `DOCKER_CONFIG` as the ones the message names. Any other failure of `docker compose version --short` reads `docker compose v2 is unavailable:` followed by that first line.
 
 ## Handing the problems to your coding agent
 
