@@ -206,16 +206,11 @@ fn colon_parts(text: &str) -> Vec<&str> {
     parts
 }
 
-/// The host and container sides of a short mapping, as written, `None` for a mapping that has no host side or is not
-/// TCP.
+/// The host and container sides of a short mapping, as written, `None` for a mapping that has no host side.
 fn short_sides(text: &str) -> Option<(&str, &str)> {
-    // A protocol is a word: a `/` followed by anything else belongs to the message of a `${NAME:?message}`.
-    let text = match text.rsplit_once('/') {
-        Some((mapping, "tcp")) => mapping,
-        Some((_, protocol)) if protocol.chars().all(|c| c.is_ascii_alphabetic()) => return None,
-        _ => text,
-    };
-    let parts = colon_parts(text);
+    // Another protocol stays on the container side, which is then no port. A `/` elsewhere is left alone, since the
+    // message of a `${NAME:?message}` can hold one.
+    let parts = colon_parts(text.strip_suffix("/tcp").unwrap_or(text));
     let ([host, target] | [_, host, target]) = parts.as_slice() else {
         return None;
     };
@@ -624,6 +619,8 @@ mod tests {
         for text in [
             "'${P}'",
             "'${P}:53/udp'",
+            "'${P}:${TARGET}/udp'",
+            "'${P}:$TARGET/udp'",
             "'${P}:8000-8010'",
             "'${IP}:80:80'",
             "{ published: '${P}' }",
