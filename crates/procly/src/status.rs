@@ -1,20 +1,57 @@
 //! The output of `procly status`: compact text by default, versioned JSON on request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::config::{Config, IsolationMode};
 use crate::daemon::mismatch::REPORT_GRACE;
 use crate::duration;
 use crate::protocol::{
     ContainerStatus, ForeignProcess, JobEnd, JobState, JobStatus, ServiceEnd, ServicePorts, ServiceState,
-    ServiceStatus, StatusReport,
+    ServiceStatus, StatusReport, WorktreeStatus,
 };
 
 pub(crate) fn json(report: &StatusReport) -> String {
     crate::json::render(report)
         .expect("a status report decoded from JSON holds only UTF-8 paths, so it serializes back")
+}
+
+/// Lists in `status` each Service `config` declares that has no row, as `stopped`, after the rows of the Daemon and by
+/// name. Left out: a Service a Group covers while the row of the Group is not ended, a Shared or Logical Compose
+/// service, whose container serves every Worktree, and an Isolated one whose container runs.
+pub(crate) fn list_stopped(status: &mut WorktreeStatus, config: &Config) {
+    let covered: BTreeSet<&String> = status
+        .services
+        .iter()
+        .filter(|row| !matches!(row.state, ServiceState::Ended { .. }))
+        .filter_map(|row| config.services.get(&row.service)?.covers.as_ref())
+        .flatten()
+        .collect();
+    let stopped: Vec<ServiceStatus> = config
+        .services
+        .iter()
+        .filter(|(name, declared)| {
+            let has_row = status.services.iter().any(|row| row.service == **name);
+            let listed = declared.compose.is_none()
+                || (config.isolation(declared) == IsolationMode::Isolated
+                    && !status.containers.iter().any(|container| container.service == **name));
+            listed && !has_row && !covered.contains(name)
+        })
+        .map(|(name, _)| ServiceStatus {
+            service: name.clone(),
+            port: None,
+            reattached: false,
+            started_at: 0,
+            restartable: false,
+            stale_leases: Vec::new(),
+            urls: BTreeMap::new(),
+            covers: Vec::new(),
+            state: ServiceState::NeverStarted,
+        })
+        .collect();
+    status.services.extend(stopped);
 }
 
 /// One line per Repository, Worktree, Service and Job, indented by nesting.
@@ -73,6 +110,7 @@ fn service_line(text: &mut String, service: &ServiceStatus) {
         ServiceState::Healthy => format!("healthy{port}"),
         ServiceState::Restarting => format!("restarting{port}"),
         ServiceState::Ended { end } => format!("ended: {}", ended(&service.service, end)),
+        ServiceState::NeverStarted => "stopped".to_owned(),
     };
     let reattached = if service.reattached {
         ", re-attached after a restart of the Daemon"
@@ -431,6 +469,93 @@ mod tests {
                 .collect(),
             covers: Vec::new(),
             state: ServiceState::Healthy,
+        }
+    }
+
+    /// A Worktree with a row for each of `rows` and an Isolated container for each of `containers`.
+    fn worktree_running(rows: &[(&str, ServiceState)], containers: &[&str]) -> WorktreeStatus {
+        WorktreeStatus {
+            worktree: Worktree {
+                path: PathBuf::from("/src/app"),
+                slug: "app".to_owned(),
+                main: true,
+            },
+            branch: None,
+            listed: true,
+            services: rows
+                .iter()
+                .map(|(service, state)| ServiceStatus {
+                    service: (*service).to_owned(),
+                    state: state.clone(),
+                    ..running(None, &[])
+                })
+                .collect(),
+            jobs: vec![],
+            foreign: vec![],
+            containers: containers
+                .iter()
+                .map(|service| ContainerStatus {
+                    service: (*service).to_owned(),
+                    project: "app".to_owned(),
+                    compose: (*service).to_owned(),
+                    port: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_declared_services_that_could_show_a_row_and_do_not_are_listed_as_stopped() {
+        let config: Config = toml::from_str(
+            r#"
+            [services]
+            api = { run = "true" }
+            worker = { run = "true" }
+            dev = { run = "true", covers = ["web"] }
+            web = { run = "true" }
+            old = { run = "true", covers = ["docs"] }
+            docs = { run = "true" }
+            never = { run = "true", covers = ["seed"] }
+            seed = { run = "true" }
+            mail = { compose = "mail" }
+            db = { compose = "db", driver = "postgres" }
+            cache = { compose = "cache", isolation = "isolated" }
+            queue = { compose = "queue", isolation = "isolated" }
+            "#,
+        )
+        .expect("a configuration");
+        let ended = ServiceState::Ended {
+            end: ServiceEnd::Stopped,
+        };
+        let mut status = worktree_running(
+            &[
+                ("dev", ServiceState::Healthy),
+                ("old", ended.clone()),
+                ("worker", ended),
+            ],
+            &["cache"],
+        );
+
+        list_stopped(&mut status, &config);
+
+        let added: Vec<&str> = status.services[3..]
+            .iter()
+            .inspect(|row| assert_eq!(row.state, ServiceState::NeverStarted, "{}", row.service))
+            .map(|row| row.service.as_str())
+            .collect();
+        assert_eq!(added, ["api", "docs", "never", "queue", "seed"]);
+    }
+
+    #[test]
+    fn a_group_that_is_starting_or_restarting_still_hides_the_services_it_covers() {
+        let config: Config =
+            toml::from_str("[services]\ndev = { run = \"true\", covers = [\"web\"] }\nweb = { run = \"true\" }\n")
+                .expect("a configuration");
+
+        for state in [ServiceState::Starting, ServiceState::Restarting] {
+            let mut status = worktree_running(&[("dev", state.clone())], &[]);
+            list_stopped(&mut status, &config);
+            assert_eq!(status.services.len(), 1, "{state:?}");
         }
     }
 

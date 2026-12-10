@@ -102,6 +102,9 @@ export function serviceWord(service: ServiceStatus, failed: boolean): StateWord 
       return { word: "restarting", tone: "warn", glyph: "busy" };
     case "ended":
       return serviceEndWord(service.end, failed);
+    // Only `procly status` lists a declared Service that never ran, the Daemon the app asks never does.
+    case "stopped":
+      return { word: "stopped", tone: "ended", glyph: "ended" };
     default:
       return { word: unknownWord(service), tone: "fail", glyph: "failure" };
   }

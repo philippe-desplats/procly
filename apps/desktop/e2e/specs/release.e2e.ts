@@ -37,11 +37,11 @@ describe("a Worktree released through its sheet", () => {
 
     await showingTitle("Released web-release");
     await showingText(SHEET, ["Stopped", scene.service]);
-    // The real release stopped the Service and forgot it.
-    await browser.waitUntil(async () => (await reportedService(scene, scene.service)) === null, {
+    // The real release stopped the Service and forgot it, so the CLI lists it as a declared Service that never ran.
+    await browser.waitUntil(async () => (await reportedService(scene, scene.service))?.state === "stopped", {
       timeout: 60_000,
       interval: 500,
-      timeoutMsg: "the Service is still reported after the release",
+      timeoutMsg: "the Daemon still reports the Service after the release",
     });
     expect(await press("Done")).toBe(true);
   });

@@ -1,5 +1,6 @@
 mod common;
 
+use std::io::Read as _;
 use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -566,6 +567,204 @@ fn logs_prints_the_recent_output_of_a_service_of_the_current_worktree() {
         "{}",
         common::stderr(&unknown)
     );
+}
+
+/// What [`coloured_web`] prints before it listens: a colour, then the clear screen sequence `ESC c`, as printed.
+const COLOURED: &str = "\x1b[32mok\x1b[0m\n\x1bc[ info ] starting\n";
+
+/// A Worktree whose Service `web` is up and has printed [`COLOURED`], then the line of the test server.
+fn coloured_web(procly: &Procly) -> (std::path::PathBuf, u16) {
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    let run = format!(
+        r"printf '\033[32mok\033[0m\n\033c[ info ] starting\n'; exec {} --port {port}",
+        test_server().display()
+    );
+    write(
+        &main,
+        "procly.toml",
+        &format!("[services.web]\nrun = '''{run}'''\nports = {{ http = {port} }}\n"),
+    );
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    common::eventually("the output of web", || {
+        stdout(&procly.procly_in(&main, &["logs", "web"])).contains("listening on")
+    });
+    (main, port)
+}
+
+#[test]
+fn logs_read_through_a_pipe_leaves_out_every_escape_sequence_unless_color() {
+    let procly = Procly::new();
+    let (main, port) = coloured_web(&procly);
+
+    let plain = format!("ok\n[ info ] starting\nlistening on {port}\n");
+    assert_eq!(stdout(&procly.procly_in(&main, &["logs", "web"])), plain);
+    let document = common::json_document(&procly.procly_in(&main, &["logs", "--json", "web"]));
+    assert_eq!(document["output"], plain.as_str());
+
+    let captured = format!("{COLOURED}listening on {port}\n");
+    assert_eq!(stdout(&procly.procly_in(&main, &["logs", "--color", "web"])), captured);
+    let document = common::json_document(&procly.procly_in(&main, &["logs", "--color", "--json", "web"]));
+    assert_eq!(document["output"], captured.as_str());
+    // What is captured keeps its sequences, whatever was read from it before.
+    let on_disk: Vec<String> = procly
+        .output_files()
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("read the output file"))
+        .collect();
+    assert_eq!(on_disk, [captured]);
+}
+
+/// What `procly` with `args` writes on a terminal, run from `dir`.
+fn on_a_terminal(procly: &Procly, dir: &Path, args: &[&str]) -> String {
+    let command = procly.command();
+    let mut builder = portable_pty::CommandBuilder::new(command.get_program());
+    builder.args(args);
+    builder.cwd(dir);
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => builder.env(name, value),
+            None => builder.env_remove(name),
+        }
+    }
+    let terminal = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .expect("open a pseudo-terminal");
+    let mut reader = terminal.master.try_clone_reader().expect("read the terminal");
+    let reading = std::thread::spawn(move || {
+        let mut written = Vec::new();
+        // Linux ends the read of a terminal nothing writes to anymore with an error, what was read is kept.
+        let _ = reader.read_to_end(&mut written);
+        String::from_utf8_lossy(&written).into_owned()
+    });
+    let mut child = terminal.slave.spawn_command(builder).expect("procly starts");
+    drop(terminal.slave);
+    common::eventually("procly to exit", || child.try_wait().expect("its status").is_some());
+    // The terminal turns every newline into a carriage return and a newline.
+    reading.join().expect("the terminal is read").replace("\r\n", "\n")
+}
+
+#[test]
+fn logs_on_a_terminal_keeps_the_escape_sequences_except_in_json() {
+    let procly = Procly::new();
+    let (main, port) = coloured_web(&procly);
+
+    let written = on_a_terminal(&procly, &main, &["logs", "web"]);
+    assert_eq!(written, format!("{COLOURED}listening on {port}\n"));
+
+    let written = on_a_terminal(&procly, &main, &["logs", "--json", "web"]);
+    let document: serde_json::Value = serde_json::from_str(&written).expect("one JSON document");
+    assert_eq!(
+        document["output"],
+        format!("ok\n[ info ] starting\nlistening on {port}\n")
+    );
+}
+
+/// The rows of the Services of each Worktree `status` reports from `dir`, with the root of the Worktree.
+fn status_services(procly: &Procly, dir: &Path, args: &[&str]) -> Vec<(String, serde_json::Value)> {
+    let output = procly.procly_in(dir, &[&["status", "--json"], args].concat());
+    assert_success(&output);
+    let document = common::json_document(&output);
+    document["repositories"]
+        .as_array()
+        .expect("a list of Repositories")
+        .iter()
+        .flat_map(|repository| repository["worktrees"].as_array().expect("a list of Worktrees"))
+        .map(|worktree| {
+            let path = worktree["path"].as_str().expect("the root of the Worktree");
+            (path.to_owned(), worktree["services"].clone())
+        })
+        .collect()
+}
+
+/// The row `status --json` gives a declared Service that never ran.
+fn never_ran(service: &str) -> serde_json::Value {
+    serde_json::json!({
+        "service": service,
+        "port": null,
+        "reattached": false,
+        "started_at": 0,
+        "restartable": false,
+        "state": "stopped",
+    })
+}
+
+#[test]
+fn status_lists_each_declared_service_that_never_ran_as_stopped() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    let config = format!("{}[services.api]\nrun = \"true\"\n", web_on(port));
+    write(&main, "procly.toml", &config);
+
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(
+        text.ends_with("\n    service api stopped\n    service web stopped\n    no jobs\n"),
+        "{text}"
+    );
+    let rows = status_services(&procly, &main, &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, serde_json::json!([never_ran("api"), never_ran("web")]));
+
+    // A Service that ran keeps the row of the Daemon, and the others are listed after it.
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    assert_success(&procly.procly_in(&main, &["down", "web"]));
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(
+        text.ends_with("\n    service web ended: stopped by procly down\n    service api stopped\n    no jobs\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_of_every_worktree_lists_the_stopped_services_of_the_current_one_only() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let other = common::git_worktree_add(&main, "app-other");
+    for dir in [&main, &other] {
+        write(dir, "procly.toml", "[services.api]\nrun = \"true\"\n");
+    }
+
+    let rows = status_services(&procly, &other, &["--all"]);
+
+    let mut expected = vec![
+        (main.display().to_string(), serde_json::json!([])),
+        (other.display().to_string(), serde_json::json!([never_ran("api")])),
+    ];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows = rows;
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn status_of_a_worktree_that_declares_no_service_still_says_no_jobs() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    write(&main, "procly.toml", "");
+
+    let text = stdout(&procly.procly_in(&main, &["status"]));
+
+    let lines: Vec<&str> = text.lines().skip(2).collect();
+    assert_eq!(lines, ["    no jobs"], "{text}");
+}
+
+#[test]
+fn status_still_answers_when_the_configuration_cannot_be_read_and_says_why_nothing_is_listed() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    write(&main, "procly.toml", "[services.api]\nrunn = \"true\"\n");
+
+    let output = procly.procly_in(&main, &["status"]);
+
+    assert_success(&output);
+    assert!(stdout(&output).ends_with("\n    no jobs\n"), "{}", stdout(&output));
+    let message = common::stderr(&output);
+    assert!(
+        message.starts_with("procly: cannot list the declared Services that never ran: "),
+        "{message}"
+    );
+    assert!(message.contains("runn"), "{message}");
 }
 
 /// The size of every output file the Daemon holds in the state directory.

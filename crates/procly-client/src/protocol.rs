@@ -844,6 +844,10 @@ pub enum ServiceState {
     Ended {
         end: ServiceEnd,
     },
+    /// A declared Service that never ran, shown as `stopped`, which is not the end [`ServiceEnd::Stopped`] of a
+    /// Service that did. `procly status` adds these rows itself, the Daemon never sends one.
+    #[serde(rename = "stopped")]
+    NeverStarted,
 }
 
 /// A declared Service, as the Guard matches a command it blocks against it.

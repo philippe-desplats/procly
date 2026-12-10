@@ -494,7 +494,7 @@ fn a_worktree_release_forgets_the_ended_jobs_and_services_of_its_worktree_and_on
         "{status}"
     );
     assert!(
-        !other_status.contains("service web") && !other_status.contains(&released_job),
+        other_status.contains("service web stopped\n") && !other_status.contains(&released_job),
         "{status}"
     );
     assert_eq!(procly.procly(&["wait", &released_job]).status.code(), Some(125));
@@ -533,7 +533,7 @@ fn a_dry_run_leaves_the_ended_jobs_and_services_in_place_and_the_release_after_i
     assert_success(&procly.procly_in(&other, &["worktree", "release"]));
 
     assert!(
-        !status().contains("service web"),
+        status().contains("service web stopped\n"),
         "the release kept the Service: {}",
         status()
     );

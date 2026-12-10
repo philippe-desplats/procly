@@ -129,6 +129,8 @@ export function serviceStatement(service: ServiceStatus, failed: boolean): State
       };
     case "ended":
       return { state, ...serviceEnd(service.end) };
+    case "stopped":
+      return { state, summary: "Declared, never started.", next: "Nothing to do." };
     default: {
       const unknown: never = service;
       return {
