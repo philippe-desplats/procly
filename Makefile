@@ -33,6 +33,15 @@ test:
 	git diff --exit-code $(APP)/src/protocol
 	test -z "$$(git ls-files --others --exclude-standard $(APP)/src/protocol)" || { echo "untracked protocol types, commit them"; exit 1; }
 
+# The Rust tests of `test` in 3 chunks, each with `--no-fail-fast`, then one total. For a loaded machine, where the whole
+# suite can outlast 10 minutes and `test` stops at the first red test binary. It runs neither the app tests nor the checks
+# on the generated protocol types, and `check` does not use it. scripts/test-chunks.sh says which binary is in which
+# chunk, a new file under `crates/procly/tests/` goes to chunk 3. scripts/test-test-chunks.sh tests that script.
+.PHONY: test-chunks
+
+test-chunks:
+	CARGO="$(CARGO)" bash scripts/test-chunks.sh
+
 docs:
 	python3 scripts/vendor-docs.py
 

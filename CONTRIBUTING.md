@@ -49,6 +49,7 @@ The app starts and restarts the Daemon with the `procly` beside its own executab
 make build        # cargo build --workspace --all-targets --locked
 make fmt          # apply the formatting
 make check        # what the CI runs, run it before pushing
+make test-chunks  # the Rust tests in 3 chunks that all run, with one total, for a loaded machine
 make e2e          # end-to-end tests of the desktop app, they open its window
 ```
 
