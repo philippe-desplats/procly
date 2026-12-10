@@ -111,7 +111,8 @@ struct Known {
     /// shows the leader: macOS leaves a zombie out of it.
     held: bool,
     /// Whether the leader of a tree a previous Daemon recorded was found running with the start of its record, by
-    /// identity, though no listing showed it. It was the Service's process group then, which stays its own to stop.
+    /// identity, whether or not a listing showed it. It was the Service's process group then, which stays its own to stop
+    /// until a listing shows the leader gone.
     vouched: bool,
 }
 
@@ -260,15 +261,16 @@ impl Tree {
         *self.known() = Known::spawned(leader);
     }
 
-    /// Tells the tree that the Daemon reaped its leader, which it does only once the tree is decided, or gone, or stopped
-    /// by force. From then on the pid of the leader is free for any process to take, and the tree follows the processes
-    /// it already knows.
+    /// Tells the tree that the Daemon is about to reap its leader, which it does only once the tree is decided, or gone,
+    /// or stopped by force. It is called before the leader is reaped, so that the tree never holds a pid that is already
+    /// free. From then on the pid of the leader is free for any process to take, and the tree follows the processes it
+    /// already knows.
     pub(in crate::daemon) fn reaped(&self) {
         self.known().held = false;
     }
 
     /// Whether the Daemon holds the leader, running or ended, without having reaped it.
-    fn is_held(&self) -> bool {
+    pub(in crate::daemon) fn is_held(&self) -> bool {
         self.known().held
     }
 
@@ -349,9 +351,10 @@ impl Tree {
     /// A leader that runs is the one the tree began with if it leads its group and still has the start it was seen with,
     /// and a leader whose start was never seen proves nothing. One the Daemon holds, not reaped, is its own whatever its
     /// state. A leader that ended otherwise proves nothing, since its group may have been empty since and its id given to
-    /// another process, except when it was found running with the start of its record, by identity, before it ended: its
-    /// group was the Service's then, and stays the Service's to stop, with the one window left that the group emptied
-    /// and a stranger took its id since. Blocking.
+    /// another process, except when it was found running with the start of its record, by identity, before it ended,
+    /// whether or not a listing showed it leading since: its group was the Service's then, and stays the Service's to
+    /// stop, with the one window left that the group emptied and a stranger took its id since. A listing that saw the
+    /// leader gone has the tree follow the processes it knew instead. Blocking.
     fn leader_is_ours(&self) -> bool {
         let Some(leader) = self.leader() else {
             return false;
@@ -364,7 +367,7 @@ impl Tree {
             let known = self.known();
             (
                 known.leader_started.clone(),
-                known.standing == Standing::Unseen && known.vouched,
+                known.vouched && matches!(known.standing, Standing::Unseen | Standing::Leading),
             )
         };
         if let Some(identity) = super::identity(leader) {
@@ -1175,6 +1178,52 @@ mod tests {
         assert!(
             !unvouched.leader_is_ours(),
             "the group of a leader nothing vouched for was taken for the tree's"
+        );
+    }
+
+    #[test]
+    fn a_vouched_leader_a_listing_showed_is_ours_without_a_listing_after_it_ended_but_not_one_recorded_without_a_start()
+    {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("start a process that leads a group");
+        let leader = Pid::from_raw(i32::try_from(child.id()).expect("a pid fits in an i32"));
+        let started = super::super::identity(leader).expect("the process runs").started;
+        let raw = leader.as_raw();
+        // The listing at the re-attach shows the leader with its start, and a member of its group.
+        let listing = [member(raw, raw, raw, &started), member(raw + 1, raw, raw, "a member")];
+        let tree_of = |recorded: Option<&str>| {
+            let known = Known::recorded(leader, recorded, Some(&listing), Pid::from_raw(7));
+            assert_eq!(known.standing, Standing::Leading, "the listing did not show the leader");
+            Tree {
+                known: Arc::new(Mutex::new(known)),
+            }
+        };
+        let vouched = tree_of(Some(&started));
+        let unvouched = tree_of(None);
+        // A later listing saw the leader gone: the tree follows the processes it knew, not the group of the leader.
+        let orphaned = tree_of(Some(&started));
+        orphaned.known().absorb(&listing[1..], Pid::from_raw(7));
+        assert_eq!(orphaned.known().standing, Standing::Orphaned);
+        // Its parent, not the Daemon, reaps it, and no listing can be read since.
+        child.kill().expect("stop the process");
+        child.wait().expect("reap the process");
+
+        assert!(
+            vouched.leader_is_ours(),
+            "the group of a leader found running with its recorded start and seen in a listing was left alone"
+        );
+        assert!(
+            !unvouched.leader_is_ours(),
+            "the group of a leader recorded without a start was taken for the tree's"
+        );
+        assert!(
+            !orphaned.leader_is_ours(),
+            "the group of a leader a listing saw gone was taken for the tree's"
         );
     }
 

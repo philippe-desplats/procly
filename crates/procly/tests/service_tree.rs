@@ -20,21 +20,82 @@ fn write(dir: &Path, name: &str, content: &str) {
 /// one file after another. Measured with `sample` while `up` failed: the test server of a Service stood at its first
 /// instruction, in `_dyld_start`, for the whole 5 s of its health timeout, and `up` ended with exit code 124. That is the
 /// queue of the 19 Daemons the tests of this file started at once. The tests still run at the same time, only the starts
-/// of their Daemons are limited, so that the queue is never longer than 3 files, about 1.2 s.
+/// of their Daemons are limited, so that the queue is never longer than 3 files, about 1.2 s. A start that panics gives
+/// its slot back too, so that a failing test fails alone instead of blocking every later start of the binary.
 fn few_daemons_at_a_time<T>(start: impl FnOnce() -> T) -> T {
     static STARTING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
     static FREED: std::sync::Condvar = std::sync::Condvar::new();
     const AT_A_TIME: usize = 3;
+
+    /// A slot taken, given back and a waiter woken when it is dropped, a panic of the start included.
+    struct Slot;
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+            FREED.notify_one();
+        }
+    }
+
     let mut starting = STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     while *starting >= AT_A_TIME {
         starting = FREED.wait(starting).unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     *starting += 1;
     drop(starting);
-    let started = start();
-    *STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
-    FREED.notify_one();
-    started
+    let _slot = Slot;
+    start()
+}
+
+#[test]
+fn a_start_that_panics_gives_its_slot_back() {
+    // Run on a thread of its own, so that a slot lost to a panic fails the test instead of blocking it forever.
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let panicked = std::panic::catch_unwind(|| few_daemons_at_a_time(|| panic!("a start that fails")));
+            assert!(panicked.is_err(), "the start did not panic");
+        }
+        let _ = sent.send(few_daemons_at_a_time(|| "started"));
+    });
+
+    assert_eq!(
+        received.recv_timeout(std::time::Duration::from_secs(30)),
+        Ok("started"),
+        "a start after 4 panicking ones never got a slot"
+    );
+}
+
+#[test]
+fn a_start_that_panics_wakes_a_start_waiting_for_its_slot() {
+    use std::sync::{Arc, Barrier};
+
+    // 3 starts hold every slot, a 4th waits for one, then the 3 panic.
+    let (held, release) = (Arc::new(Barrier::new(4)), Arc::new(Barrier::new(4)));
+    for _ in 0..3 {
+        let (held, release) = (Arc::clone(&held), Arc::clone(&release));
+        std::thread::spawn(move || {
+            few_daemons_at_a_time(|| {
+                held.wait();
+                release.wait();
+                panic!("a start that fails");
+            })
+        });
+    }
+    held.wait();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(few_daemons_at_a_time(|| "started"));
+    });
+    // Leaves the 4th start the time to wait for a slot.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release.wait();
+
+    assert_eq!(
+        received.recv_timeout(std::time::Duration::from_secs(30)),
+        Ok("started"),
+        "a start waiting for a slot was not woken when the starts holding them panicked"
+    );
 }
 
 /// Starts the Daemon of `procly` with a first command that asks for nothing, see [`few_daemons_at_a_time`].
@@ -964,22 +1025,32 @@ mod without_the_process_list {
         BackAndReadThenEnds,
         /// Never refused.
         Readable,
+        /// Readable at the re-attach, which reads the tree once, then refused before the leader ends and still refused
+        /// at `down`.
+        ReadThenRefused,
     }
 
-    /// A Service whose listener runs in the group of its leader, kept by a Daemon that restarted. Its leader ends before
-    /// any reading of the tree could have shown it running, in the order `order`. Whatever the order, the leader's group
-    /// is the Service's to stop: `down` leaves no process and no listener behind.
+    /// A Service whose listener runs in the group of its leader, kept by a Daemon that restarted. Its leader ends after
+    /// the list of processes did what `order` says. Whatever the order, the leader's group is the Service's to stop:
+    /// `down` leaves no process and no listener behind.
     fn the_group_of_the_leader_of_a_kept_service_is_stopped_whatever_the_list_did(order: Order) {
         let procly = Procly::new();
         let listing = Listing::new(procly.scratch());
         let kept = Kept::up_with(&procly, &listing, Listener::LeaderGroup);
         procly.kill_daemon();
-        if !matches!(order, Order::Readable) {
+        if !matches!(order, Order::Readable | Order::ReadThenRefused) {
             listing.refuse();
         }
         listing.start_daemon(&procly, &kept.main);
         let saw_the_leader_end = || procly.daemon_log().contains("its exit code is unknown");
         match order {
+            Order::ReadThenRefused => {
+                assert!(
+                    listing.count() > 0,
+                    "the Daemon re-attached the service without reading the process list"
+                );
+                listing.refuse();
+            }
             Order::BackThenEnds => listing.restore(),
             Order::BackAndWaitedThenEnds => {
                 listing.restore();
@@ -1030,5 +1101,10 @@ mod without_the_process_list {
     fn the_group_of_a_leader_that_ends_is_stopped_when_the_tree_was_read_or_the_list_never_refused() {
         the_group_of_the_leader_of_a_kept_service_is_stopped_whatever_the_list_did(Order::BackAndReadThenEnds);
         the_group_of_the_leader_of_a_kept_service_is_stopped_whatever_the_list_did(Order::Readable);
+    }
+
+    #[test]
+    fn the_group_of_a_leader_that_ends_is_stopped_when_the_list_read_the_tree_at_the_re_attach_then_was_refused() {
+        the_group_of_the_leader_of_a_kept_service_is_stopped_whatever_the_list_did(Order::ReadThenRefused);
     }
 }
