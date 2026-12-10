@@ -325,6 +325,7 @@ mod tests {
             for response in [
                 Response::Logs {
                     output: "booting\n".to_owned(),
+                    group: None,
                 },
                 Response::Output {
                     text: "ready\n".to_owned(),
@@ -341,7 +342,7 @@ mod tests {
 
         let (received, thread) = run(state, &follower, 1);
 
-        assert!(matches!(next(&received), Response::Logs { output } if output == "booting\n"));
+        assert!(matches!(next(&received), Response::Logs { output, .. } if output == "booting\n"));
         assert!(matches!(next(&received), Response::Output { text } if text == "ready\n"));
         assert!(matches!(next(&received), Response::OutputDropped { bytes: 4096 }));
         assert!(matches!(next(&received), Response::LogsEnded));
@@ -383,6 +384,7 @@ mod tests {
             &state,
             vec![line(Response::Logs {
                 output: "backlog\n".to_owned(),
+                group: None,
             })],
         );
         assert!(follower.begin(ticket));
@@ -474,6 +476,7 @@ mod tests {
                 .expect("the request line is read");
             let answer = line(Response::Logs {
                 output: "db ready\n".to_owned(),
+                group: None,
             });
             (&stream).write_all(answer.as_bytes()).expect("written");
             request
@@ -490,7 +493,7 @@ mod tests {
         ))
         .expect("a running Daemon answers");
 
-        assert!(matches!(response, Response::Logs { output } if output == "db ready\n"));
+        assert!(matches!(response, Response::Logs { output, .. } if output == "db ready\n"));
         let request = daemon.join().expect("the stand-in Daemon ends");
         let Ok(Request::Logs { name, cwd, env, follow }) = protocol::decode::<Request>(request.trim_end()) else {
             panic!("the app asked for the logs: {request}");
@@ -534,6 +537,7 @@ mod tests {
             &state,
             vec![line(Response::Logs {
                 output: "backlog\n".to_owned(),
+                group: None,
             })],
         );
         let follower = Follower::new();

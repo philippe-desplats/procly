@@ -43,7 +43,7 @@ pub(super) async fn run(
     mut reader: BufReader<OwnedReadHalf>,
     mut writer: OwnedWriteHalf,
 ) {
-    let (followed, mut follow) = match find(registry, &name, cwd, env).await {
+    let (followed, mut follow, group) = match find(registry, &name, cwd, env).await {
         Ok(found) => found,
         Err(message) => {
             let _ = send(&mut writer, Response::Error { message, kind: None }).await;
@@ -51,7 +51,8 @@ pub(super) async fn run(
         }
     };
     let backlog = std::mem::take(&mut follow.backlog);
-    if send(&mut writer, Response::Logs { output: backlog }).await.is_err() {
+    let first = Response::Logs { output: backlog, group };
+    if send(&mut writer, first).await.is_err() {
         return;
     }
     let mut text = std::mem::take(&mut follow.text);
@@ -94,16 +95,17 @@ pub(super) async fn run(
     let _ = send(&mut writer, Response::LogsEnded).await;
 }
 
-/// The Job or the Service `name` and the follow of its output, or the message of the error answer.
+/// The Job or the Service `name`, the follow of its output and the Group covering `name` when the output is that
+/// Group's, or the message of the error answer.
 async fn find(
     registry: &Arc<Registry>,
     name: &str,
     cwd: PathBuf,
     env: Vec<(String, String)>,
-) -> Result<(Followed, output::Follow), String> {
+) -> Result<(Followed, output::Follow, Option<String>), String> {
     if let Some(job) = registry.jobs.get(name) {
         let follow = job.follow();
-        return Ok((Followed::Job(job), follow));
+        return Ok((Followed::Job(job), follow, None));
     }
     // A re-attached Service shows its output from before the restart of the Daemon.
     registry.reconciled().await?;
@@ -113,8 +115,8 @@ async fn find(
         return Err(unknown());
     };
     let worktree = topology.worktree.path;
-    if let Some((service, follow)) = registry.services.follow(&worktree, name) {
-        return Ok((Followed::Service(service), follow));
+    if let Some((service, follow, group)) = registry.services.follow(&worktree, name) {
+        return Ok((Followed::Service(service), follow, group));
     }
     // As for `Logs`, the compose file interpolates in the environment of the last `up` of the Service.
     let env = registry.held.get(&worktree, name).unwrap_or(env);

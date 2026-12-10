@@ -393,7 +393,7 @@ async fn dispatch(
             None => unknown_job(&id),
         },
         Request::Logs { name, cwd, env, .. } => match jobs.get(&name) {
-            Some(job) => Response::Logs { output: job.output() },
+            Some(job) => own_logs(job.output()),
             None => service_logs(registry, name, cwd, env).await,
         },
         Request::Up {
@@ -592,8 +592,8 @@ async fn service_logs(registry: &Registry, name: String, cwd: PathBuf, env: Vec<
     let Ok(Ok(topology)) = tokio::task::spawn_blocking(move || topology_of(&cwd)).await else {
         return unknown();
     };
-    if let Some(output) = registry.services.output_of(&topology.worktree.path, &name) {
-        return Response::Logs { output };
+    if let Some((output, group)) = registry.services.output_of(&topology.worktree.path, &name) {
+        return Response::Logs { output, group };
     }
     let env = registry.held.get(&topology.worktree.path, &name).unwrap_or(env);
     let compose = {
@@ -608,10 +608,15 @@ async fn service_logs(registry: &Registry, name: String, cwd: PathBuf, env: Vec<
             .composes
             .logs(&name, &compose, project, isolated.as_ref(), env)
             .await
-            .map_or_else(failure, |output| Response::Logs { output }),
+            .map_or_else(failure, own_logs),
         Ok(None) => unknown(),
         Err(message) => Response::Error { message, kind: None },
     }
+}
+
+/// The answer of `Logs` for what printed `output` itself, and not through a Group.
+fn own_logs(output: String) -> Response {
+    Response::Logs { output, group: None }
 }
 
 /// The service of the compose file, the project directory with the compose file `settings.compose_file` declares in

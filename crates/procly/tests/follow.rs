@@ -262,6 +262,81 @@ fn ctrl_c_ends_the_follow_with_0_and_no_ended_line() {
     assert_eq!(stdout(&procly.procly(&["logs", &job])), "before\nafter\n");
 }
 
+/// A running Group `dev` covering `web`, which printed `group up` before it served, and its Worktree.
+fn running_group(procly: &Procly) -> PathBuf {
+    let main = git_repository(procly.scratch(), "app");
+    let server = test_server();
+    let config = format!(
+        "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n\
+         [services.dev]\ncovers = ['web']\nrun = 'echo group up; exec {server} --port $PORT_WEB_HTTP'\n",
+        server = server.display(),
+        port = free_port()
+    );
+    std::fs::write(main.join("procly.toml"), config).expect("procly.toml is written");
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    common::eventually("the group to print its first line", || {
+        stdout(&procly.procly_in(&main, &["logs", "dev"])).contains("group up")
+    });
+    main
+}
+
+const COVERED_NOTE: &str =
+    "procly: web is covered by the Group dev, this is the output of dev, every app of the Group included\n";
+
+#[test]
+fn a_followed_covered_service_names_its_group_once_on_stderr_before_its_output() {
+    let procly = Procly::new();
+    let main = running_group(&procly);
+    // Both streams in one file, which keeps the order they were written in.
+    let both = procly.scratch().join("both");
+    let file = std::fs::File::create(&both).unwrap();
+    let mut following = procly
+        .command()
+        .current_dir(&main)
+        .args(["logs", "--follow", "web"])
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .spawn()
+        .expect("procly logs --follow starts");
+    common::eventually("the output of the group", || {
+        std::fs::read_to_string(&both).unwrap().contains("group up")
+    });
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    assert!(exit_status(&mut following).success());
+
+    let printed = std::fs::read_to_string(&both).unwrap();
+    assert!(printed.starts_with(&format!("{COVERED_NOTE}group up\n")), "{printed:?}");
+    assert_eq!(printed.matches(COVERED_NOTE).count(), 1, "{printed:?}");
+
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    let following = Following::start(&procly, &main, &["web"]);
+    assert_eq!(following.line(), "group up");
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    let (status, _, errors) = following.finish();
+    assert!(status.success(), "{status} {errors}");
+    assert_eq!(errors, COVERED_NOTE);
+}
+
+#[test]
+fn a_followed_covered_service_names_its_group_on_its_backlog_line_in_json() {
+    let procly = Procly::new();
+    let main = running_group(&procly);
+
+    let covered = Following::start(&procly, &main, &["--json", "web"]);
+    let group = Following::start(&procly, &main, &["--json", "dev"]);
+
+    let backlog = covered.event("web");
+    assert_eq!(backlog["event"], "backlog");
+    assert_eq!(backlog["group"], "dev");
+    assert_eq!(group.event("dev").get("group"), None);
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    let (status, _, errors) = covered.finish();
+    assert!(status.success(), "{status} {errors}");
+    // The document names the Group, so stderr does not repeat it.
+    assert_eq!(errors, "");
+    assert!(group.finish().0.success());
+}
+
 #[test]
 fn following_a_compose_service_fails_with_the_docker_compose_command_to_run() {
     let procly = Procly::new();
