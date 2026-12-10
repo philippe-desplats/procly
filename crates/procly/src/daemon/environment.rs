@@ -217,10 +217,7 @@ pub(super) fn injected_group(
         let health_port_name = check(service, declared)?;
         let leases = grant(registry, topology, config, branch, service, &declared.ports, leasing)?;
         for (port_name, port) in &leases {
-            variables.push((
-                format!("PORT_{}_{}", identifier(service), port_name.to_ascii_uppercase()),
-                port.to_string(),
-            ));
+            variables.push((ports::covered_variable(service, port_name), port.to_string()));
             lease_ports.push(*port);
         }
         let health_port = health_port_name.and_then(|port_name| leases.get(port_name).copied());
@@ -246,20 +243,6 @@ pub(super) fn injected_group(
         checks,
         plans,
     })
-}
-
-/// The name of a Service as part of a variable name: upper case, every other character an underscore.
-fn identifier(service: &str) -> String {
-    service
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 /// Writes the Env file of the Worktree and makes git ignore it, and `procly.local.toml`, with a Managed block.

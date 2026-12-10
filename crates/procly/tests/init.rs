@@ -1243,6 +1243,264 @@ fn a_proposed_group_is_said_to_isolate_secondary_worktrees_only_through_the_port
     assert_loads(&procly, &main, "dev");
 }
 
+/// A monorepo whose root `dev` script is `script`, with 2 apps whose `.env.example` gives each a port, so that the Group
+/// gets `PORT_API_HTTP` and `PORT_WEB_HTTP`, and the `extra` files.
+fn turbo_monorepo(procly: &Procly, script: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let root = format!(r#"{{"name": "acme", "workspaces": ["apps/*"], "scripts": {{"dev": "{script}"}}}}"#);
+    let mut files = vec![
+        ("package.json", root.as_str()),
+        (
+            "apps/web/package.json",
+            r#"{"name": "web", "scripts": {"dev": "next dev"}}"#,
+        ),
+        ("apps/web/.env.example", "PORT=3001\n"),
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    files.extend_from_slice(extra);
+    repository(procly, &files)
+}
+
+/// What stderr and the comment above the Group say when the file `file` drops the port variables, after `the ` or
+/// `The `.
+fn turbo_warning(file: &str) -> String {
+    format!(
+        "Group dev runs turbo, and {file} does not pass PORT_* through to its tasks, add \"PORT_*\" to \
+         globalPassThroughEnv in {file}."
+    )
+}
+
+#[test]
+fn a_turbo_json_that_drops_the_port_variables_is_said_on_stderr_and_above_the_group() {
+    let procly = Procly::new();
+    let main = turbo_monorepo(
+        &procly,
+        "turbo run dev",
+        &[(
+            "turbo.json",
+            r#"{"globalPassThroughEnv": ["CI"], "tasks": {"dev": {}}}"#,
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let warning = turbo_warning("turbo.json");
+    let notes = stderr(&output);
+    assert!(notes.contains(&format!("procly: the {warning}\n")), "{notes}");
+    let proposal = stdout(&output);
+    let sentence = GROUP_WARNING.replacen("the ", "The ", 1);
+    let comment = format!("# {sentence}.\n# The {warning}\n[services.dev]\n");
+    assert!(proposal.contains(&comment), "{proposal}");
+    assert_loads(&procly, &main, "dev");
+}
+
+/// Runs init on a turbo monorepo whose root `dev` script is `script`, with the `extra` files, asserts it proposed the
+/// Group, and tells whether it says the port variables are dropped, on stderr and in the proposal alike.
+fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
+    let procly = Procly::new();
+    let main = turbo_monorepo(&procly, script, extra);
+
+    let output = init(&procly, &main);
+
+    let (notes, proposal) = (stderr(&output), stdout(&output));
+    assert!(proposal.contains("[services.dev]"), "{script}: {proposal}");
+    let on_stderr = notes.contains("through to its tasks");
+    assert_eq!(
+        proposal.contains("through to its tasks"),
+        on_stderr,
+        "{script} {extra:?}: {notes}\n{proposal}"
+    );
+    on_stderr
+}
+
+#[test]
+fn a_turbo_json_that_passes_the_port_variables_through_by_any_key_gets_no_line() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_*", "CI"]}"#,
+        r#"{"globalEnv": ["PORT_*"]}"#,
+        r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"tasks": {"dev": {"env": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"dev": {"env": ["PORT_*"]}}}"#,
+    ] {
+        assert!(!says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+#[test]
+fn the_port_variables_of_another_task_do_not_count() {
+    for config in [
+        r#"{"tasks": {"build": {"env": ["PORT_*"], "passThroughEnv": ["PORT_*"]}}}"#,
+        r#"{"pipeline": {"build": {"env": ["PORT_*"]}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+/// A `turbo.json` that passes no port variable through.
+const DROPPING: (&str, &str) = ("turbo.json", r#"{"globalPassThroughEnv": ["CI"]}"#);
+
+#[test]
+fn a_group_that_does_not_run_turbo_gets_no_line_about_turbo_json() {
+    for script in [
+        "pnpm -r --parallel dev",
+        "turbo-ignore && pnpm -r dev",
+        // The only turbo command is left out of the Group, which runs the other one.
+        "turbo run build && pnpm -r dev",
+    ] {
+        assert!(!says_dropped(script, &[DROPPING]), "{script}");
+    }
+}
+
+#[test]
+fn a_group_over_turbo_with_no_turbo_json_gets_no_line() {
+    assert!(!says_dropped("turbo run dev", &[]));
+}
+
+#[test]
+fn every_way_a_root_script_runs_turbo_is_read() {
+    for script in [
+        "turbo dev",
+        "turbo run dev --filter=web --filter=api",
+        "turbo --filter web --filter api run dev",
+        "cross-env FORCE_COLOR=1 turbo watch dev",
+        "npx turbo run dev",
+        "pnpm turbo run dev",
+        "yarn turbo dev",
+        "bun run turbo dev",
+        // What is left once the command that starts no dev server is out.
+        "stripe listen & turbo run dev",
+        "concurrently \\\"turbo run dev\\\"",
+        "bash -c 'turbo run dev'",
+    ] {
+        assert!(says_dropped(script, &[DROPPING]), "{script}");
+    }
+}
+
+/// A `turbo.json` as Turborepo documents it, with comments, whose URL holds the 2 slashes of a comment.
+const COMMENTED: &str = r#"{
+  // See https://turborepo.dev/docs/reference/configuration
+  "$schema": "https://turborepo.dev/schema.json",
+  /* The ports of the Group go to the apps. */
+  "globalPassThroughEnv": ["PORT_*"] // no cache hash
+}
+// end"#;
+
+#[test]
+fn the_comments_of_turbo_json_and_turbo_jsonc_are_tolerated() {
+    let dropping = COMMENTED.replace("PORT_*", "CI");
+    for file in ["turbo.json", "turbo.jsonc"] {
+        assert!(!says_dropped("turbo run dev", &[(file, COMMENTED)]), "{file}");
+        assert!(says_dropped("turbo run dev", &[(file, &dropping)]), "{file}");
+    }
+}
+
+#[test]
+fn a_turbo_jsonc_is_named_in_the_line_and_read_only_without_a_turbo_json() {
+    let procly = Procly::new();
+    let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.jsonc", DROPPING.1)]);
+
+    let output = init(&procly, &main);
+
+    let warning = turbo_warning("turbo.jsonc");
+    assert!(stderr(&output).contains(&warning), "{}", stderr(&output));
+
+    let passing = r#"{"globalPassThroughEnv": ["PORT_*"]}"#;
+    assert!(!says_dropped(
+        "turbo run dev",
+        &[("turbo.json", passing), ("turbo.jsonc", DROPPING.1)]
+    ));
+    assert!(says_dropped("turbo run dev", &[DROPPING, ("turbo.jsonc", passing)]));
+}
+
+#[test]
+fn a_turbo_json_that_does_not_read_gets_no_line_and_init_succeeds() {
+    for files in [
+        // Not JSON, and the `turbo.jsonc` beside it is not read in its place.
+        &[
+            ("turbo.json", "{\"globalPassThroughEnv\": [\"CI\""),
+            ("turbo.jsonc", DROPPING.1),
+        ][..],
+        &[("turbo.json", "{\"globalPassThroughEnv\": [\"CI\"]} /* never closed")][..],
+        &[("turbo.json", "[]")][..],
+        // A directory in its place cannot be read.
+        &[("turbo.json/keep", ""), ("turbo.jsonc", DROPPING.1)][..],
+    ] {
+        assert!(!says_dropped("turbo run dev", files), "{files:?}");
+    }
+}
+
+#[test]
+fn a_prefix_wildcard_or_every_port_variable_of_the_group_by_name_passes() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_API_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT_WEB_HTTP"]}"#,
+        r#"{"globalEnv": ["PORT_API_HTTP"], "tasks": {"dev": {"passThroughEnv": ["PORT_WEB_HTTP"]}}}"#,
+    ] {
+        assert!(!says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP", "NEXT_*"]}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    // Only the Services the Group covers count.
+    assert!(!says_dropped(
+        "turbo run dev --filter=web & stripe listen",
+        &[("turbo.json", r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP"]}"#)]
+    ));
+}
+
+#[test]
+fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[
+            (
+                "package.json",
+                r#"{"name": "acme", "workspaces": ["apps/*"], "scripts": {"dev": "turbo run dev"}}"#,
+            ),
+            (
+                "apps/my-app/package.json",
+                r#"{"name": "my-app", "scripts": {"dev": "next dev --experimental-https --port 3001"}}"#,
+            ),
+            ("turbo.json", r#"{"globalPassThroughEnv": ["PORT_MY_APP_HTTPS"]}"#),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert!(!stderr(&output).contains("through to its tasks"), "{}", stderr(&output));
+    let environment = procly.procly_in(&main, &["env", "dev"]);
+    assert_success(&environment);
+    assert!(
+        stdout(&environment).contains("PORT_MY_APP_HTTPS="),
+        "{}",
+        stdout(&environment)
+    );
+}
+
+#[test]
+fn a_group_whose_apps_got_no_port_still_needs_the_wildcard() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(DROPPING);
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert!(
+        stderr(&output).contains(&turbo_warning("turbo.json")),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn no_group_proposed_means_no_warning_about_it() {
     let procly = Procly::new();
