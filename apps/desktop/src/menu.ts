@@ -8,6 +8,7 @@ import type { MenuContext } from "./protocol/MenuContext";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { Selected } from "./selection";
 import { inWorktree } from "./shell";
+import { runs } from "./state";
 
 /**
  * The event Rust sends when an item of the menu bar the window carries out is chosen, with the id of the item as a
@@ -102,7 +103,7 @@ export function menuContext(
   return {
     logs_command: logsCommand(selected),
     restart: selected.kind === "service" && selected.service.restartable,
-    stop: (selected.kind === "service" && selected.service.state !== "ended") || selected.kind === "compose",
+    stop: (selected.kind === "service" && runs(selected.service)) || selected.kind === "compose",
     mark_seen: failure !== null && needsYou.some((key) => sameFailure(key, failure)),
     worktree: selected.worktree?.path ?? null,
     slug: selected.worktree?.slug ?? null,

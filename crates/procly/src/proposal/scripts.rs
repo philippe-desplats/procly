@@ -375,12 +375,7 @@ fn add_package(
     proposal: &mut Proposal,
 ) -> Result<String, ProposalError> {
     // A directory name may hold a line break, which would end the comment or the line of stderr that names the file.
-    let file = package
-        .dir
-        .join(ENV_EXAMPLE)
-        .display()
-        .to_string()
-        .replace(char::is_control, " ");
+    let file = super::single_line(&package.dir.join(ENV_EXAMPLE).display().to_string());
     let written = !script_ports(&package.script).is_empty();
     let example = if written {
         None
@@ -481,8 +476,8 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
         // The Group runs the root script as it is, unless it lists commands that were not recognised as dev servers.
         // Then it runs the ones that were, and covers the Services they start. The Services it covers get their ports
         // from their own Leases.
-        // `started` is the command line the Group ends up running, which `run` only names for a whole root script.
-        let mut started = root_package.script.clone();
+        // The command line the Group ends up running, which `run` only names for a whole root script.
+        let mut group_command = root_package.script.clone();
         let run = match group::narrow(&root_package.script) {
             Narrowed::Whole => manager.run("dev"),
             Narrowed::Kept {
@@ -491,7 +486,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
                 mut notes,
             } => {
                 match cover::covered(&commands, &members) {
-                    Ok(started) => covers = started,
+                    Ok(covered) => covers = covered,
                     Err(untied) => {
                         notes.extend(untied);
                         proposal.notes.extend(notes);
@@ -499,7 +494,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
                     }
                 }
                 proposal.notes.extend(notes);
-                started.clone_from(&run);
+                group_command.clone_from(&run);
                 run
             }
             Narrowed::Nothing { notes } => {
@@ -541,7 +536,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
             format!("the {warning}, and {}.", named.join(", "))
         });
         let mut comment = format!("The {warning}.");
-        if let Some(dropped) = turbo::dropped_ports(worktree, &group, &started, &variables) {
+        if let Some(dropped) = turbo::dropped_ports(worktree, &group, &group_command, &variables) {
             proposal.notes.push(format!("the {dropped}"));
             comment = format!("{comment}\nThe {dropped}");
         }

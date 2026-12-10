@@ -162,6 +162,12 @@ fn service_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// `text` on a single line, each control character a space, so that a name read from the Worktree, which may hold a
+/// line break, does not end the TOML comment or the line of stderr it is written in.
+fn single_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// A `procly.toml` proposed, and what the proposal tells the user about it.
 #[derive(Debug)]
 pub(crate) struct Proposed {

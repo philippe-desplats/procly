@@ -122,6 +122,9 @@ struct Registry {
     containers_reconciled: tokio::sync::OnceCell<()>,
     /// What the Daemon last found about Foreign processes, which `Status` answers from.
     foreign: ForeignCache,
+    /// Why the configuration of each Worktree root that `Status` could not read was unreadable, as last logged, so
+    /// that the log says it once rather than on each status.
+    unread_configs: Mutex<HashMap<PathBuf, String>>,
 }
 
 impl Registry {
@@ -239,6 +242,7 @@ async fn serve(state: &StateDir, executable: PathBuf) -> anyhow::Result<()> {
         reconciled: tokio::sync::OnceCell::new(),
         containers_reconciled: tokio::sync::OnceCell::new(),
         foreign: ForeignCache::default(),
+        unread_configs: Mutex::default(),
     });
     // After the socket is bound, so that the command that started this Daemon is not left waiting to connect while
     // orphans are stopped, and its request waits for the reconciliation instead.

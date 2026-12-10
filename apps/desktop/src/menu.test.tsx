@@ -55,6 +55,14 @@ const scene: Response = {
               state: "ended",
               end: { kind: "exited", code: 0 },
             },
+            {
+              service: "worker",
+              port: null,
+              reattached: false,
+              started_at: 0,
+              restartable: false,
+              state: "stopped",
+            },
           ],
           jobs: [
             {
@@ -215,6 +223,17 @@ describe("the menu bar", () => {
     pick(center, "old");
     await waitFor(() => {
       expect(lastContext(calls)).toMatchObject({ restart: true, stop: false, mark_seen: false });
+    });
+
+    // A declared Service that never ran has nothing to stop or restart, and is no failure to mark.
+    pick(center, "worker");
+    await waitFor(() => {
+      expect(lastContext(calls)).toMatchObject({
+        logs_command: "(cd /p/work/acme/web-fix && procly logs worker)",
+        restart: false,
+        stop: false,
+        mark_seen: false,
+      });
     });
 
     pick(center, "cache");

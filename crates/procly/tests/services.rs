@@ -716,25 +716,48 @@ fn status_lists_each_declared_service_that_never_ran_as_stopped() {
     );
 }
 
+/// `rows` sorted by the root of their Worktree.
+fn by_worktree(mut rows: Vec<(String, serde_json::Value)>) -> Vec<(String, serde_json::Value)> {
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
 #[test]
-fn status_of_every_worktree_lists_the_stopped_services_of_the_current_one_only() {
+fn status_of_every_worktree_lists_the_stopped_services_of_each_one() {
     let procly = Procly::new();
     let main = git_repository(procly.scratch(), "app");
     let other = common::git_worktree_add(&main, "app-other");
-    for dir in [&main, &other] {
-        write(dir, "procly.toml", "[services.api]\nrun = \"true\"\n");
-    }
+    write(&main, "procly.toml", "[services.api]\nrun = \"true\"\n");
+    write(&other, "procly.toml", "[services.web]\nrun = \"true\"\n");
 
     let rows = status_services(&procly, &other, &["--all"]);
 
-    let mut expected = vec![
-        (main.display().to_string(), serde_json::json!([])),
-        (other.display().to_string(), serde_json::json!([never_ran("api")])),
+    let expected = vec![
+        (main.display().to_string(), serde_json::json!([never_ran("api")])),
+        (other.display().to_string(), serde_json::json!([never_ran("web")])),
     ];
-    expected.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut rows = rows;
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(rows, expected);
+    assert_eq!(by_worktree(rows), by_worktree(expected));
+}
+
+#[test]
+fn a_worktree_git_no_longer_lists_gets_no_stopped_row() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let other = common::git_worktree_add(&main, "app-other");
+    write(&main, "procly.toml", "[services.api]\nrun = \"true\"\n");
+    assert_success(&procly.procly_in(&other, &["run", "sleep 30"]));
+    common::git(&main, &["worktree", "remove", "--force", &other.to_string_lossy()]);
+    // The directory is back with a configuration, which the status still does not read.
+    std::fs::create_dir_all(&other).expect("recreate the directory of the Worktree");
+    write(&other, "procly.toml", "[services.web]\nrun = \"true\"\n");
+
+    let rows = status_services(&procly, &main, &["--all"]);
+
+    let expected = vec![
+        (main.display().to_string(), serde_json::json!([never_ran("api")])),
+        (other.display().to_string(), serde_json::json!([])),
+    ];
+    assert_eq!(by_worktree(rows), by_worktree(expected));
 }
 
 #[test]
@@ -750,21 +773,44 @@ fn status_of_a_worktree_that_declares_no_service_still_says_no_jobs() {
 }
 
 #[test]
-fn status_still_answers_when_the_configuration_cannot_be_read_and_says_why_nothing_is_listed() {
+fn status_still_answers_when_the_configuration_cannot_be_read_and_the_daemon_logs_why_once() {
     let procly = Procly::new();
     let main = git_repository(procly.scratch(), "app");
     write(&main, "procly.toml", "[services.api]\nrunn = \"true\"\n");
+    let logged = |procly: &Procly| {
+        procly
+            .daemon_log()
+            .lines()
+            .filter(|line| {
+                line.starts_with(&format!(
+                    "cannot list the declared Services of {} that never ran: ",
+                    main.display()
+                ))
+            })
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
 
-    let output = procly.procly_in(&main, &["status"]);
+    for _ in 0..2 {
+        let output = procly.procly_in(&main, &["status"]);
+        assert_success(&output);
+        assert!(stdout(&output).ends_with("\n    no jobs\n"), "{}", stdout(&output));
+        assert_eq!(common::stderr(&output), "");
+    }
 
-    assert_success(&output);
-    assert!(stdout(&output).ends_with("\n    no jobs\n"), "{}", stdout(&output));
-    let message = common::stderr(&output);
-    assert!(
-        message.starts_with("procly: cannot list the declared Services that never ran: "),
-        "{message}"
+    let lines = logged(&procly);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("runn"), "{lines:?}");
+
+    // Once it reads, the rows are back, and a later failure is logged again.
+    write(&main, "procly.toml", "[services.api]\nrun = \"true\"\n");
+    assert_eq!(
+        status_services(&procly, &main, &[])[0].1,
+        serde_json::json!([never_ran("api")])
     );
-    assert!(message.contains("runn"), "{message}");
+    write(&main, "procly.toml", "[services.api]\nrunn = \"true\"\n");
+    assert_success(&procly.procly_in(&main, &["status"]));
+    assert_eq!(logged(&procly).len(), 2);
 }
 
 /// The size of every output file the Daemon holds in the state directory.

@@ -91,6 +91,14 @@ export function jobEndWord(end: JobEnd, failed: boolean): StateWord {
   return { word: jobEndText(end), ...endLook(failed) };
 }
 
+/**
+ * Whether the Service runs or is about to, so that it has something to stop and output that still grows: neither an
+ * ended Service nor a declared one with no row of its own, which the status lists as `stopped`.
+ */
+export function runs(service: ServiceStatus): boolean {
+  return service.state !== "ended" && service.state !== "stopped";
+}
+
 /** The state of a Service. `failed` says whether its end, once it ended, is a failure. */
 export function serviceWord(service: ServiceStatus, failed: boolean): StateWord {
   switch (service.state) {
@@ -102,7 +110,7 @@ export function serviceWord(service: ServiceStatus, failed: boolean): StateWord 
       return { word: "restarting", tone: "warn", glyph: "busy" };
     case "ended":
       return serviceEndWord(service.end, failed);
-    // Only `procly status` lists a declared Service that never ran, the Daemon the app asks never does.
+    // A declared Service with no row of its own: muted like an ended one, and never a failure.
     case "stopped":
       return { word: "stopped", tone: "ended", glyph: "ended" };
     default:

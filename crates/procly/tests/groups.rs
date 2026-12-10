@@ -1079,7 +1079,7 @@ fn logs_of_a_service_covered_by_a_running_group_print_the_output_of_the_group() 
     assert_eq!(stdout(&logs), stdout(&group_logs));
     assert_eq!(
         stderr(&logs),
-        "procly: web is covered by the Group dev, this is the output of dev, every app of the Group included\n"
+        "procly: web is covered by the Group dev, this is the output of dev, every process it started included\n"
     );
     assert_eq!(stderr(&group_logs), "");
 
