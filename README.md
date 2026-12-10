@@ -128,7 +128,7 @@ Run from another Worktree of the same Repository, the same command starts its ow
 procly up web              # start web and what it needs, wait until healthy, print where to reach each of its ports
 procly up                  # start every declared Service, each after what it needs
 procly env web             # print the variables Procly injects into web, without starting it
-procly logs web            # the recent output of web
+procly logs web            # the recent output of web, without escape sequences unless on a terminal or with --color
 procly logs --follow web   # the output of web as it arrives, until it ends or Ctrl-C
 procly status              # the Services and Jobs of this Worktree
 procly status --all        # every Worktree of every Repository the Daemon knows

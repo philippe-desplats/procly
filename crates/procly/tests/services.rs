@@ -1,5 +1,6 @@
 mod common;
 
+use std::io::Read as _;
 use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -565,6 +566,97 @@ fn logs_prints_the_recent_output_of_a_service_of_the_current_worktree() {
         common::stderr(&unknown).contains("no job or service api"),
         "{}",
         common::stderr(&unknown)
+    );
+}
+
+/// What [`coloured_web`] prints before it listens: a colour, then the clear screen sequence `ESC c`, as printed.
+const COLOURED: &str = "\x1b[32mok\x1b[0m\n\x1bc[ info ] starting\n";
+
+/// A Worktree whose Service `web` is up and has printed [`COLOURED`], then the line of the test server.
+fn coloured_web(procly: &Procly) -> (std::path::PathBuf, u16) {
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    let run = format!(
+        r"printf '\033[32mok\033[0m\n\033c[ info ] starting\n'; exec {} --port {port}",
+        test_server().display()
+    );
+    write(
+        &main,
+        "procly.toml",
+        &format!("[services.web]\nrun = '''{run}'''\nports = {{ http = {port} }}\n"),
+    );
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    common::eventually("the output of web", || {
+        stdout(&procly.procly_in(&main, &["logs", "web"])).contains("listening on")
+    });
+    (main, port)
+}
+
+#[test]
+fn logs_read_through_a_pipe_leaves_out_every_escape_sequence_unless_color() {
+    let procly = Procly::new();
+    let (main, port) = coloured_web(&procly);
+
+    let plain = format!("ok\n[ info ] starting\nlistening on {port}\n");
+    assert_eq!(stdout(&procly.procly_in(&main, &["logs", "web"])), plain);
+    let document = common::json_document(&procly.procly_in(&main, &["logs", "--json", "web"]));
+    assert_eq!(document["output"], plain.as_str());
+
+    let captured = format!("{COLOURED}listening on {port}\n");
+    assert_eq!(stdout(&procly.procly_in(&main, &["logs", "--color", "web"])), captured);
+    let document = common::json_document(&procly.procly_in(&main, &["logs", "--color", "--json", "web"]));
+    assert_eq!(document["output"], captured.as_str());
+    // What is captured keeps its sequences, whatever was read from it before.
+    let on_disk: Vec<String> = procly
+        .output_files()
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("read the output file"))
+        .collect();
+    assert_eq!(on_disk, [captured]);
+}
+
+/// What `procly` with `args` writes on a terminal, run from `dir`.
+fn on_a_terminal(procly: &Procly, dir: &Path, args: &[&str]) -> String {
+    let command = procly.command();
+    let mut builder = portable_pty::CommandBuilder::new(command.get_program());
+    builder.args(args);
+    builder.cwd(dir);
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => builder.env(name, value),
+            None => builder.env_remove(name),
+        }
+    }
+    let terminal = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize::default())
+        .expect("open a pseudo-terminal");
+    let mut reader = terminal.master.try_clone_reader().expect("read the terminal");
+    let reading = std::thread::spawn(move || {
+        let mut written = Vec::new();
+        // Linux ends the read of a terminal nothing writes to anymore with an error, what was read is kept.
+        let _ = reader.read_to_end(&mut written);
+        String::from_utf8_lossy(&written).into_owned()
+    });
+    let mut child = terminal.slave.spawn_command(builder).expect("procly starts");
+    drop(terminal.slave);
+    common::eventually("procly to exit", || child.try_wait().expect("its status").is_some());
+    // The terminal turns every newline into a carriage return and a newline.
+    reading.join().expect("the terminal is read").replace("\r\n", "\n")
+}
+
+#[test]
+fn logs_on_a_terminal_keeps_the_escape_sequences_except_in_json() {
+    let procly = Procly::new();
+    let (main, port) = coloured_web(&procly);
+
+    let written = on_a_terminal(&procly, &main, &["logs", "web"]);
+    assert_eq!(written, format!("{COLOURED}listening on {port}\n"));
+
+    let written = on_a_terminal(&procly, &main, &["logs", "--json", "web"]);
+    let document: serde_json::Value = serde_json::from_str(&written).expect("one JSON document");
+    assert_eq!(
+        document["output"],
+        format!("ok\n[ info ] starting\nlistening on {port}\n")
     );
 }
 

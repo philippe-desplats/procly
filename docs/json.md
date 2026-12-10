@@ -66,6 +66,8 @@ $ procly logs --json 3f9a1c2e
 
 `name` is the Job or the Service asked for. The `output` of a Compose service is the last 1000 lines of its container, as `docker compose logs` prints them. The `output` of an ended Job is no longer there once the Daemon has evicted the Job, see [ended Jobs](daemon.md#ended-jobs).
 
+`output` carries no terminal escape sequence, such as the colours of an app that forces them or the clear screen `ESC c`, even when `logs --json` runs in a terminal. Every other character is kept, the control characters included. `--color` keeps the sequences as the Job or the Service printed them. What the Daemon captured is the same either way. Without `--json`, `logs` strips the same way when stdout is not a terminal, and keeps the sequences in a terminal.
+
 A Service covered by a running [Group](configuration.md#groups) has no output of its own: `output` is the one of the Group, every app of the Group included, and `group` names it, as in `{"schema_version":1,"name":"web","output":"listening on 3000\n","group":"dev"}`. The key is left out otherwise, for a Job, a Group and a Service that runs on its own. It was added without a change of the schema version, and a Daemon older than the key sends none. Without `--json` the Group is named by a line on stderr, which `--json` does not print.
 
 ## `logs --follow`
@@ -83,6 +85,7 @@ $ procly logs --follow --json api
 - `backlog` comes first, once, with the recent output as `logs --json` gives it, and its `group` key when the Service is covered by a running Group. No line after it carries `group`.
 - `output` carries what the Job or the Service printed since the line before. A Service that crashes goes on in the same stream through its automatic restart, the note of the restart included.
 - `dropped` tells how many bytes of output this reader missed because it read too slowly. The Daemon never waits for a reader, it drops what does not fit in the queue of the connection instead.
+- The escape sequences are left out of `backlog` and `output` as [`logs`](#logs) says, a sequence cut between 2 lines included. A piece of output holding nothing but sequences prints no `output` line.
 - `ended` comes last, once the Job or the Service has ended and all of its output was printed, and `logs` then exits with 0.
 
 Ctrl-C also exits with 0 but prints no `ended` line, so a reader tells a real end from an interruption. A Compose service cannot be followed: `logs --follow` prints no document, exits with 125 and names the `docker compose logs -f` command to run on stderr.

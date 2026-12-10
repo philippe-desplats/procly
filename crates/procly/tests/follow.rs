@@ -380,6 +380,52 @@ fn following_a_name_that_is_neither_a_job_nor_a_service_fails_with_125() {
     assert!(stderr(&output).contains("no job or service api"), "{}", stderr(&output));
 }
 
+/// A Job printing `before` and the start of a colour sequence, then the rest of it once the file `release` exists,
+/// so that the sequence is split between the backlog and the output that follows it.
+fn split_sequence_job(procly: &Procly, release: &Path) -> String {
+    let job = procly.run(&[&format!(
+        r"printf 'before\n\033[3'; while [ ! -e {} ]; do sleep 0.05; done; printf '2mok\033[0m\n\033cdone\n'",
+        release.display()
+    )]);
+    common::eventually("the job to print the start of its sequence", || {
+        stdout(&procly.procly(&["logs", "--color", &job])) == "before\n\x1b[3"
+    });
+    job
+}
+
+#[test]
+fn a_followed_output_loses_a_sequence_split_in_2_unless_color() {
+    let procly = Procly::new();
+    let release = procly.scratch().join("release");
+    let job = split_sequence_job(&procly, &release);
+
+    let plain = Following::start(&procly, procly.scratch(), &[&job]);
+    assert_eq!(plain.line(), "before");
+    let events = Following::start(&procly, procly.scratch(), &["--json", &job]);
+    let backlog = events.event(&job);
+    assert_eq!(backlog["output"], "before\n");
+    let coloured = Following::start(&procly, procly.scratch(), &["--color", &job]);
+    assert_eq!(coloured.line(), "before");
+    std::fs::write(&release, "").unwrap();
+
+    let (status, lines, errors) = plain.finish();
+    assert!(status.success(), "{status} {errors}");
+    assert_eq!(lines, ["ok", "done"]);
+    let mut output = String::new();
+    loop {
+        let event = events.event(&job);
+        match event["event"].as_str() {
+            Some("output") => output.push_str(event["output"].as_str().expect("output is text")),
+            Some("ended") => break,
+            _ => panic!("unexpected event {event}"),
+        }
+    }
+    assert_eq!(output, "ok\ndone\n");
+    let (status, lines, errors) = coloured.finish();
+    assert!(status.success(), "{status} {errors}");
+    assert_eq!(lines, ["\x1b[32mok\x1b[0m", "\x1bcdone"]);
+}
+
 /// A `docker` in its own directory under `dir`, which answers a compose v2 version and the stack of project `acme`.
 fn fake_docker(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
