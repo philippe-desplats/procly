@@ -225,7 +225,16 @@ fn a_service_a_group_covers_is_restarted_through_its_group() {
     let output = procly.procly_in(&main, &["restart", "web"]);
 
     assert_success(&output);
-    assert!(stdout(&output).starts_with("dev restarted"), "{}", stdout(&output));
+    // The Service the Group covers follows the line of the Group, restarted with it.
+    let env = stdout(&procly.procly_in(&main, &["env", "web"]));
+    let web = env
+        .lines()
+        .find_map(|line| line.strip_prefix("export PORT='")?.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("no Lease of web in {env}"));
+    assert_eq!(
+        stdout(&output),
+        format!("dev restarted\nweb restarted (via dev) http://localhost:{web} port {web}\n")
+    );
     assert_eq!(lines(&starts), ["start", "start"]);
 }
 

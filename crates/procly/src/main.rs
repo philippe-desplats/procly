@@ -735,6 +735,7 @@ fn answer_up(state: &StateDir, request: &Request, json: bool) -> anyhow::Result<
             needs,
             urls,
             warnings,
+            covers,
         } => {
             let requested = UpService {
                 service,
@@ -745,6 +746,7 @@ fn answer_up(state: &StateDir, request: &Request, json: bool) -> anyhow::Result<
                 ports,
                 urls,
                 warnings,
+                covers,
             };
             let restart = matches!(request, Request::Restart { .. });
             up_reached(&requested, &needs, restart, json)
@@ -791,27 +793,31 @@ fn error_exit(kind: Option<ErrorKind>) -> u8 {
 }
 
 /// Prints the Service `up` was asked for, healthy, after the `needs` it brought up first. The text of a `restart` says
-/// that the Service asked for was `restarted`, its document keeps the outcome of `up`.
+/// that the Service asked for was `restarted`, its document keeps the outcome of `up`. Each Service a Group covers
+/// follows the line or the row of its Group.
 fn up_reached(requested: &UpService, needs: &[UpService], restart: bool, json: bool) -> anyhow::Result<ExitCode> {
     // With `--json` the document carries the warnings, an agent that calls the MCP tool never reads stderr.
     if json {
         let services = needs
             .iter()
+            .flat_map(with_covers)
             .map(|need| json::Reached::new(need, Some(&requested.service)))
-            .chain([json::Reached::new(requested, None)])
+            .chain(with_covers(requested).map(|up| json::Reached::new(up, None)))
             .collect();
         json::print(&json::Up::Healthy { services })?;
         return Ok(ExitCode::SUCCESS);
     }
     warn(needs.iter().chain([requested]));
-    // Stdout is the requested Service alone, what it needed is told on stderr.
-    for need in needs {
+    // Stdout is the requested Service alone, with the Services it covers, what it needed is told on stderr.
+    for need in needs.iter().flat_map(with_covers) {
         eprintln!("{} (needed by {})", reached_line(need), requested.service);
     }
-    if restart {
-        println!("{}", restarted_line(requested));
-    } else {
-        println!("{}", reached_line(requested));
+    for up in with_covers(requested) {
+        if restart {
+            println!("{}", restarted_line(up));
+        } else {
+            println!("{}", reached_line(up));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -819,15 +825,24 @@ fn up_reached(requested: &UpService, needs: &[UpService], restart: bool, json: b
 /// Prints every Service `up` brought up or found running, since every Service was asked for, in the order they came up.
 fn up_all(services: &[UpService], json: bool) -> anyhow::Result<ExitCode> {
     if json {
-        let services = services.iter().map(|up| json::Reached::new(up, None)).collect();
+        let services = services
+            .iter()
+            .flat_map(with_covers)
+            .map(|up| json::Reached::new(up, None))
+            .collect();
         json::print(&json::Up::Healthy { services })?;
         return Ok(ExitCode::SUCCESS);
     }
     warn(services);
-    for up in services {
+    for up in services.iter().flat_map(with_covers) {
         println!("{}", reached_line(up));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The Service `up` reached, followed by each Service it covers when it is a Group.
+fn with_covers(up: &UpService) -> impl Iterator<Item = &UpService> {
+    std::iter::once(up).chain(&up.covers)
 }
 
 /// Prints why a Service is not healthy, on stderr and, with `json`, in a document on stdout.
@@ -1922,6 +1937,7 @@ mod tests {
                 .map(|&(name, url)| (name.to_owned(), url.to_owned()))
                 .collect(),
             warnings: Vec::new(),
+            covers: Vec::new(),
         }
     }
 

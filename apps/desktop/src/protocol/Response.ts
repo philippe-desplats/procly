@@ -42,7 +42,11 @@ urls: { [key in string]: string },
 /**
  * What went wrong without failing `up`, such as a Portless alias that could not be made.
  */
-warnings: Array<string>, } | { "response": "up_all", services: Array<UpService>, } | { "response": "unhealthy", service: string, outcome: StartOutcome, end: ServiceEnd, 
+warnings: Array<string>, 
+/**
+ * As the `covers` of [`UpService`], when the Service is a Group.
+ */
+covers?: Array<UpService>, } | { "response": "up_all", services: Array<UpService>, } | { "response": "unhealthy", service: string, outcome: StartOutcome, end: ServiceEnd, 
 /**
  * The recent output of the Service, to tell why.
  */

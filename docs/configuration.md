@@ -147,8 +147,10 @@ A Group and the Services it covers never run side by side in one Worktree:
 - `procly up web` while `dev` runs starts nothing and answers `web reused (via dev) http://localhost:3000 port 3000`, with the Lease of `web`.
 - `procly up dev` while `web` or `api` runs on its own is refused with exit code 5, a Conflict, and nothing is started or stopped, not even what `dev` needs. The message names the command that stops each of them, such as `procly down web`, to run first. The same holds for any `up` or `restart` whose start order holds `dev` while it does not run, or restarts `dev` itself. Up to v0.5.0 it exited with 125, and up to v0.5.1 what came before `dev` in the start order was started or stopped, see [exit codes](exit-codes.md).
 - `procly down web` while `dev` runs is refused with exit code 125 and points to `procly down dev`, since `web` is not a process of its own.
-- `procly up dev` forgets the ended rows of the Services it covers, since the Group now stands for them. `procly status` then lists `dev` and no row of `web` or `api`, so that no ended row offers a Restart that would restart the whole Group. The ended rows of the Services it does not cover stay.
+- `procly up dev` prints, after the line of `dev`, the line `procly up web` would print for each Service it covers, in the order of `covers`, with the outcome of `dev`: `web started (via dev) http://localhost:3000 port 3000`, then `api started (via dev) http://localhost:4000 port 4000`. A covered Service without a port prints its name, outcome and Group alone. The lines are on stdout like the line of `dev`, and `procly up` without a Service and `procly restart dev` print them the same way after the line of `dev`, `restart` with `restarted`. Up to v0.5 `procly up dev` printed `dev started` alone, and the change is recorded here since the CLI output is public interface (ADR 0009). With `--json` they are rows with `via` set to `dev`, see [JSON output](json.md#up).
+- `procly up dev` forgets the ended rows of the Services it covers, since the Group now stands for them. `procly status` then lists `dev` and no row of `web` or `api`, so that no ended row offers a Restart that would restart the whole Group. It lists them under the line of `dev` instead, as `covers web http://localhost:3000 port 3000`, while `dev` runs, and under `covers` on the row of `dev` with `--json`, see [JSON output](json.md#status). An ended Group lists none. The ended rows of the Services it does not cover stay.
 - `procly logs web` while `dev` runs prints the output of `dev`, every app of the Group included, since the Group is the one process that prints. A line on stderr says so before the output, `procly: web is covered by the Group dev, this is the output of dev, every app of the Group included`, and stdout stays what `procly logs dev` prints. `--follow` prints the line once. With `--json` the Group is the [`group` key of the document](json.md#logs) instead of the line.
+- A process of the tree of `dev` that is none of the Services it covers, such as a queue worker the same root script starts beside the apps, has no line in `up` nor in `status`, since no Service declares it. Its output is in `procly logs dev`, with the output of every app of the Group.
 
 `up dev` starts what `dev` needs and what the Services it covers need, but not the covered Services. A need that points to a Service of the same Group is the Group itself, and a Service outside the Group that needs a covered Service starts the Group instead, since a Group never starts over a covered Service that runs alone. A Group refuses `ports`, `env`, and the `health` keys `port`, `path` and `status`, which are the ones of the Services it covers, and `health.timeout` is its own. It does not need a Service it covers, and it covers at least 1 Service, each one a declared Process service that is not itself a Group, and no Service is covered by 2 Groups. The Leases of a covered Service count as used as long as its Group runs, and are dated again when it ends.
 
@@ -577,6 +579,22 @@ Up to v0.1, `procly up` printed an `http` URL and the port of the health check a
 `procly restart` prints the line of `procly up` for the Service it restarted, with `restarted` where `up` says `started`, such as `web restarted http://localhost:3000 port 3000`, a Shared or Logical Compose service that was reached again keeping `reused`. Up to v0.5 it printed `started`, and the change is recorded here since the CLI output is public interface (ADR 0009). The lines of the Services it needs keep `reused` or `started`, and `procly restart --json` keeps an `outcome` of `started`, see [JSON output](json.md#restart).
 
 `procly status` gives a running Service the same URLs, by the same rule. Its line shows the URL of the Lease its health check probes where it showed the port alone, then the URL of each other Lease whose scheme is known: `service web healthy https://localhost:3000 port 3000` where it printed `service web healthy port 3000` up to v0.5. A Lease of no known scheme keeps the line as it was. With `--json`, the Service carries them under `urls`, see [JSON output](json.md#status).
+
+A Group has no Lease of its own, so its line names none. `procly up` and `procly status` follow it with a line for each Service it covers, with the Leases of that Service by the same rule, see [Groups](#groups):
+
+```console
+$ procly up dev
+dev started
+web started (via dev) http://localhost:3000 port 3000
+api started (via dev) http://localhost:4000 port 4000
+$ procly status
+repository /home/me/app/.git
+  worktree app (main) /home/me/app on main
+    service dev healthy
+      covers web http://localhost:3000 port 3000
+      covers api http://localhost:4000 port 4000
+    no jobs
+```
 
 ### Services that serve HTTPS
 

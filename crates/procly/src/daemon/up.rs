@@ -19,7 +19,7 @@ use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start}
 use super::{Registry, blocking, foreign, message, read_config, requester, topology_of};
 use crate::config::{Config, IsolationMode, ServiceConfig, ServiceKind};
 use crate::driver::{self, Driver};
-use crate::protocol::{ErrorKind, Response, ServiceEnd, StartOutcome, UpService};
+use crate::protocol::{CoveredService, ErrorKind, Response, ServiceEnd, StartOutcome, UpService};
 use crate::topology::{self, Topology};
 use crate::{guard, ports, status};
 
@@ -267,9 +267,13 @@ pub(super) async fn reach(
         let reach = {
             let (registry, scope, current) = (Arc::clone(registry), scope.clone(), current.clone());
             // Reading the Leases and the Driver is blocking.
-            blocking(START_FAILED, move || service_leases(&registry, &scope, &current)).await
+            blocking(START_FAILED, move || {
+                let leased = service_leases(&registry, &scope, &current)?;
+                Ok((leased, covered_leases(&registry, &scope, &current)?))
+            })
+            .await
         };
-        let (ports, urls) = match reach {
+        let (Leased { ports, urls, .. }, covered) = match reach {
             Ok(reach) => reach,
             Err(message) => return Response::Error { message, kind: None },
         };
@@ -285,19 +289,17 @@ pub(super) async fn reach(
         if outcome == StartOutcome::Started {
             warnings.extend(foreign_warnings(registry, scope, current, caller.pid).await);
         }
-        // The URL of the Lease the health check probes, among the URLs of every Lease.
-        let url = port
-            .and_then(|port| ports.iter().find(|&(_, &lease)| lease == port))
-            .and_then(|(port_name, _)| urls.get(port_name).cloned());
+        let covers = reached_through(current, outcome, covered);
         reached.push(UpService {
+            url: probed_url(port, &ports, &urls),
             service: current.clone(),
             outcome,
             via,
             port,
-            url,
             ports,
             urls,
             warnings,
+            covers,
         });
     }
     // The Service that was asked for comes last, after everything it needs.
@@ -312,6 +314,7 @@ pub(super) async fn reach(
             needs: reached,
             urls: target.urls,
             warnings: target.warnings,
+            covers: target.covers,
         },
         (None, Some(last)) => {
             reached.push(last);
@@ -322,6 +325,25 @@ pub(super) async fn reach(
             kind: None,
         },
     }
+}
+
+/// Each Service of `covered` the Group `group` covers, reached through the Group with its `outcome`, as `up` of that
+/// Service would answer.
+fn reached_through(group: &str, outcome: StartOutcome, covered: Vec<(String, Leased)>) -> Vec<UpService> {
+    covered
+        .into_iter()
+        .map(|(service, leased)| UpService {
+            url: probed_url(leased.health_port, &leased.ports, &leased.urls),
+            service,
+            outcome,
+            via: Some(group.to_owned()),
+            port: leased.health_port,
+            ports: leased.ports,
+            urls: leased.urls,
+            warnings: Vec::new(),
+            covers: Vec::new(),
+        })
+        .collect()
 }
 
 /// How a Service that was started or found running turned out to be: its outcome, the Group running it, the Lease its
@@ -972,26 +994,55 @@ fn alias_leases(
     Ok(registry.portless.alias(&registry.leases, &wanted))
 }
 
-/// The Leases of the Service `name`, by Port name, as `env` exports them, and the URLs of the ones whose scheme is
-/// known. A Group has none of its own, the Services it covers have.
-fn service_leases(
-    registry: &Registry,
-    scope: &Scope,
-    name: &str,
-) -> anyhow::Result<(BTreeMap<String, u16>, BTreeMap<String, String>)> {
+/// The Leases of a Service and where to reach them.
+#[derive(Debug, Default)]
+struct Leased {
+    /// The Lease its health check probes, if it has a Port name.
+    health_port: Option<u16>,
+    /// Every Lease, by Port name, as `env` exports them.
+    ports: BTreeMap<String, u16>,
+    /// The URLs of the Leases whose scheme is known, by Port name.
+    urls: BTreeMap<String, String>,
+}
+
+/// The Leases of the Service `name` and the URLs of the ones whose scheme is known. A Group has none of its own, the
+/// Services it covers have.
+fn service_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Leased> {
     let service = scope.service(registry, name)?;
     let declared = service.declared;
-    let leases = match declared.kind(name)? {
-        ServiceKind::Group { .. } => return Ok((BTreeMap::new(), BTreeMap::new())),
+    let injected = match declared.kind(name)? {
+        ServiceKind::Group { .. } => return Ok(Leased::default()),
         ServiceKind::Process { .. } | ServiceKind::Compose { .. } => {
-            environment::injected(&service, Leasing::AsGranted)?.leases
+            environment::injected(&service, Leasing::AsGranted)?
         }
     };
     let driver = scheme_driver(name, declared, scope.worktree(), driver::user_dir().as_deref(), || {
         Ok(scope.topology.main()?.worktree.path)
     })?;
-    let urls = lease_urls(name, declared, driver.as_ref(), &leases)?;
-    Ok((leases, urls))
+    let urls = lease_urls(name, declared, driver.as_ref(), &injected.leases)?;
+    Ok(Leased {
+        health_port: injected.health_port,
+        ports: injected.leases,
+        urls,
+    })
+}
+
+/// The Leases of each Service the Group `name` covers, by [`service_leases`], in the order it covers them. Empty for
+/// any other Service.
+fn covered_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Vec<(String, Leased)>> {
+    let ServiceKind::Group { covers, .. } = scope.declared(name)?.kind(name)? else {
+        return Ok(Vec::new());
+    };
+    covers
+        .iter()
+        .map(|covered| Ok((covered.clone(), service_leases(registry, scope, covered)?)))
+        .collect()
+}
+
+/// The URL of the Lease `port` the health check probes, among the `urls` of every Lease of `ports`.
+fn probed_url(port: Option<u16>, ports: &BTreeMap<String, u16>, urls: &BTreeMap<String, String>) -> Option<String> {
+    port.and_then(|port| ports.iter().find(|&(_, &lease)| lease == port))
+        .and_then(|(port_name, _)| urls.get(port_name).cloned())
 }
 
 /// Where to reach each Lease the Service `name` of the Worktree of `topology` holds now, by Port name, by the rule of
@@ -1009,7 +1060,52 @@ pub(super) fn reached_urls(
     if let ServiceKind::Group { .. } = declared.kind(name)? {
         return Ok(BTreeMap::new());
     }
-    let leases = environment::granted(registry, topology, &config, name)?;
+    Ok(granted_reach(registry, topology, &config, name, declared)?.1)
+}
+
+/// Each Service the Group `name` of the Worktree of `topology` covers, in the order it covers them, with the Leases it
+/// holds now and where to reach them by the rule of [`reached_urls`], for the status report. Empty for any other
+/// Service. Blocking: it reads the configuration.
+pub(super) fn reached_covers(
+    registry: &Registry,
+    topology: &Topology,
+    name: &str,
+) -> anyhow::Result<Vec<CoveredService>> {
+    let config = read_config(&topology.worktree.path)?;
+    let Some(declared) = config.services.get(name) else {
+        return Ok(Vec::new());
+    };
+    let ServiceKind::Group { covers, .. } = declared.kind(name)? else {
+        return Ok(Vec::new());
+    };
+    covers
+        .iter()
+        .map(|covered| {
+            let declared = super::declared(&config, &topology.worktree.path, covered)?;
+            let (ports, urls) = granted_reach(registry, topology, &config, covered, declared)?;
+            let port = declared
+                .health_port_name(covered)?
+                .and_then(|port_name| ports.get(port_name).copied());
+            Ok(CoveredService {
+                service: covered.clone(),
+                port,
+                ports,
+                urls,
+            })
+        })
+        .collect()
+}
+
+/// The Leases the Service `name`, declared as `declared`, holds now in the Worktree of `topology`, by Port name, and
+/// the URLs of the ones whose scheme is known. Nothing is granted. Blocking.
+fn granted_reach(
+    registry: &Registry,
+    topology: &Topology,
+    config: &Config,
+    name: &str,
+    declared: &ServiceConfig,
+) -> anyhow::Result<(BTreeMap<String, u16>, BTreeMap<String, String>)> {
+    let leases = environment::granted(registry, topology, config, name)?;
     let driver = scheme_driver(
         name,
         declared,
@@ -1017,7 +1113,8 @@ pub(super) fn reached_urls(
         driver::user_dir().as_deref(),
         || Ok(topology.main()?.worktree.path),
     )?;
-    lease_urls(name, declared, driver.as_ref(), &leases)
+    let urls = lease_urls(name, declared, driver.as_ref(), &leases)?;
+    Ok((leases, urls))
 }
 
 /// The Driver whose URL gives the scheme of the Leases of the Service `name`: the one it declares, else, for a

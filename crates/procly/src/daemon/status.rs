@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Registry, environment, foreign, foreign_cache};
 use crate::protocol::{
-    JobStatus, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
+    CoveredService, JobStatus, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
 };
 use crate::topology::{self, Topology, Worktree};
 
@@ -30,6 +30,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         status.restartable = held.holds(&topology.worktree.path, &status.service);
         status.stale_leases = stale_leases(registry, topology, status);
         status.urls = urls(registry, topology, status);
+        status.covers = covers(registry, topology, status);
     }
     let containers = composes.isolated();
     // Every Worktree the Daemon ran something in.
@@ -187,6 +188,16 @@ fn urls(registry: &Registry, topology: &Topology, status: &ServiceStatus) -> BTr
         return BTreeMap::new();
     }
     super::up::reached_urls(registry, topology, &status.service).unwrap_or_default()
+}
+
+/// Each Service the running Group `status` of the Worktree of `topology` covers, with its Leases and where to reach
+/// them. Empty for an ended Group, any other Service, and when the configuration or the Leases cannot be read, which
+/// the other checks report. Blocking: it reads the configuration.
+fn covers(registry: &Registry, topology: &Topology, status: &ServiceStatus) -> Vec<CoveredService> {
+    if matches!(status.state, ServiceState::Ended { .. }) {
+        return Vec::new();
+    }
+    super::up::reached_covers(registry, topology, &status.service).unwrap_or_default()
 }
 
 fn services_of(services: &[(Topology, ServiceStatus)], worktree: &Path) -> Vec<ServiceStatus> {
