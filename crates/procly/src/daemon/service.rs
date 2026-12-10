@@ -841,14 +841,14 @@ fn announce_restart(service: &Service, spec: &ServiceSpec, why: &str, delay: Dur
     service.state.send_replace(ServiceState::Restarting);
 }
 
-/// Kills what is left of the tree of `process`, then reaps its leader, which ended: the one place a leader is reaped, so
-/// that its pid, and the id of its session, stay its own while the tree is looked for. Returns how the leader ended.
-async fn reap_once_decided(process: &mut Process, tree: &Tree) -> std::process::ExitStatus {
+/// Kills what is left of the tree of the leader `child`, then reaps the leader, which ended: the one place a leader is
+/// reaped, so that its pid, and the id of its session, stay its own while the tree is looked for. Returns how the leader
+/// ended.
+async fn reap_once_decided(child: &mut dyn ChildWrapper, tree: &Tree) -> std::process::ExitStatus {
     kill_tree(tree).await;
     // The tree stops holding the leader before its pid is freed, never after.
     tree.reaped();
-    process
-        .child
+    child
         .wait()
         .await
         .expect("waiting fails only when the daemon lost track of its own child")
@@ -901,7 +901,7 @@ async fn supervise(
             stop_tree(process.child.as_mut(), process.pgid, &service.tree).await;
         }
         // Processes of the tree still running once the leader has ended would keep holding the port.
-        let status = reap_once_decided(&mut process, &service.tree).await;
+        let status = reap_once_decided(process.child.as_mut(), &service.tree).await;
         let ended = if exited_by_itself {
             process_group::service_end(status)
         } else {
@@ -1596,5 +1596,61 @@ mod tests {
 
         assert_eq!(check.await.expect("the check ends"), None);
         assert_eq!(*service.state.borrow(), ended);
+    }
+
+    /// A leader that notes whether its tree still held it when it was reaped.
+    #[derive(Debug)]
+    struct NotesTheTreeAtTheReap {
+        child: Box<dyn ChildWrapper>,
+        tree: Tree,
+        held_at_the_reap: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl ChildWrapper for NotesTheTreeAtTheReap {
+        fn inner(&self) -> &dyn ChildWrapper {
+            self.child.as_ref()
+        }
+
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self.child.as_mut()
+        }
+
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self.child
+        }
+
+        fn wait(
+            &mut self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<std::process::ExitStatus>> + Send + '_>>
+        {
+            *self.held_at_the_reap.lock().expect("never poisoned") = Some(self.tree.is_held());
+            self.child.wait()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tree_stops_holding_the_leader_before_the_leader_is_reaped() {
+        let child = tokio::process::Command::new("true")
+            .spawn()
+            .expect("start a process that ends at once");
+        let leader = Pid::from_raw(i32::try_from(child.id().expect("not reaped yet")).expect("a pid fits in an i32"));
+        let tree = Tree::default();
+        tree.begin(leader);
+        let held_at_the_reap = Arc::new(Mutex::new(None));
+        let mut wrapped = NotesTheTreeAtTheReap {
+            child: Box::new(child),
+            tree: tree.clone(),
+            held_at_the_reap: Arc::clone(&held_at_the_reap),
+        };
+
+        let status = reap_once_decided(&mut wrapped, &tree).await;
+
+        assert!(status.success());
+        assert_eq!(
+            *held_at_the_reap.lock().expect("never poisoned"),
+            Some(false),
+            "the tree still held the leader when it was reaped"
+        );
+        assert!(!tree.is_held());
     }
 }

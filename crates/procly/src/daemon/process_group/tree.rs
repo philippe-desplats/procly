@@ -270,7 +270,7 @@ impl Tree {
     }
 
     /// Whether the Daemon holds the leader, running or ended, without having reaped it.
-    fn is_held(&self) -> bool {
+    pub(in crate::daemon) fn is_held(&self) -> bool {
         self.known().held
     }
 
