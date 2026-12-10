@@ -156,10 +156,8 @@ fn port_name(script: &str) -> &'static str {
 /// The lowest port taken for a dev server's, so that a small number after `-p` is not read as one.
 const LOWEST_PORT: u16 = 1024;
 
-/// The port a dev script hardcodes, in `--port N`, `--port=N`, `-p N` or `PORT=N`, and the script with it replaced by
-/// the placeholder of the Port name. `None` when the script names no port, or names several, since one Port name
-/// cannot stand for both.
-fn bind_port(script: &str) -> Option<(u16, String)> {
+/// The ports a dev script writes, in `--port N`, `--port=N`, `-p N` or `PORT=N`, each with where it is written.
+fn script_ports(script: &str) -> Vec<(Range<usize>, u16)> {
     let mut tokens = Vec::new();
     let mut start = None;
     for (offset, c) in script.char_indices() {
@@ -189,6 +187,13 @@ fn bind_port(script: &str) -> Option<(u16, String)> {
             found.push(port);
         }
     }
+    found
+}
+
+/// The port a dev script hardcodes, see [`script_ports`], and the script with it replaced by the placeholder of the Port
+/// name. `None` when the script names no port, or names several, since one Port name cannot stand for both.
+fn bind_port(script: &str) -> Option<(u16, String)> {
+    let found = script_ports(script);
     let (_, port) = found.first()?;
     let port = *port;
     if found.iter().any(|(_, other)| *other != port) {
@@ -360,6 +365,52 @@ fn tracked_packages(worktree: &Path) -> Result<Vec<Package>, ProposalError> {
     Ok(packages)
 }
 
+/// Adds the Service of `package` to the proposal and returns its name. When its script writes no port, the Service
+/// declares the `PORT` of the `.env.example` of its package, with a comment that names that file. A Service left with no
+/// port gets a note.
+fn add_package(
+    worktree: &Path,
+    package: &Package,
+    manager: Manager,
+    proposal: &mut Proposal,
+) -> Result<String, ProposalError> {
+    // A directory name may hold a line break, which would end the comment or the line of stderr that names the file.
+    let file = package
+        .dir
+        .join(ENV_EXAMPLE)
+        .display()
+        .to_string()
+        .replace(char::is_control, " ");
+    let written = !script_ports(&package.script).is_empty();
+    let example = if written {
+        None
+    } else {
+        example_port(worktree, &package.dir)?
+    };
+    let mut service = package.service(manager);
+    if let Some(port) = example {
+        service.ports.insert(PORT_NAME.to_owned(), port);
+    }
+    let portless = service.ports.is_empty();
+    let name = proposal.add(&package.name, service);
+    if let Some(port) = example {
+        proposal
+            .comments
+            .insert(name.clone(), format!("port {port} read from {file}"));
+    }
+    if portless {
+        let why = if written {
+            "its dev script writes several different ones, so none is taken".to_owned()
+        } else {
+            format!("none was found in its dev script nor in {file}")
+        };
+        proposal.notes.push(format!(
+            "the Service {name} has no port: {why}, declare one if the Service listens."
+        ));
+    }
+    Ok(name)
+}
+
 /// Adds one Service per package with a `dev` script below the root of a Worktree that has no root `package.json`, each
 /// run through the package manager of its own lockfile, else of the root's. Run from the directory `from` of such a
 /// package, init proposes that package alone.
@@ -385,7 +436,7 @@ fn propose_nested(worktree: &Path, from: &Path, proposal: &mut Proposal) -> Resu
         let manager = Manager::locked(&worktree.join(&package.dir))
             .or(root_manager)
             .unwrap_or(Manager::Npm);
-        proposal.add(&package.name, package.service(manager));
+        add_package(worktree, &package, manager, proposal)?;
     }
     Ok(())
 }
@@ -410,18 +461,20 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
     let root_package = Package::read(worktree, PathBuf::new())?;
     if packages.is_empty() {
         if let Some(package) = root_package {
-            proposal.add(&package.name, package.service(manager));
+            add_package(worktree, &package, manager, proposal)?;
         }
         return Ok(());
     }
     let members: Vec<Member> = packages
         .iter()
-        .map(|package| Member {
-            service: proposal.add(&package.name, package.service(manager)),
-            dir: package.dir.clone(),
-            package: package.manifest_name.clone(),
+        .map(|package| {
+            Ok(Member {
+                service: add_package(worktree, package, manager, proposal)?,
+                dir: package.dir.clone(),
+                package: package.manifest_name.clone(),
+            })
         })
-        .collect();
+        .collect::<Result<_, ProposalError>>()?;
     if let Some(root_package) = root_package {
         let mut covers: Vec<String> = members.iter().map(|member| member.service.clone()).collect();
         covers.sort();
@@ -525,12 +578,13 @@ fn fixed_ports(
 /// The `PORT` the `.env.example` of the package in `dir` sets, `None` when it has no such file or no such key.
 fn example_port(worktree: &Path, dir: &Path) -> Result<Option<u16>, ProposalError> {
     let path = worktree.join(dir).join(ENV_EXAMPLE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(ProposalError::Read { path, source }),
     };
-    Ok(text.lines().find_map(port_assignment))
+    // A comment in another encoding than UTF-8 hides no `PORT`.
+    Ok(String::from_utf8_lossy(&bytes).lines().find_map(port_assignment))
 }
 
 /// The port a line of an Env file assigns to `PORT`, as in `PORT=3000`, `export PORT="3000"` or `PORT = 3000`.

@@ -143,7 +143,7 @@ procly wait "$job"             # print its output and exit with its exit code
 Setting up a Repository and its Worktrees:
 
 ```sh
-procly init                # propose a procly.toml from the dev scripts and the compose file
+procly init                # propose a procly.toml from the dev scripts, the .env.example ports and the compose file
 procly worktree init       # prepare a fresh Worktree: copy untracked files, run setup commands
 procly worktree release    # before removing a Worktree: stop its work, release its Leases, delete its output directory (its logs), keep the rest of its data
 procly worktree release --dry-run   # print what the release would do, change nothing
