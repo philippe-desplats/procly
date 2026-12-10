@@ -59,6 +59,7 @@ fn the_help_of_up_lists_its_exit_codes() {
         help.contains("3 when it stopped before it became healthy")
             && help.contains("4 when it listened on another port than its Lease")
             && help.contains("a Group is asked to start over a Service it covers that runs on its own")
+            && help.contains("for a Group nothing is started or stopped")
             && help.contains("124 when it did not"),
         "{help}"
     );
@@ -89,7 +90,8 @@ fn the_help_lists_every_exit_code() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(
         help.contains("4 when `up` or `restart` finds a Port mismatch")
-            && help.contains("a Group is asked to start over a Service it covers that runs on its own"),
+            && help.contains("a Group is asked to start over a Service it covers that runs on its own")
+            && help.contains("for a Group nothing is started or stopped"),
         "{help}"
     );
 }
@@ -104,7 +106,14 @@ fn the_help_of_restart_says_it_exits_as_up_and_when_there_is_no_environment_to_r
     assert!(output.status.success(), "exit status: {}", output.status);
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(
-        help.contains("Exit codes: those of `procly up`") && help.contains("no environment to restart with"),
+        help.contains("Exit codes: those of `procly up`")
+            && help.contains(
+                "5 on a conflict, when what it needs is held outside Procly or a Group is asked to start over a Service \
+                 it covers that runs on its own"
+            )
+            && help.contains("for a Group nothing is started or stopped")
+            && help.contains("also when there is no environment to restart with")
+            && help.contains("such as for a Service with no environment to restart with and no Group to refuse"),
         "{help}"
     );
 }

@@ -866,3 +866,336 @@ fn restart_of_a_group_whose_declarations_were_crossed_while_it_ran_moves_each_le
     assert_eq!(stored_lease(&procly, "api"), u64::from(first));
     assert!(listens(first) && listens(second));
 }
+
+/// The refusal of the Group `dev` while `service` runs on its own, as `procly` prints it.
+fn refusal_over(service: &str) -> String {
+    format!(
+        "procly: cannot start group dev, the services it covers run on their own: {service}, stop them first with \
+         `procly down {service}`\n"
+    )
+}
+
+/// A Process service `name` listening on its Lease, declared as `port`, with `extra` keys.
+fn server_service(name: &str, port: u16, extra: &str) -> String {
+    format!(
+        "[services.{name}]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n{extra}",
+        server = test_server().display(),
+    )
+}
+
+/// A Repository whose Main worktree declares the monorepo, followed by `more`. The keys `more` starts with belong to
+/// `dev`, the last table of the monorepo.
+fn monorepo_with(procly: &Procly, more: &str) -> std::path::PathBuf {
+    let main = git_repository(procly.scratch(), "app");
+    let (starts, seen) = (procly.scratch().join("starts"), procly.scratch().join("seen"));
+    let config = format!("{}{more}", monorepo(free_port(), free_port(), &starts, &seen));
+    write(&main, "procly.toml", &config);
+    main
+}
+
+/// Runs each of `commands` and checks that it is refused with `code`, prints nothing on stdout and leaves every Service
+/// of the Worktree `dir` as it was. Returns what each one printed on stderr.
+fn refused_leaving_everything(procly: &Procly, dir: &Path, commands: &[&[&str]], code: i32) -> Vec<String> {
+    let before = service_rows(procly, dir);
+    commands
+        .iter()
+        .map(|args| {
+            let refused = procly.procly_in(dir, args);
+            assert_eq!(
+                refused.status.code(),
+                Some(code),
+                "{args:?}, stderr: {}",
+                stderr(&refused)
+            );
+            assert_eq!(stdout(&refused), "", "{args:?}");
+            assert_eq!(service_rows(procly, dir), before, "{args:?}");
+            stderr(&refused)
+        })
+        .collect()
+}
+
+#[test]
+fn up_without_arguments_starts_nothing_before_a_group_it_must_refuse() {
+    let procly = Procly::new();
+    // `aaa` comes before `dev` in the start order.
+    let main = monorepo_with(&procly, &server_service("aaa", free_port(), ""));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up"], &["up", "--json"]], 5);
+
+    assert_eq!(printed, [refusal_over("web"), refusal_over("web")]);
+}
+
+#[test]
+fn up_of_a_group_starts_none_of_what_it_needs_before_refusing() {
+    let procly = Procly::new();
+    let db = server_service("db", free_port(), "");
+    let main = monorepo_with(&procly, &format!("needs = ['db']\n{db}"));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up", "dev"], &["up", "dev", "--json"]], 5);
+
+    assert_eq!(printed, [refusal_over("web"), refusal_over("web")]);
+}
+
+#[test]
+fn up_of_a_service_starts_nothing_ordered_before_a_group_it_must_refuse() {
+    let procly = Procly::new();
+    let db = server_service("db", free_port(), "");
+    let e2e = server_service("e2e", free_port(), "needs = ['db', 'dev']\n");
+    let main = monorepo_with(&procly, &format!("{db}{e2e}"));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up", "e2e"], &["up", "e2e", "--json"]], 5);
+
+    assert_eq!(printed, [refusal_over("web"), refusal_over("web")]);
+}
+
+#[test]
+fn restart_of_a_service_that_needs_a_refused_group_leaves_it_running() {
+    let procly = Procly::new();
+    let e2e = server_service("e2e", free_port(), "needs = ['dev']\n");
+    let main = monorepo_with(&procly, &e2e);
+    assert_success(&procly.procly_in(&main, &["up", "e2e"]));
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    assert!(
+        service_rows(&procly, &main)
+            .iter()
+            .any(|(name, _, state)| name == "e2e" && state == "healthy")
+    );
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["restart", "e2e"], &["restart", "e2e", "--json"]], 5);
+
+    assert_eq!(printed, [refusal_over("web"), refusal_over("web")]);
+}
+
+#[test]
+fn restart_of_a_group_starts_none_of_what_it_needs_over_a_covered_service_running_on_its_own() {
+    let procly = Procly::new();
+    let db = server_service("db", free_port(), "");
+    let main = monorepo_with(&procly, &format!("needs = ['db']\n{db}"));
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    assert_success(&procly.procly_in(&main, &["down", "db"]));
+    // `down dev` does not stop `api`, which now runs on its own: the Restart stops only `dev`.
+    assert_success(&procly.procly_in(&main, &["up", "api"]));
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["restart", "dev"]], 5);
+
+    assert_eq!(printed, [refusal_over("api")]);
+}
+
+/// A Repository where the Group `dev` covers `web` alone while it runs and `extra` runs on its own, whose configuration
+/// then makes `dev` cover `extra` too.
+fn running_group_that_now_covers_a_service_running_on_its_own(procly: &Procly) -> std::path::PathBuf {
+    let main = git_repository(procly.scratch(), "app");
+    let services = format!(
+        "{}{}",
+        server_service("web", free_port(), ""),
+        server_service("extra", free_port(), "")
+    );
+    let dev = |covers: &str| {
+        format!(
+            "{services}[services.dev]\ncovers = [{covers}]\nrun = '{server} --port $PORT_WEB_HTTP'\n",
+            server = test_server().display(),
+        )
+    };
+    write(&main, "procly.toml", &dev("'web'"));
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["up", "extra"]));
+    write(&main, "procly.toml", &dev("'web', 'extra'"));
+    main
+}
+
+#[test]
+fn up_reuses_a_running_group_even_when_a_service_it_covers_runs_on_its_own() {
+    let procly = Procly::new();
+    let main = running_group_that_now_covers_a_service_running_on_its_own(&procly);
+    let before = service_rows(&procly, &main);
+
+    let reused = procly.procly_in(&main, &["up"]);
+
+    assert_success(&reused);
+    assert!(stdout(&reused).starts_with("dev reused"), "{}", stdout(&reused));
+    assert_eq!(service_rows(&procly, &main), before);
+}
+
+#[test]
+fn restart_of_a_running_group_over_a_service_running_on_its_own_leaves_the_group_running() {
+    let procly = Procly::new();
+    let main = running_group_that_now_covers_a_service_running_on_its_own(&procly);
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["restart", "dev"]], 5);
+
+    assert_eq!(printed, [refusal_over("extra")]);
+}
+
+#[test]
+fn restart_of_a_group_nothing_started_is_refused_for_the_group_before_the_missing_environment() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["restart", "dev"]], 5);
+
+    assert_eq!(printed, [refusal_over("web")]);
+}
+
+#[test]
+fn a_refused_up_still_holds_its_environment_for_a_restart() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    assert_eq!(procly.procly_in(&main, &["up", "dev"]).status.code(), Some(5));
+    assert_success(&procly.procly_in(&main, &["down", "web"]));
+
+    assert_success(&procly.procly_in(&main, &["restart", "dev"]));
+}
+
+/// A Repository where `e2e` needs `needs`, in this order, among `db` and the Group `dev`, with every refusal in place
+/// at once: the declared port of `db` moved to one that the returned listener holds, and `web` runs on its own while
+/// `dev` is stopped. `e2e` runs.
+fn both_refusals_in_one_plan(procly: &Procly, needs: &str) -> (std::path::PathBuf, std::net::TcpListener, u16) {
+    let main = git_repository(procly.scratch(), "app");
+    let (starts, seen) = (procly.scratch().join("starts"), procly.scratch().join("seen"));
+    let monorepo = monorepo(free_port(), free_port(), &starts, &seen);
+    let e2e = server_service("e2e", free_port(), &format!("needs = [{needs}]\n"));
+    let (old, new) = (free_port(), free_port());
+    let config = |db: u16| format!("{monorepo}{}{e2e}", server_service("db", db, ""));
+    write(&main, "procly.toml", &config(old));
+    assert_success(&procly.procly_in(&main, &["up", "e2e"]));
+    assert_success(&procly.procly_in(&main, &["down", "db"]));
+    assert_success(&procly.procly_in(&main, &["down", "dev"]));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    write(&main, "procly.toml", &config(new));
+    let foreign = std::net::TcpListener::bind(("127.0.0.1", new)).expect("hold the new declared port of db");
+    (main, foreign, new)
+}
+
+#[test]
+fn a_declared_port_refused_before_a_group_in_the_start_order_wins_and_nothing_moves() {
+    let procly = Procly::new();
+    let (main, _foreign, new) = both_refusals_in_one_plan(&procly, "'db', 'dev'");
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up", "e2e"], &["restart", "e2e"]], 125);
+
+    for stderr in printed {
+        assert!(
+            stderr.contains(&format!("the declared port {new} of Port name http of service db")),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_group_refused_before_a_declared_port_in_the_start_order_wins_and_nothing_moves() {
+    let procly = Procly::new();
+    let (main, _foreign, _) = both_refusals_in_one_plan(&procly, "'dev', 'db'");
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up", "e2e"], &["restart", "e2e"]], 5);
+
+    assert_eq!(printed, [refusal_over("web"), refusal_over("web")]);
+}
+
+#[test]
+fn up_without_arguments_starts_nothing_before_a_declared_port_it_must_refuse() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let aaa = server_service("aaa", free_port(), "");
+    let (old, new) = (free_port(), free_port());
+    let config = |zzz: u16| format!("{aaa}{}", server_service("zzz", zzz, ""));
+    write(&main, "procly.toml", &config(old));
+    assert_success(&procly.procly_in(&main, &["up", "zzz"]));
+    assert_success(&procly.procly_in(&main, &["down", "zzz"]));
+    write(&main, "procly.toml", &config(new));
+    let _foreign = std::net::TcpListener::bind(("127.0.0.1", new)).expect("hold the new declared port of zzz");
+
+    let printed = refused_leaving_everything(&procly, &main, &[&["up"], &["up", "--json"]], 125);
+
+    for stderr in printed {
+        assert!(stderr.contains(&format!("declared port {new}")), "{stderr}");
+    }
+}
+
+/// A Process service `name` that creates `reached` when it starts, then listens on its Lease, declared as `port`, only
+/// once `gate` exists, so that a test acts while an `up` that has checked its start order still waits for it.
+fn gated_service(name: &str, port: u16, reached: &Path, gate: &Path) -> String {
+    format!(
+        "[services.{name}]\nrun = \"touch {reached}; while [ ! -e {gate} ]; do sleep 0.05; done; \
+         exec {server} --port {{ports.http}}\"\nports = {{ http = {port} }}\n",
+        reached = reached.display(),
+        gate = gate.display(),
+        server = test_server().display(),
+    )
+}
+
+/// `procly up dev` from `dir`, left running.
+fn spawn_up_dev(procly: &Procly, dir: &Path) -> std::process::Child {
+    procly
+        .command()
+        .current_dir(dir)
+        .args(["up", "dev"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the procly binary runs")
+}
+
+#[test]
+fn a_declared_port_taken_while_up_runs_still_refuses_the_group_without_moving_a_lease() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (reached, gate) = (procly.scratch().join("reached"), procly.scratch().join("gate"));
+    let slow = gated_service("slow", free_port(), &reached, &gate);
+    // No template reads the Leases of `web` and `api`, which would move them at the start of `slow`.
+    let config = |web: u16, api: u16| {
+        format!(
+            "{}{}[services.dev]\ncovers = ['web', 'api']\nneeds = ['slow']\n\
+             run = '{server} --port $PORT_WEB_HTTP & exec {server} --port $PORT_API_HTTP'\n{slow}",
+            server_service("web", web, ""),
+            server_service("api", api, ""),
+            server = test_server().display(),
+        )
+    };
+    let (web, api) = (free_port(), free_port());
+    write(&main, "procly.toml", &config(web, api));
+    std::fs::write(&gate, "").expect("open the gate");
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["down"]));
+    std::fs::remove_file(&gate).expect("close the gate");
+    std::fs::remove_file(&reached).expect("forget the first start");
+    let (new_web, new_api) = (free_port(), free_port());
+    write(&main, "procly.toml", &config(new_web, new_api));
+    let up = spawn_up_dev(&procly, &main);
+    eventually("the first Service of the start order to start", || reached.exists());
+    let _foreign = std::net::TcpListener::bind(("127.0.0.1", new_api)).expect("hold the new declared port of api");
+    std::fs::write(&gate, "").expect("open the gate");
+
+    let refused = up.wait_with_output().expect("up ends");
+
+    assert_eq!(refused.status.code(), Some(125), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&format!("the declared port {new_api} of Port name http of service api")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(stored_lease(&procly, "web"), u64::from(web));
+}
+
+#[test]
+fn a_service_started_on_its_own_while_up_runs_still_gets_the_group_refused() {
+    let procly = Procly::new();
+    let (reached, gate) = (procly.scratch().join("reached"), procly.scratch().join("gate"));
+    let slow = gated_service("slow", free_port(), &reached, &gate);
+    let main = monorepo_with(&procly, &format!("needs = ['slow']\n{slow}"));
+    let up = spawn_up_dev(&procly, &main);
+    eventually("the first Service of the start order to start", || reached.exists());
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    std::fs::write(&gate, "").expect("open the gate");
+
+    let refused = up.wait_with_output().expect("up ends");
+
+    assert_eq!(refused.status.code(), Some(5), "{}", stderr(&refused));
+    assert_eq!(stderr(&refused), refusal_over("web"));
+}
