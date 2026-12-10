@@ -11,19 +11,30 @@ use super::group;
 use crate::guard::{PACKAGE_MANAGERS, PACKAGE_OPTIONS_WITH_VALUE};
 use crate::shell;
 
-/// The tasks turbo runs for the command line `command`, as `dev` in `turbo run dev`, none when it does not run turbo.
-/// turbo is read behind its launchers and a package manager (`npx turbo`, `pnpm turbo`), and in the command lines given
-/// to a shell or to `concurrently`.
-fn tasks(command: &str) -> Vec<String> {
+/// The env mode in which turbo passes the whole environment to its tasks.
+const LOOSE: &str = "loose";
+
+/// Whether the options `options` of turbo run it in loose mode, written `--env-mode=loose` or `--env-mode loose`.
+fn runs_loose(options: &[String]) -> bool {
+    options
+        .iter()
+        .any(|word| word.strip_prefix("--env-mode=") == Some(LOOSE))
+        || options.windows(2).any(|pair| pair == ["--env-mode", LOOSE])
+}
+
+/// The tasks turbo runs in strict mode for the command line `command`, as `dev` in `turbo run dev`, none when it does
+/// not run turbo that way. turbo is read behind its launchers and a package manager (`npx turbo`, `pnpm turbo`), and in
+/// the command lines given to a shell or to `concurrently`.
+fn strict_tasks(command: &str) -> Vec<String> {
     shell::segments(command)
         .iter()
         .flat_map(|segment| {
             if let Some(line) = shell::inner_command_line(&segment.words) {
-                return tasks(&line);
+                return strict_tasks(&line);
             }
             let concurrent = group::concurrent_commands(&segment.words);
             if !concurrent.is_empty() {
-                return concurrent.iter().flat_map(|line| tasks(line)).collect();
+                return concurrent.iter().flat_map(|line| strict_tasks(line)).collect();
             }
             let words = after_package_manager(shell::strip_launchers(&segment.words));
             let Some((program, rest)) = words.split_first() else {
@@ -34,6 +45,9 @@ fn tasks(command: &str) -> Vec<String> {
             }
             // What follows `--` goes to the tasks.
             let own = rest.split(|word| word == "--").next().unwrap_or_default();
+            if runs_loose(own) {
+                return Vec::new();
+            }
             let mut named = shell::positional(own, &PACKAGE_OPTIONS_WITH_VALUE);
             if matches!(named.first(), Some(&("run" | "watch"))) {
                 named.remove(0);
@@ -58,9 +72,32 @@ fn after_package_manager(words: &[String]) -> &[String] {
     }
 }
 
-/// Whether `config` lists the port variables `variables` for the tasks `tasks`: globally, or for one of them, under
-/// `tasks` as Turborepo 2 names the table, or `pipeline` as Turborepo 1 does. A wildcard that starts with `PORT_`, such
-/// as `PORT_*`, stands for all of them, and so does the list of every one by name.
+/// Whether `pattern`, in which `*` stands for any run of characters, an empty one included, matches the whole of
+/// `name`.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    // A pattern without a `*` is a name.
+    let Some(end) = parts.next_back() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(end)
+}
+
+/// What the name of every port variable of a Group starts with.
+const PORT_PREFIX: &str = "PORT_";
+
+/// Whether `config` passes the port variables `variables` to the tasks `tasks`: every one is matched by an entry listed
+/// globally, or for one of those tasks, under `tasks` as Turborepo 2 names the table, or `pipeline` as Turborepo 1 does,
+/// and by none of the negations among those entries.
 fn passes(config: &Value, tasks: &[String], variables: &[String]) -> bool {
     let per_task = ["tasks", "pipeline"].into_iter().flat_map(|table| {
         tasks.iter().flat_map(move |task| {
@@ -78,12 +115,23 @@ fn passes(config: &Value, tasks: &[String], variables: &[String]) -> bool {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let wildcard = listed
+    // An entry that starts with `!` takes out what it matches, whatever includes it.
+    let taken_out = |name: &str| {
+        listed
+            .iter()
+            .filter_map(|entry| entry.strip_prefix('!'))
+            .any(|pattern| matches_pattern(pattern, name))
+    };
+    // A Group whose apps got no port has no variable to match yet, only a wildcard can cover the ones declared later.
+    if variables.is_empty() {
+        return !taken_out(PORT_PREFIX)
+            && listed.iter().any(|entry| {
+                entry.ends_with('*') && (entry.starts_with(PORT_PREFIX) || matches_pattern(entry, PORT_PREFIX))
+            });
+    }
+    variables
         .iter()
-        .any(|entry| entry.starts_with("PORT_") && entry.ends_with('*'));
-    // A Group whose apps got no port has no variable to list yet, only a wildcard covers the ones declared later.
-    let by_name = !variables.is_empty() && variables.iter().all(|variable| listed.contains(&variable.as_str()));
-    wildcard || by_name
+        .all(|variable| !taken_out(variable) && listed.iter().any(|entry| matches_pattern(entry, variable)))
 }
 
 /// `text` without the `//` and `/* */` comments outside its strings, each one replaced by a space. A block comment that
@@ -138,14 +186,18 @@ fn read_config(worktree: &Path) -> Option<(&'static str, Value)> {
 }
 
 /// The sentence that says the configuration of turbo drops the port variables `variables` of the Group `group`, which
-/// runs the command line `command`. `None` when it passes them through, when the Group does not run turbo, and when no
-/// configuration of turbo reads.
+/// runs the command line `command`. `None` when it passes them through, by its lists or by its loose mode, when the
+/// Group does not run turbo in strict mode, and when no configuration of turbo reads.
 pub(super) fn dropped_ports(worktree: &Path, group: &str, command: &str, variables: &[String]) -> Option<String> {
-    let tasks = tasks(command);
+    let tasks = strict_tasks(command);
     if tasks.is_empty() {
         return None;
     }
     let (file, config) = read_config(worktree)?;
+    // In loose mode turbo passes the whole environment to its tasks.
+    if config.get("envMode").and_then(Value::as_str) == Some(LOOSE) {
+        return None;
+    }
     (!passes(&config, &tasks, variables)).then(|| {
         format!(
             "Group {group} runs turbo, and {file} does not pass PORT_* through to its tasks, add \"PORT_*\" to \
@@ -170,7 +222,30 @@ mod tests {
             ("echo 'turbo run dev'", &[]),
             ("pnpm --filter web dev", &[]),
         ] {
-            assert_eq!(tasks(command), named, "{command}");
+            assert_eq!(strict_tasks(command), named, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_star_stands_for_any_run_of_characters_of_a_whole_name() {
+        for (pattern, name, matched) in [
+            ("PORT_WEB_HTTP", "PORT_WEB_HTTP", true),
+            ("PORT_WEB", "PORT_WEB_HTTP", false),
+            ("*", "PORT_WEB_HTTP", true),
+            ("PORT_*", "PORT_", true),
+            ("ORT_*", "PORT_WEB_HTTP", false),
+            ("*_HTTP", "PORT_WEB_HTTP", true),
+            ("*_HTT", "PORT_WEB_HTTP", false),
+            ("PORT_*_HTTP", "PORT_WEB_HTTP", true),
+            // The 2 ends of a pattern do not share a character.
+            ("PORT_*_HTTP", "PORT_HTTP", false),
+            ("*T_W*B_H*", "PORT_WEB_HTTP", true),
+            ("*API*", "PORT_WEB_HTTP", false),
+            // The parts come in their order, each after the one before.
+            ("*HTTP*WEB*", "PORT_WEB_HTTP", false),
+            ("*AB*B", "AB", false),
+        ] {
+            assert_eq!(matches_pattern(pattern, name), matched, "{pattern} {name}");
         }
     }
 

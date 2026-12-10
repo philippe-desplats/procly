@@ -1434,17 +1434,25 @@ fn a_turbo_json_that_does_not_read_gets_no_line_and_init_succeeds() {
 }
 
 #[test]
-fn a_prefix_wildcard_or_every_port_variable_of_the_group_by_name_passes() {
+fn every_port_variable_of_the_group_matched_by_some_entry_passes() {
     for config in [
-        r#"{"globalPassThroughEnv": ["PORT_API_*"]}"#,
+        r#"{"globalPassThroughEnv": ["*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_*", "PORT_WEB_*"]}"#,
+        r#"{"globalPassThroughEnv": ["*_HTTP"]}"#,
+        r#"{"globalPassThroughEnv": ["P*_*_HTTP"]}"#,
         r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT_WEB_HTTP"]}"#,
-        r#"{"globalEnv": ["PORT_API_HTTP"], "tasks": {"dev": {"passThroughEnv": ["PORT_WEB_HTTP"]}}}"#,
+        r#"{"globalEnv": ["PORT_API_HTTP"], "tasks": {"dev": {"passThroughEnv": ["PORT_W*"]}}}"#,
     ] {
         assert!(!says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
     }
     for config in [
+        r#"{"globalPassThroughEnv": ["PORT_API_*"]}"#,
         r#"{"globalPassThroughEnv": ["PORT_API_HTTP", "PORT"]}"#,
         r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP", "NEXT_*"]}"#,
+        // A pattern matches a whole name.
+        r#"{"globalPassThroughEnv": ["*_HTT", "ORT_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_*_HTTPS"]}"#,
     ] {
         assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
     }
@@ -1453,6 +1461,65 @@ fn a_prefix_wildcard_or_every_port_variable_of_the_group_by_name_passes() {
         "turbo run dev --filter=web & stripe listen",
         &[("turbo.json", r#"{"globalPassThroughEnv": ["PORT_WEB_HTTP"]}"#)]
     ));
+}
+
+#[test]
+fn an_entry_that_starts_with_a_bang_takes_out_what_it_matches() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_WEB_*"]}"#,
+        // Wherever it is listed, before what it takes out or under another key.
+        r#"{"globalPassThroughEnv": ["!PORT_API_HTTP", "*"]}"#,
+        r#"{"globalPassThroughEnv": ["*"], "tasks": {"dev": {"passThroughEnv": ["!PORT_*"]}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+    let others = r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_ADMIN_*", "!CI"]}"#;
+    assert!(!says_dropped("turbo run dev", &[("turbo.json", others)]), "{others}");
+
+    // Without a port to name, a negation counts when it takes out every port variable.
+    for config in [
+        r#"{"globalPassThroughEnv": ["*", "!PORT_*"]}"#,
+        r#"{"globalPassThroughEnv": ["PORT_API_*", "!*"]}"#,
+    ] {
+        assert!(says_dropped_without_ports(config), "{config}");
+    }
+    let others = r#"{"globalPassThroughEnv": ["*", "!NEXT_*"]}"#;
+    assert!(!says_dropped_without_ports(others), "{others}");
+}
+
+#[test]
+fn a_turbo_json_in_loose_mode_gets_no_line() {
+    let loose = r#"{"envMode": "loose", "globalPassThroughEnv": ["CI"]}"#;
+    assert!(!says_dropped("turbo run dev", &[("turbo.json", loose)]));
+    for config in [
+        r#"{"envMode": "strict"}"#,
+        // Only the top level sets the mode.
+        r#"{"tasks": {"dev": {"envMode": "loose"}}}"#,
+    ] {
+        assert!(says_dropped("turbo run dev", &[("turbo.json", config)]), "{config}");
+    }
+}
+
+#[test]
+fn a_turbo_command_run_in_loose_mode_gets_no_line() {
+    for script in [
+        "turbo run dev --env-mode=loose",
+        "turbo run dev --env-mode loose",
+        "turbo --env-mode loose run dev",
+        "concurrently \\\"turbo run dev --env-mode=loose\\\"",
+    ] {
+        assert!(!says_dropped(script, &[DROPPING]), "{script}");
+    }
+    for script in [
+        "turbo run dev --env-mode=strict",
+        "turbo run dev --env-mode strict",
+        // What follows `--` goes to the tasks.
+        "turbo run dev -- --env-mode=loose",
+        // The other turbo command of the Group still runs in strict mode.
+        "turbo run dev --env-mode=loose & turbo run dev",
+    ] {
+        assert!(says_dropped(script, &[DROPPING]), "{script}");
+    }
 }
 
 #[test]
@@ -1483,6 +1550,29 @@ fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group()
         "{}",
         stdout(&environment)
     );
+}
+
+/// Whether init says the port variables are dropped for a monorepo whose apps got no port, with `config` as its
+/// `turbo.json`.
+fn says_dropped_without_ports(config: &str) -> bool {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", config));
+    let main = repository(&procly, &files);
+
+    stderr(&init(&procly, &main)).contains("through to its tasks")
+}
+
+#[test]
+fn a_group_whose_apps_got_no_port_passes_by_a_wildcard_that_can_match_a_port_variable() {
+    for pattern in ["*", "PORT*", "PORT_*", "PORT_API_*"] {
+        let config = format!(r#"{{"globalPassThroughEnv": ["{pattern}"]}}"#);
+        assert!(!says_dropped_without_ports(&config), "{config}");
+    }
+    for pattern in ["NEXT_*", "PORT_", "PORT_API_HTTP"] {
+        let config = format!(r#"{{"globalPassThroughEnv": ["{pattern}"]}}"#);
+        assert!(says_dropped_without_ports(&config), "{config}");
+    }
 }
 
 #[test]
