@@ -1118,28 +1118,78 @@ fn up_without_arguments_starts_nothing_before_a_declared_port_it_must_refuse() {
     }
 }
 
-#[test]
-fn a_service_started_on_its_own_while_up_runs_still_gets_the_group_refused() {
-    let procly = Procly::new();
-    let (reached, gate) = (procly.scratch().join("reached"), procly.scratch().join("gate"));
-    // `slow` becomes healthy only once the test opens the gate, after `up dev` has checked its start order.
-    let slow = format!(
-        "needs = ['slow']\n[services.slow]\nrun = \"touch {reached}; while [ ! -e {gate} ]; do sleep 0.05; done; \
+/// A Process service `name` that creates `reached` when it starts, then listens on its Lease, declared as `port`, only
+/// once `gate` exists, so that a test acts while an `up` that has checked its start order still waits for it.
+fn gated_service(name: &str, port: u16, reached: &Path, gate: &Path) -> String {
+    format!(
+        "[services.{name}]\nrun = \"touch {reached}; while [ ! -e {gate} ]; do sleep 0.05; done; \
          exec {server} --port {{ports.http}}\"\nports = {{ http = {port} }}\n",
         reached = reached.display(),
         gate = gate.display(),
         server = test_server().display(),
-        port = free_port(),
-    );
-    let main = monorepo_with(&procly, &slow);
-    let up = procly
+    )
+}
+
+/// `procly up dev` from `dir`, left running.
+fn spawn_up_dev(procly: &Procly, dir: &Path) -> std::process::Child {
+    procly
         .command()
-        .current_dir(&main)
+        .current_dir(dir)
         .args(["up", "dev"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("the procly binary runs");
+        .expect("the procly binary runs")
+}
+
+#[test]
+fn a_declared_port_taken_while_up_runs_still_refuses_the_group_without_moving_a_lease() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (reached, gate) = (procly.scratch().join("reached"), procly.scratch().join("gate"));
+    let slow = gated_service("slow", free_port(), &reached, &gate);
+    // No template reads the Leases of `web` and `api`, which would move them at the start of `slow`.
+    let config = |web: u16, api: u16| {
+        format!(
+            "{}{}[services.dev]\ncovers = ['web', 'api']\nneeds = ['slow']\n\
+             run = '{server} --port $PORT_WEB_HTTP & exec {server} --port $PORT_API_HTTP'\n{slow}",
+            server_service("web", web, ""),
+            server_service("api", api, ""),
+            server = test_server().display(),
+        )
+    };
+    let (web, api) = (free_port(), free_port());
+    write(&main, "procly.toml", &config(web, api));
+    std::fs::write(&gate, "").expect("open the gate");
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    assert_success(&procly.procly_in(&main, &["down"]));
+    std::fs::remove_file(&gate).expect("close the gate");
+    std::fs::remove_file(&reached).expect("forget the first start");
+    let (new_web, new_api) = (free_port(), free_port());
+    write(&main, "procly.toml", &config(new_web, new_api));
+    let up = spawn_up_dev(&procly, &main);
+    eventually("the first Service of the start order to start", || reached.exists());
+    let _foreign = std::net::TcpListener::bind(("127.0.0.1", new_api)).expect("hold the new declared port of api");
+    std::fs::write(&gate, "").expect("open the gate");
+
+    let refused = up.wait_with_output().expect("up ends");
+
+    assert_eq!(refused.status.code(), Some(125), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&format!("the declared port {new_api} of Port name http of service api")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(stored_lease(&procly, "web"), u64::from(web));
+}
+
+#[test]
+fn a_service_started_on_its_own_while_up_runs_still_gets_the_group_refused() {
+    let procly = Procly::new();
+    let (reached, gate) = (procly.scratch().join("reached"), procly.scratch().join("gate"));
+    let slow = gated_service("slow", free_port(), &reached, &gate);
+    let main = monorepo_with(&procly, &format!("needs = ['slow']\n{slow}"));
+    let up = spawn_up_dev(&procly, &main);
     eventually("the first Service of the start order to start", || reached.exists());
     assert_success(&procly.procly_in(&main, &["up", "web"]));
     std::fs::write(&gate, "").expect("open the gate");
