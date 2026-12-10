@@ -159,15 +159,30 @@ A Group and the Services it covers never run side by side in one Worktree:
 An app that reads its port from a file of its own, such as `PORT=3001` in its `.env`, listens on that port in every Worktree. In the Main worktree that is its Lease. In a secondary Worktree the Lease is another port, the Group fails at once with a Port mismatch, and 2 Worktrees running the Group would fight over the same port. Pick one of these:
 
 - Have each app read its Lease from `PORT_<SERVICE>_<NAME>`, which the Group injects, such as `PORT_WEB_HTTP`, and fall back to its own file when the variable is unset. With Next.js, `next dev --port ${PORT_WEB_HTTP:-3001}` in the `dev` script of `web`.
-- When the task runner filters the environment, declare those variables to it. Turborepo in strict mode passes a task only the variables its `turbo.json` lists, under `globalEnv` or the `env` of the task:
-
-  ```json
-  { "globalEnv": ["PORT", "PORT_API_HTTP", "PORT_WEB_HTTP"] }
-  ```
-
+- When the task runner filters the environment, let those variables through. With Turborepo, follow [the recipe for a turbo monorepo](#a-turbo-monorepo).
 - Or start the Services one by one, `procly up api` then `procly up web`. Each one then gets `PORT` on its own, the variable most dev servers already read.
 
-`procly init` says so above the Group it proposes, and names on stderr the apps whose port it sees written in their `dev` script or in a `.env.example`, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
+`procly init` says so above the Group it proposes, and names on stderr the apps whose port it sees written in their `dev` script or in a `.env.example`. For a Group over turbo it also says when `turbo.json` does not pass `PORT_*` through, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
+
+#### A turbo monorepo
+
+Turborepo in strict mode passes a task only the variables its `turbo.json` lists, and an app that reads `PORT` does not read `PORT_API_HTTP`. These 3 changes let 2 Worktrees run the Group side by side, here for the apps `api` and `web`:
+
+```diff
+ turbo.json
+-  "globalPassThroughEnv": ["CI"]
++  "globalPassThroughEnv": ["PORT_*", "CI"]
+ apps/api/package.json
+-  "dev": "node ace serve --hmr"
++  "dev": "PORT=${PORT_API_HTTP:-$PORT} node ace serve --hmr"
+ apps/web/package.json
+-  "dev": "next dev"
++  "dev": "PORT=${PORT_WEB_HTTP:-$PORT} next dev"
+```
+
+List `PORT_*` under `globalPassThroughEnv`, or the `passThroughEnv` of the task, rather than under `globalEnv` or `env`. Turborepo documents that [passthrough values do not contribute to hashes for caching](https://turborepo.dev/docs/reference/configuration#globalpassthroughenv), while those 2 other keys do. A port does not change what a task builds, so a Worktree with other ports has no reason to miss the cache.
+
+Each script gives its app the Lease of its Service as the `PORT` it reads. When `PORT_API_HTTP` is unset, as under `procly up api`, which sets `PORT` itself, the script passes on the `PORT` it was given. Run outside Procly with no `PORT` in the shell, it sets `PORT` to an empty value, so check that the app then still reads its own file.
 
 ## `procly up` without arguments
 

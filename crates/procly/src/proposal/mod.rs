@@ -7,6 +7,7 @@ mod compose;
 mod cover;
 mod group;
 mod scripts;
+mod turbo;
 
 pub(crate) use compose::bundled_driver;
 

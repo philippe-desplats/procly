@@ -106,6 +106,23 @@ pub(crate) fn environment(leases: &BTreeMap<String, u16>, health_port: Option<u1
         .collect()
 }
 
+/// The variable carrying the Lease of the Port name `port_name` of the Service `service` in the environment of the Group
+/// that covers it, such as `PORT_WEB_HTTP`. The Service name is written in upper case, every character that is not a
+/// letter or a digit an underscore.
+pub(crate) fn covered_variable(service: &str, port_name: &str) -> String {
+    let service: String = service
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("PORT_{service}_{}", port_name.to_ascii_uppercase())
+}
+
 /// Replaces each `{ports.<name>}` of `command` with the leased port of that Port name, once [`check`] has passed.
 ///
 /// Every other brace is left alone, a shell command is full of them (`${VAR}`, `awk '{ print }'`, `find -exec {}`).
@@ -180,6 +197,12 @@ mod tests {
             ]
         );
         assert_eq!(environment(&BTreeMap::new(), None), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn the_variable_of_a_covered_service_is_named_after_the_service_and_the_port_name() {
+        assert_eq!(covered_variable("web", "http"), "PORT_WEB_HTTP");
+        assert_eq!(covered_variable("my-app_2", "https"), "PORT_MY_APP_2_HTTPS");
     }
 
     #[test]

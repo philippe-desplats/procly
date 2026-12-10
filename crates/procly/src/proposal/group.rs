@@ -195,6 +195,16 @@ fn concurrent_children(words: &[String], first: usize) -> Option<Vec<Child>> {
     Some(children)
 }
 
+/// The command lines `concurrently` runs when `words` are its command, none for any other command.
+pub(super) fn concurrent_commands(words: &[String]) -> Vec<String> {
+    concurrently_arguments(words)
+        .and_then(|first| concurrent_children(words, first))
+        .into_iter()
+        .flatten()
+        .map(|child| child.text)
+        .collect()
+}
+
 /// The role of the command `segment`.
 fn role(segment: &Segment) -> Role {
     let words = &segment.words;

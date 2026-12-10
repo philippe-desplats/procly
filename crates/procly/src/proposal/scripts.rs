@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::cover::{self, Member};
 use super::group::{self, Narrowed};
-use super::{Proposal, ProposalError, ServiceEntry, service_name};
+use super::{Proposal, ProposalError, ServiceEntry, service_name, turbo};
 use crate::config::{TLS_PORT_NAME, VERSIONED_FILE};
-use crate::topology;
+use crate::{ports, topology};
 
 /// The JavaScript package manager a Worktree installs with, which runs its scripts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,6 +481,8 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
         // The Group runs the root script as it is, unless it lists commands that were not recognised as dev servers.
         // Then it runs the ones that were, and covers the Services they start. The Services it covers get their ports
         // from their own Leases.
+        // `started` is the command line the Group ends up running, which `run` only names for a whole root script.
+        let mut started = root_package.script.clone();
         let run = match group::narrow(&root_package.script) {
             Narrowed::Whole => manager.run("dev"),
             Narrowed::Kept {
@@ -497,6 +499,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
                     }
                 }
                 proposal.notes.extend(notes);
+                started.clone_from(&run);
                 run
             }
             Narrowed::Nothing { notes } => {
@@ -505,6 +508,17 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
             }
         };
         let fixed = fixed_ports(worktree, &packages, &members, &covers)?;
+        let variables: Vec<String> = covers
+            .iter()
+            .flat_map(|service| {
+                let declared = proposal
+                    .services
+                    .get(service)
+                    .into_iter()
+                    .flat_map(|entry| entry.ports.keys());
+                declared.map(move |port_name| ports::covered_variable(service, port_name))
+            })
+            .collect();
         let group = proposal.add(
             "dev",
             ServiceEntry {
@@ -526,7 +540,12 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
         } else {
             format!("the {warning}, and {}.", named.join(", "))
         });
-        proposal.comments.insert(group, format!("The {warning}."));
+        let mut comment = format!("The {warning}.");
+        if let Some(dropped) = turbo::dropped_ports(worktree, &group, &started, &variables) {
+            proposal.notes.push(format!("the {dropped}"));
+            comment = format!("{comment}\nThe {dropped}");
+        }
+        proposal.comments.insert(group, comment);
     }
     Ok(())
 }
