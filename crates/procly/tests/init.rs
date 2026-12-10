@@ -1862,3 +1862,148 @@ fn a_port_in_the_env_example_is_declared_for_its_service_with_a_comment_naming_t
         assert_loads(&procly, &main, "api");
     }
 }
+
+/// The lines of stderr that name a port left out because its variable has no default.
+fn left_out_ports(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("which has no default"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The sentence `init` writes for the port of the compose service `service` read from `variable`.
+fn left_out(service: &str, variable: &str) -> String {
+    format!("{service} publishes ${{{variable}}}, which has no default, declare its port in procly.toml")
+}
+
+#[test]
+fn a_compose_port_read_from_a_variable_with_no_default_is_named_on_stderr_and_above_its_service() {
+    for ports in [
+        "      - '${DB_PORT}:5432'\n",
+        "      - '${DB_PORT:?set it}:5432'\n",
+        "      - target: 5432\n        published: ${DB_PORT}\n",
+    ] {
+        let procly = Procly::new();
+        let compose = format!("services:\n  postgres:\n    image: postgres:17\n    ports:\n{ports}");
+        // The `.env` of the Repository would resolve the variable, and is never read.
+        let main = repository(&procly, &[("compose.yml", &compose), (".env", "DB_PORT=5499\n")]);
+
+        let output = init(&procly, &main);
+
+        let proposal = stdout(&output);
+        let sentence = left_out("postgres", "DB_PORT");
+        assert_eq!(left_out_ports(&output), [format!("procly: {sentence}")], "{ports}");
+        assert_comment_above(&proposal, "postgres", &format!("# {sentence}"));
+        assert!(!proposal.contains("[services.postgres.ports]"), "{proposal}");
+        assert!(!proposal.contains("5499"), "{proposal}");
+        assert_loads(&procly, &main, "postgres");
+    }
+}
+
+#[test]
+fn each_port_left_out_of_a_compose_service_gets_its_own_line_above_it() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "\
+services:
+  mail:
+    image: axllent/mailpit
+    ports:
+      - '127.0.0.1:${SMTP_PORT}:1025'
+      - '[::1]:${SMTP_PORT}:1025'
+      - '$UI_PORT:8025'
+      - '9000:9000'
+",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    let smtp = left_out("mail", "SMTP_PORT");
+    let ui = left_out("mail", "UI_PORT");
+    assert_eq!(
+        left_out_ports(&output),
+        [format!("procly: {smtp}"), format!("procly: {ui}")]
+    );
+    assert_comment_above(&proposal, "mail", &format!("# {smtp}\n# {ui}"));
+    // The literal port is proposed as it would be without the others.
+    assert!(proposal.contains("[services.mail.ports]\nport = 9000\n"), "{proposal}");
+    assert_loads(&procly, &main, "mail");
+}
+
+#[test]
+fn a_compose_port_that_is_read_or_published_nowhere_is_not_named_as_left_out() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "\
+services:
+  postgres:
+    image: postgres:17
+    ports:
+      - '${DB_PORT:-5432}:5432'
+  worker:
+    image: busybox
+",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_eq!(left_out_ports(&output), Vec::<String>::new());
+    assert!(
+        proposal.contains("[services.postgres.ports]\ndb = 5432\n"),
+        "{proposal}"
+    );
+    assert!(!proposal.contains("which has no default"), "{proposal}");
+}
+
+#[test]
+fn a_compose_port_left_out_is_named_on_stderr_with_json_too() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "services:\n  db:\n    ports:\n      - '${DB_PORT}:5432'\n",
+        )],
+    );
+
+    let output = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&output);
+    assert_eq!(
+        left_out_ports(&output),
+        [format!("procly: {}", left_out("db", "DB_PORT"))]
+    );
+}
+
+#[test]
+fn a_line_break_in_the_name_of_a_compose_service_does_not_end_its_comment() {
+    let procly = Procly::new();
+    let main = repository(
+        &procly,
+        &[(
+            "compose.yml",
+            "services:\n  \"db\\n[services.injected]\\rrun\":\n    ports:\n      - '${DB_PORT}:5432'\n",
+        )],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_comment_above(
+        &proposal,
+        "db--services-injected--run",
+        &format!("# {}", left_out("db [services.injected] run", "DB_PORT")),
+    );
+    assert_loads(&procly, &main, "db--services-injected--run");
+}

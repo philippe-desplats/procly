@@ -193,8 +193,8 @@ pub(crate) fn propose(worktree: &Path, from: &Path, repository: &str) -> Result<
     })
 }
 
-/// `body` with each comment of `comments` written as a line right above the table of its Service. A Service name of a
-/// proposal is a bare TOML key, so its table is written `[services.<name>]`.
+/// `body` with each comment of `comments` written right above the table of its Service, one comment line per line of
+/// its text. A Service name of a proposal is a bare TOML key, so its table is written `[services.<name>]`.
 fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
     let mut text = String::with_capacity(body.len());
     for line in body.split_inclusive('\n') {
@@ -203,7 +203,7 @@ fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
             .strip_prefix("[services.")
             .and_then(|rest| rest.strip_suffix(']'))
             .and_then(|name| comments.get(name));
-        if let Some(comment) = comment {
+        for comment in comment.into_iter().flat_map(|comment| comment.lines()) {
             text.push_str("# ");
             text.push_str(comment);
             text.push('\n');
