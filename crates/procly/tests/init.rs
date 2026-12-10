@@ -1748,6 +1748,33 @@ fn the_port_of_an_env_example_is_named_http_even_for_a_script_that_serves_https(
     assert_eq!(run_and_port(&proposal, "web").1, Some(3443), "{proposal}");
 }
 
+#[test]
+fn a_covered_app_writing_several_ports_has_its_example_named_by_the_group_and_not_declared() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files[2] = (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"dev": "a --port 3000 & b --port 3001"}}"#,
+    );
+    files.push(("apps/web/.env.example", "PORT=3333\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        group_warning(&output),
+        format!("procly: {GROUP_WARNING}, and web has port 3333 written in apps/web/.env.example.")
+    );
+    assert_eq!(run_and_port(&stdout(&output), "web").1, None);
+    assert!(
+        portless_warnings(&output)
+            .iter()
+            .any(|line| line.contains("Service web has no port: its dev script writes several")),
+        "{}",
+        stderr(&output)
+    );
+}
+
 /// Asserts that `comment` is the line right above the table of `service` in `proposal`.
 fn assert_comment_above(proposal: &str, service: &str, comment: &str) {
     let table = format!("\n{comment}\n[services.{service}]\n");

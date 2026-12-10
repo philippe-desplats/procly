@@ -748,4 +748,4 @@ What `procly worktree init` does in a fresh Worktree, see [Preparing a Worktree]
 
 ## Starting from a proposal
 
-`procly init` proposes a `procly.toml` for a Repository that has none, from its `dev` scripts and its compose file, see [Proposing a configuration](init.md).
+`procly init` proposes a `procly.toml` for a Repository that has none, from its `dev` scripts and its compose file, see [Proposing a configuration](init.md). A script that writes no port gets the `PORT` of its package's `.env.example`.

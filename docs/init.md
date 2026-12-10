@@ -27,6 +27,7 @@ With `--json`, stdout holds 1 document with the `file`, the `toml` proposed and 
 
 ```console
 $ procly init --json
+procly: the Service app has no port: none was found in its dev script nor in .env.example, declare one if the Service listens.
 {"schema_version":1,"file":"/home/me/code/acme/procly.toml","toml":"# Proposed by `procly init`. Review it before you commit it, `procly up` starts what it declares.\n\n[services.app]\nrun = \"npm run dev\"\n","written":true}
 ```
 
