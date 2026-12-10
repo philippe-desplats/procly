@@ -264,7 +264,8 @@ pub enum Response {
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     /// A Conflict the caller resolves with the commands the message names: a Group asked to start over a Service it
-    /// covers that runs on its own. The Group and the Services it covers are not started or stopped.
+    /// covers that runs on its own. Nothing is started or stopped, unless that Service was started by another request
+    /// while this one ran.
     Conflict,
     /// A kind this side does not know, sent by a newer peer, read as a failure of Procly with its message kept. Thanks
     /// to it, a new kind needs no bump of [`PROTOCOL_VERSION`].

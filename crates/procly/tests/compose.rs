@@ -1414,3 +1414,33 @@ fn docker_a_daemon_that_restarts_keeps_the_declared_compose_file_of_the_containe
     assert!(!fixture.project.is_running());
     assert_eq!(fixture.project.container(), container);
 }
+
+#[test]
+fn docker_up_judges_the_declared_port_of_a_compose_service_only_when_it_starts_it() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    // `aaa` comes before `db` in the start order.
+    let aaa = format!(
+        "[services.aaa]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n",
+        server = test_server().display(),
+        port = free_port(),
+    );
+    let fixture = fixture(&aaa);
+    // Grants the Lease of `db` and starts no container.
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let moved = free_port();
+    std::fs::write(fixture.main.join("procly.toml"), config(moved, &aaa)).expect("move the declared port of db");
+    let _foreign = std::net::TcpListener::bind(("127.0.0.1", moved)).expect("hold the new declared port of db");
+
+    let refused = fixture.procly.procly_in(&fixture.main, &["up"]);
+
+    assert_eq!(refused.status.code(), Some(125), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&format!("declared port {moved}")),
+        "{}",
+        stderr(&refused)
+    );
+    let aaa_runs = fixture.procly.procly_in(&fixture.main, &["up", "aaa"]);
+    assert!(stdout(&aaa_runs).starts_with("aaa reused"), "{}", stdout(&aaa_runs));
+}

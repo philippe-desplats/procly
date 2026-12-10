@@ -250,23 +250,7 @@ impl Services {
             });
         }
         if let Relation::Group { covers } = relation {
-            let table = self.table();
-            let alone: Vec<String> = covers
-                .iter()
-                .filter(|covered| {
-                    table
-                        .get(&(worktree.to_owned(), (*covered).clone()))
-                        .is_some_and(|service| service.is_running())
-                })
-                .cloned()
-                .collect();
-            if !alone.is_empty() {
-                return Err(ServiceError::CoveredRunning {
-                    group: name.to_owned(),
-                    services: alone,
-                }
-                .into());
-            }
+            self.refuse_covered_running(worktree, name, covers)?;
         }
         // Every relation looked the Service up under its own key above, so an entry still running there is a bug in
         // that lookup. Starting over it would replace the entry, and the Daemon would lose the instance that runs:
@@ -336,6 +320,29 @@ impl Services {
                     .map(|(_, group)| group)
             })
             .map(Arc::clone)
+    }
+
+    /// Refuses the Group `group` of `worktree` when a Service of `covers` runs on its own, naming each one in the order
+    /// of `covers`. Whether the Group itself runs is for the caller to look at.
+    pub(crate) fn refuse_covered_running(
+        &self,
+        worktree: &Path,
+        group: &str,
+        covers: &[String],
+    ) -> Result<(), ServiceError> {
+        let alone: Vec<String> = covers
+            .iter()
+            .filter(|covered| self.runs(worktree, covered))
+            .cloned()
+            .collect();
+        if alone.is_empty() {
+            Ok(())
+        } else {
+            Err(ServiceError::CoveredRunning {
+                group: group.to_owned(),
+                services: alone,
+            })
+        }
     }
 
     /// Whether the Service `name` of `worktree` runs.
