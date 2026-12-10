@@ -1775,6 +1775,37 @@ fn a_covered_app_writing_several_ports_has_its_example_named_by_the_group_and_no
     );
 }
 
+#[test]
+fn an_env_example_that_cannot_be_read_stops_init_naming_it_and_nothing_is_written() {
+    let procly = Procly::new();
+    // No Group covers the app, and a directory stands where its `.env.example` would be.
+    let main = repository(
+        &procly,
+        &[
+            ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+            (
+                "apps/web/package.json",
+                r#"{"name": "web", "scripts": {"dev": "vite"}}"#,
+            ),
+        ],
+    );
+    fs::create_dir(main.join("apps/web/.env.example")).expect("create the directory");
+
+    let output = procly.procly_in(&main, &["init"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    let example = main
+        .canonicalize()
+        .expect("the Worktree exists")
+        .join("apps/web/.env.example");
+    assert!(
+        stderr(&output).contains(&format!("cannot read {}", example.display())),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!main.join("procly.toml").exists());
+}
+
 /// Asserts that `comment` is the line right above the table of `service` in `proposal`.
 fn assert_comment_above(proposal: &str, service: &str, comment: &str) {
     let table = format!("\n{comment}\n[services.{service}]\n");

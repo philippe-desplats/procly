@@ -83,7 +83,7 @@ run = "cd apps/api && bun run dev"
 http = 3333
 ```
 
-Init prints no other key of the `.env.example`, and never reads a `.env` file or any other Env file. A script that writes a port keeps it over the `.env.example`, and one that writes several different ports gets none from either.
+Init prints no other key of the `.env.example`, and never reads a `.env` file or any other Env file. A script that writes a port keeps it over the `.env.example`, and one that writes several different ports gets none from either. A `.env.example` that exists but cannot be read stops `init` with exit code 125, as an unreadable `package.json` does.
 
 A package Service proposed with no port is named on stderr, with `--json` too, whether a Group covers it or not. A Group and a Compose service get no such line.
 
