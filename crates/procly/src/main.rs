@@ -172,8 +172,11 @@ enum Command {
         after_help = "The Daemon holds no environment for a Service a previous Daemon started, nor after a Worktree \
                       release: run `procly up <service>` from a shell in the Worktree first. Exit codes: those of \
                       `procly up`, 0 when the Service is healthy, 3 when it stopped before it became healthy, 4 on a \
-                      Port mismatch, 5 on a conflict, 124 past its health timeout, 125 when Procly itself fails, such \
-                      as for a Service with no environment to restart with. See docs/exit-codes.md."
+                      Port mismatch, 5 on a conflict, when what it needs is held outside Procly or a Group is asked to \
+                      start over a Service it covers that runs on its own, with the command that frees it, which Procly \
+                      never runs, and for a Group nothing is started or stopped, also when there is no environment to \
+                      restart with, 124 past its health timeout, 125 when Procly itself fails, such as for a Service \
+                      with no environment to restart with and no Group to refuse. See docs/exit-codes.md."
     )]
     Restart {
         #[command(flatten)]
