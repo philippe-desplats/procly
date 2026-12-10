@@ -346,6 +346,72 @@ fn a_covered_service_without_a_port_is_listed_without_a_url_and_an_ended_group_l
     assert!(!text.contains("covers"), "{text}");
 }
 
+#[test]
+fn a_group_brought_up_as_a_need_is_followed_by_the_services_it_covers_on_stderr_and_in_the_json() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, &server_service("app", free_port(), "needs = ['web']\n"));
+
+    let output = procly.procly_in(&main, &["up", "app"]);
+
+    assert_success(&output);
+    let (web, api, app) = (
+        lease_of(&procly, &main, "web"),
+        lease_of(&procly, &main, "api"),
+        lease_of(&procly, &main, "app"),
+    );
+    assert_eq!(
+        stdout(&output),
+        format!("app started http://localhost:{app} port {app}\n")
+    );
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "dev started (needed by app)\n\
+             web started (via dev) http://localhost:{web} port {web} (needed by app)\n\
+             api started (via dev) http://localhost:{api} port {api} (needed by app)\n"
+        )
+    );
+    let document = json_succeeded(&procly.procly_in(&main, &["up", "app", "--json"]));
+    let rows: Vec<_> = document["services"]
+        .as_array()
+        .expect("a list of Services")
+        .iter()
+        .map(|row| (row["service"].as_str(), row["via"].as_str(), row["needed_by"].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("dev"), None, Some("app")),
+            (Some("web"), Some("dev"), Some("app")),
+            (Some("api"), Some("dev"), Some("app")),
+            (Some("app"), None, None),
+        ]
+    );
+}
+
+#[test]
+fn up_json_without_arguments_has_a_row_per_service_a_group_covers_after_it() {
+    let procly = Procly::new();
+    let main = monorepo_with(&procly, "");
+
+    let document = json_succeeded(&procly.procly_in(&main, &["up", "--json"]));
+
+    let rows: Vec<_> = document["services"]
+        .as_array()
+        .expect("a list of Services")
+        .iter()
+        .map(|row| (row["service"].as_str(), row["via"].as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some("dev"), None),
+            (Some("web"), Some("dev")),
+            (Some("api"), Some("dev"))
+        ]
+    );
+}
+
 /// The row of `service` in what `procly status --json` lists for the Worktree `dir`.
 fn status_row(procly: &Procly, dir: &Path, service: &str) -> serde_json::Value {
     let output = procly.procly_in(dir, &["status", "--json"]);
