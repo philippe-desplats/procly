@@ -1279,6 +1279,9 @@ fn a_port_in_the_env_example_of_a_covered_app_is_named_with_its_file() {
         group_warning(&output),
         format!("procly: {GROUP_WARNING}, and web has port 3001 written in apps/web/.env.example.")
     );
+    // The declared port of the Service is the one the Group sentence names, from the same file.
+    assert_comment_above(&stdout(&output), "web", "# port 3001 read from apps/web/.env.example");
+    assert_eq!(run_and_port(&stdout(&output), "web").1, Some(3001));
 }
 
 #[test]
@@ -1565,4 +1568,229 @@ fn packages_found_below_the_root_are_named_in_the_order_of_their_directories() {
         ["cd x/y && npm run dev", "cd x-y && npm run dev"],
         "{proposal}"
     );
+}
+
+/// A workspace without a Group whose packages are `apps`, each a name, a `dev` script and the text of its
+/// `.env.example`.
+fn apps_with_env_examples(procly: &Procly, apps: &[(&str, &str, &str)]) -> PathBuf {
+    let main = repository(
+        procly,
+        &[("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#)],
+    );
+    for (name, script, example) in apps {
+        let package = serde_json::json!({ "name": name, "scripts": { "dev": script } });
+        write(&main.join(format!("apps/{name}/package.json")), &package.to_string());
+        write(&main.join(format!("apps/{name}/.env.example")), example);
+    }
+    main
+}
+
+#[test]
+fn a_port_written_in_the_dev_script_wins_over_the_env_example() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("web", "next dev --port 4000", "PORT=3333\n"),
+            // Names ports, though not one init can take, so the example does not stand for them.
+            ("two", "a --port 3000 & b --port 3001", "PORT=3333\n"),
+        ],
+    );
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "web").1, Some(4000), "{proposal}");
+    assert_eq!(run_and_port(&proposal, "two").1, None, "{proposal}");
+    assert!(!proposal.contains("read from"), "{proposal}");
+}
+
+/// The lines of stderr that say a Service is proposed with no port.
+fn portless_warnings(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("has no port"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What stderr says of `service`, whose package in `apps/<service>` states no port.
+fn no_port_found(service: &str) -> String {
+    format!(
+        "procly: the Service {service} has no port: none was found in its dev script nor in \
+         apps/{service}/.env.example, declare one if the Service listens."
+    )
+}
+
+#[test]
+fn a_service_proposed_with_no_port_is_warned_about_and_nothing_else_of_the_env_files_is_printed() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("apps/api/.env", "PORT=4455\nAPP_KEY=secret-of-dot-env\n"));
+    files.push((
+        "apps/api/.env.example",
+        "APP_KEY=secret-of-the-example\nSMTP_PORT=5566\n",
+    ));
+    // A Compose service with no port, which is not a package Service.
+    files.push(("compose.yaml", "services:\n  queue:\n    image: acme/queue\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    // Each covered Service has its line, the Group and the Compose service have none.
+    assert_eq!(
+        portless_warnings(&output),
+        [no_port_found("api"), no_port_found("web")],
+        "{}",
+        stderr(&output)
+    );
+    let everything = format!("{}{}", stdout(&output), stderr(&output));
+    for value in ["4455", "secret-of-dot-env", "secret-of-the-example", "5566"] {
+        assert!(!everything.contains(value), "{value} in\n{everything}");
+    }
+    assert_eq!(run_and_port(&stdout(&output), "api").1, None);
+}
+
+#[test]
+fn a_service_proposed_with_a_port_gets_no_warning() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("web", "next dev --port 4000", ""),
+            ("api", "node ace serve", "PORT=3333\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(portless_warnings(&output), Vec::<String>::new(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_service_whose_script_writes_several_ports_is_warned_about_as_such() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("two", "a --port 3000 & b --port 3001", "PORT=3333\n")]);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        portless_warnings(&output),
+        [
+            "procly: the Service two has no port: its dev script writes several different ones, so none is taken, \
+          declare one if the Service listens."
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn the_comment_and_the_warning_name_the_service_by_the_name_it_was_given() {
+    let procly = Procly::new();
+    let main = tracked_repository(
+        &procly,
+        &[
+            ("a/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+            ("b/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+            ("b/.env.example", "PORT=3333\n"),
+            ("c/package.json", r#"{"name": "app", "scripts": {"dev": "vite"}}"#),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    let proposal = stdout(&output);
+    assert_comment_above(&proposal, "app-2", "# port 3333 read from b/.env.example");
+    assert_eq!(
+        portless_warnings(&output),
+        [
+            "procly: the Service app has no port: none was found in its dev script nor in a/.env.example, declare one \
+             if the Service listens.",
+            "procly: the Service app-3 has no port: none was found in its dev script nor in c/.env.example, declare one \
+             if the Service listens.",
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn an_env_example_that_is_not_utf_8_still_gives_its_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("api", "node ace serve", "")]);
+    // A comment saved in Latin-1.
+    fs::write(main.join("apps/api/.env.example"), b"# cl\xe9\nPORT=3333\n").expect("write the example");
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3333), "{proposal}");
+}
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_out_of_the_comment() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(&procly, &[("api", "node ace serve", "PORT=3333\n")]);
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_comment_above(&proposal, "api", "# port 3333 read from apps/a b/.env.example");
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3333), "{proposal}");
+}
+
+/// Asserts that `comment` is the line right above the table of `service` in `proposal`.
+fn assert_comment_above(proposal: &str, service: &str, comment: &str) {
+    let table = format!("\n{comment}\n[services.{service}]\n");
+    assert!(
+        proposal.contains(&table),
+        "`{comment}` sits right above {service}\n{proposal}"
+    );
+}
+
+#[test]
+fn a_port_in_the_env_example_is_declared_for_its_service_with_a_comment_naming_the_file() {
+    // One case per way init finds a package: covered by a Group, a workspace without one, below a root without a
+    // `package.json`, and the root package itself.
+    let grouped: Vec<(&str, &str)> = [&MONOREPO[..], &[("apps/api/.env.example", "PORT=3333\n")]].concat();
+    let ungrouped: Vec<(&str, &str)> = vec![
+        ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    let nested: Vec<(&str, &str)> = vec![
+        (
+            "apps/api/package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        ("apps/api/.env.example", "PORT=3333\n"),
+    ];
+    let root: Vec<(&str, &str)> = vec![
+        (
+            "package.json",
+            r#"{"name": "api", "scripts": {"dev": "node ace serve"}}"#,
+        ),
+        (".env.example", "PORT=3333\n"),
+    ];
+    for (files, run, file) in [
+        (grouped, "cd apps/api && bun run dev", "apps/api/.env.example"),
+        (ungrouped, "cd apps/api && npm run dev", "apps/api/.env.example"),
+        (nested, "cd apps/api && npm run dev", "apps/api/.env.example"),
+        (root, "npm run dev", ".env.example"),
+    ] {
+        let procly = Procly::new();
+        let main = tracked_repository(&procly, &files);
+
+        let proposal = stdout(&init(&procly, &main));
+
+        assert_eq!(
+            run_and_port(&proposal, "api"),
+            (run.to_owned(), Some(3333)),
+            "{proposal}"
+        );
+        assert_comment_above(&proposal, "api", &format!("# port 3333 read from {file}"));
+        assert_loads(&procly, &main, "api");
+    }
 }

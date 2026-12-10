@@ -1,7 +1,7 @@
 //! `procly init`: a `procly.toml` proposed from the package scripts and the compose file of a Worktree.
 //!
 //! The proposal is a starting point to review, not a guess to trust: it declares only what the Worktree states, and
-//! leaves out what it would have to invent, such as the port of a dev server that names none.
+//! leaves out what it would have to invent, such as the port of a dev server that its package states nowhere.
 
 mod compose;
 mod cover;

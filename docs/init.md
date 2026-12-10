@@ -1,6 +1,6 @@
 # Proposing a configuration
 
-`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
+`procly init` reads the `dev` scripts of the `package.json` files and the compose file of a Worktree, with the `PORT` key of a package's `.env.example`, and proposes a `procly.toml` for it. It is the way into Procly for a Repository that has none, see [Configuration](configuration.md) for what the file can declare.
 
 ```console
 $ cd ~/code/acme
@@ -67,7 +67,31 @@ A `dev` script that names one port, with `--port 3001`, `--port=3001`, `-p 3001`
 
 A script that also passes `--experimental-https` or `--https`, such as `next dev --experimental-https --port 3000` or `vite --https --port 5173`, serves HTTPS, so its Port name is `https` instead: the placeholder is `{ports.https}`, the Group that covers the Service reads `PORT_<SERVICE>_HTTPS`, and every surface gives the Lease an `https://` URL, see [Services that serve HTTPS](configuration.md#services-that-serve-https). A certificate path in the script, or the configuration file of a framework, is not read as a sign of HTTPS: name the port `https` yourself for such a server.
 
-A port below 1024, a script that names several different ports, and any other way of writing a port are not taken, the Service then runs through the package manager and declares no port. Add `ports = { http = <port> }` and the placeholder where the script reads its port, so that parallel Worktrees do not share it.
+A port below 1024 and any other way of writing a port are not read from a script, and a script that names several different ports gets none of them taken. The Service then runs through the package manager.
+
+### Ports named in a `.env.example`
+
+When the `dev` script of a package writes no port as above, init reads the `PORT` key of the `.env.example` of that package. Its number becomes the declared port of the Service, under the Port name `http`, even when the script serves HTTPS: name it `https` yourself for such a server. The script is not rewritten, and a comment above the table of the Service says where the number comes from:
+
+```toml
+# port 3333 read from apps/api/.env.example
+[services.api]
+run = "cd apps/api && bun run dev"
+
+[services.api.ports]
+http = 3333
+```
+
+Init prints no other key of the `.env.example`, and never reads a `.env` file or any other Env file. A script that writes a port keeps it over the `.env.example`, and one that writes several different ports gets none from either.
+
+A package Service proposed with no port is named on stderr, whether a Group covers it or not. A Group and a Compose service get no such line.
+
+```text
+procly: the Service web has no port: none was found in its dev script nor in apps/web/.env.example, declare one if the Service listens.
+procly: the Service two has no port: its dev script writes several different ones, so none is taken, declare one if the Service listens.
+```
+
+To declare one, add `ports = { http = <port> }`, with the placeholder where the script reads its port if the app does not read `PORT`, so that parallel Worktrees do not share it.
 
 ### The root script of a monorepo
 
