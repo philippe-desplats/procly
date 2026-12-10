@@ -195,9 +195,14 @@ fn docker_compose() -> Check {
         Err(error) => return Check::failed(DOCKER_COMPOSE, format!("cannot run docker: {error}"), install()),
     };
     if !output.status.success() {
+        let reason = first_line(&output.stderr);
+        // How a docker that has no `compose` plugin refuses the probe: on its flag, or on the command itself.
+        if reason.starts_with("unknown flag") || reason.starts_with("docker: unknown command") {
+            return no_compose_plugin();
+        }
         return Check::failed(
             DOCKER_COMPOSE,
-            format!("docker compose v2 is unavailable: {}", first_line(&output.stderr)),
+            format!("docker compose v2 is unavailable: {reason}"),
             install(),
         );
     }
@@ -210,6 +215,25 @@ fn docker_compose() -> Check {
         ),
         _ => Check::passed(DOCKER_COMPOSE, format!("docker compose {version}")),
     }
+}
+
+/// A docker that does not know `compose` found no plugin of that name. Its configuration, read from `DOCKER_CONFIG`
+/// or else from under `HOME`, can declare where plugins are, so another value of either can hide one that is
+/// installed, and installing Docker again would not help.
+fn no_compose_plugin() -> Check {
+    let in_effect =
+        |name| std::env::var_os(name).map_or_else(|| "unset".to_owned(), |value| value.to_string_lossy().into_owned());
+    Check::failed(
+        DOCKER_COMPOSE,
+        format!(
+            "docker found no compose plugin in this environment, with HOME={} and DOCKER_CONFIG={}, the plugin is \
+             usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)",
+            in_effect("HOME"),
+            in_effect("DOCKER_CONFIG")
+        ),
+        // Its Client section lists the plugins docker sees.
+        Some("docker info".to_owned()),
+    )
 }
 
 /// The first line of `stderr` that says something, which is where a command tells why it failed.
