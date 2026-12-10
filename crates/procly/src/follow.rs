@@ -9,7 +9,7 @@ use nix::sys::signal::{SigSet, Signal};
 use crate::json::{self, FollowEvent};
 use crate::protocol::{Request, Response};
 use crate::state_dir::StateDir;
-use crate::{caller_env, client, print, unexpected};
+use crate::{caller_env, client, covered_note, print, unexpected};
 
 /// Follows the output of the Job or the Service `name`, as text or as one JSON document per line with `json`.
 pub(crate) fn run(state: &StateDir, name: &str, json: bool) -> anyhow::Result<ExitCode> {
@@ -25,9 +25,22 @@ pub(crate) fn run(state: &StateDir, name: &str, json: bool) -> anyhow::Result<Ex
     exit_on_interrupt()?;
     for response in responses {
         match response? {
-            Response::Logs { output } if json => print_event(name, FollowEvent::Backlog { output: &output })?,
+            Response::Logs { output, group } if json => print_event(
+                name,
+                FollowEvent::Backlog {
+                    output: &output,
+                    group: group.as_deref(),
+                },
+            )?,
             Response::Output { text } if json => print_event(name, FollowEvent::Output { output: &text })?,
-            Response::Logs { output: text } | Response::Output { text } => print(&text)?,
+            // The backlog comes first and only once, even through the restarts of the Service.
+            Response::Logs { output, group } => {
+                if let Some(group) = group {
+                    eprintln!("{}", covered_note(name, &group));
+                }
+                print(&output)?;
+            }
+            Response::Output { text } => print(&text)?,
             Response::OutputDropped { bytes } if json => print_event(name, FollowEvent::Dropped { bytes })?,
             Response::OutputDropped { bytes } => {
                 eprintln!("procly: {bytes} bytes of output dropped, read too slowly");

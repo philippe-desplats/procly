@@ -66,6 +66,8 @@ $ procly logs --json 3f9a1c2e
 
 `name` is the Job or the Service asked for. The `output` of a Compose service is the last 1000 lines of its container, as `docker compose logs` prints them. The `output` of an ended Job is no longer there once the Daemon has evicted the Job, see [ended Jobs](daemon.md#ended-jobs).
 
+A Service covered by a running [Group](configuration.md#groups) has no output of its own: `output` is the one of the Group, every app of the Group included, and `group` names it, as in `{"schema_version":1,"name":"web","output":"listening on 3000\n","group":"dev"}`. The key is left out otherwise, for a Job, a Group and a Service that runs on its own. It was added without a change of the schema version, and a Daemon older than the key sends none. Without `--json` the Group is named by a line on stderr, which `--json` does not print.
+
 ## `logs --follow`
 
 With `--follow`, `logs` prints NDJSON: 1 JSON document per line, the one exception to 1 document per command. Every line is self-contained, it carries `schema_version`, `name` and `event`, and a reader parses each line on its own as it arrives.
@@ -78,7 +80,7 @@ $ procly logs --follow --json api
 {"schema_version":1,"name":"api","event":"ended"}
 ```
 
-- `backlog` comes first, once, with the recent output as `logs --json` gives it.
+- `backlog` comes first, once, with the recent output as `logs --json` gives it, and its `group` key when the Service is covered by a running Group. No line after it carries `group`.
 - `output` carries what the Job or the Service printed since the line before. A Service that crashes goes on in the same stream through its automatic restart, the note of the restart included.
 - `dropped` tells how many bytes of output this reader missed because it read too slowly. The Daemon never waits for a reader, it drops what does not fit in the queue of the connection instead.
 - `ended` comes last, once the Job or the Service has ended and all of its output was printed, and `logs` then exits with 0.
