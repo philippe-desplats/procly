@@ -135,7 +135,7 @@ When the command the Group runs invokes turbo (`turbo dev`, `pnpm turbo run dev`
 procly: the Group dev runs turbo, and turbo.json does not pass PORT_* through to its tasks, add "PORT_*" to globalPassThroughEnv in turbo.json.
 ```
 
-When a `!` entry takes one of those variables out, listing `PORT_*` would change nothing, so the line names the entry and its key instead, such as `globalPassThroughEnv` or `tasks.dev.passThroughEnv`:
+When a `!` entry takes one of those variables out, listing `PORT_*` cannot bring that variable back, so the line names the entry and its key instead, such as `globalPassThroughEnv` or `tasks.dev.passThroughEnv`:
 
 ```text
 procly: the Group dev runs turbo, and turbo.json excludes PORT_WEB_HTTP with "!PORT_WEB_HTTP" in globalPassThroughEnv, remove that entry.
