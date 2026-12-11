@@ -135,13 +135,19 @@ When the command the Group runs invokes turbo (`turbo dev`, `pnpm turbo run dev`
 procly: the Group dev runs turbo, and turbo.json does not pass PORT_* through to its tasks, add "PORT_*" to globalPassThroughEnv in turbo.json.
 ```
 
-When a `!` entry takes one of those variables out, listing `PORT_*` cannot bring that variable back, so the line names the entry and its key instead, such as `globalPassThroughEnv` or `tasks.dev.passThroughEnv`:
+When a `!` entry takes out a variable that another entry lists, as with `["PORT_*", "!PORT_WEB_HTTP"]`, removing it is what passes the variable, so the line names the `!` entry and its key instead, such as `globalPassThroughEnv` or `tasks.dev.passThroughEnv`:
 
 ```text
 procly: the Group dev runs turbo, and turbo.json excludes PORT_WEB_HTTP with "!PORT_WEB_HTTP" in globalPassThroughEnv, remove that entry.
 ```
 
-The line names one entry and one variable, the first found, even when several are taken out. When the covered Services declare no port, it says `the PORT_ variables` in place of a name.
+A `!` entry over a variable that no entry lists, as with `["CI", "!PORT_WEB_HTTP"]`, is not named, since the variable would not pass without it either, and the line advises `PORT_*`. When a `!` entry takes out a listed variable and another variable is listed by no entry, as with `["PORT_WEB_*", "!PORT_WEB_HTTP"]` for the Services `api` and `web`, one line says both:
+
+```text
+procly: the Group dev runs turbo, and turbo.json excludes PORT_WEB_HTTP with "!PORT_WEB_HTTP" in globalPassThroughEnv and does not pass PORT_* through to its tasks, remove that entry and add "PORT_*" to globalPassThroughEnv in turbo.json.
+```
+
+The line names one `!` entry and one variable, the first found, even when several are taken out. When the covered Services declare no port, it says `the PORT_ variables` in place of a name.
 
 A Group that does not run turbo gets no such line, nor does a Worktree with neither file, nor one whose file cannot be read or does not hold a JSON object, which never stops `init`. Neither does turbo in loose mode, which passes its tasks the whole environment: `"envMode": "loose"` at the top level of the file, or `--env-mode=loose` (or `--env-mode loose`) in the turbo command. Init changes neither file, see [the recipe for a turbo monorepo](configuration.md#a-turbo-monorepo). These limits remain:
 

@@ -1586,18 +1586,50 @@ fn a_bang_entry_that_takes_out_a_port_variable_is_named_with_its_key() {
             "!PORT_WEB_HTTP",
             "tasks.lint.env",
         ),
-        // `PORT_API_HTTP` is only missing, and adding `PORT_*` would still leave `PORT_WEB_HTTP` out.
-        (
-            "turbo run dev",
-            r#"{"globalPassThroughEnv": ["CI", "!PORT_WEB_HTTP"]}"#,
-            "PORT_WEB_HTTP",
-            "!PORT_WEB_HTTP",
-            "globalPassThroughEnv",
-        ),
     ] {
         let procly = Procly::new();
         let main = turbo_monorepo(&procly, script, &[("turbo.json", config)]);
         assert_says_about_turbo(&procly, &main, &turbo_exclusion(excluded, entry, key));
+    }
+}
+
+#[test]
+fn a_bang_entry_over_a_variable_that_no_entry_lists_leaves_the_advice() {
+    // Without the `!` entry the variable would still not pass.
+    for config in [
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_WEB_HTTP"]}"#,
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_*"]}"#,
+        // Listed for a task the command does not run.
+        r#"{"globalEnv": ["!PORT_*"], "tasks": {"build": {"env": ["PORT_*"]}}}"#,
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
+    }
+}
+
+#[test]
+fn one_line_says_both_when_a_bang_entry_takes_a_variable_out_and_another_is_listed_by_no_entry() {
+    for (script, config, key) in [
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["PORT_WEB_*", "!PORT_WEB_HTTP"]}"#,
+            "globalPassThroughEnv",
+        ),
+        // The variable no entry lists is that of another task.
+        (
+            "turbo run dev lint",
+            r#"{"tasks": {"dev": {"env": ["PORT_*", "!PORT_WEB_HTTP"]}}}"#,
+            "tasks.dev.env",
+        ),
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, script, &[("turbo.json", config)]);
+        let line = format!(
+            "{TURBO_LINE}turbo.json excludes PORT_WEB_HTTP with \"!PORT_WEB_HTTP\" in {key} and does not pass PORT_* \
+             through to its tasks, remove that entry and add \"PORT_*\" to globalPassThroughEnv in turbo.json."
+        );
+        assert_says_about_turbo(&procly, &main, &line);
     }
 }
 
@@ -1623,6 +1655,16 @@ fn a_group_whose_services_got_no_port_names_the_bang_entry_that_takes_every_port
     let line = turbo_exclusion("the PORT_ variables", "!PORT_*", "globalPassThroughEnv");
 
     assert_says_about_turbo(&procly, &main, &line);
+}
+
+#[test]
+fn a_group_whose_services_got_no_port_keeps_the_advice_when_no_wildcard_lists_their_variables() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", r#"{"globalPassThroughEnv": ["CI", "!PORT_*"]}"#));
+    let main = repository(&procly, &files);
+
+    assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
 }
 
 #[test]
