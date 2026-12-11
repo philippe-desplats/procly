@@ -2428,6 +2428,43 @@ fn two_packages_with_the_same_port_in_their_env_example_are_named_with_both_file
     // The proposed ports stay as the files state them.
     assert_eq!(run_and_port(&proposal, "api").1, Some(3000), "{proposal}");
     assert_eq!(run_and_port(&proposal, "web").1, Some(3000), "{proposal}");
+
+    let json = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&json);
+    assert_eq!(
+        shared_port_lines(&json),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&json)
+    );
+}
+
+#[test]
+fn a_covered_service_that_declares_no_port_shares_none_whatever_its_env_example_says() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    // Writes 2 ports, so its Service declares none and gets its port from its Lease.
+    files[2] = (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"dev": "a --port 4000 & b --port 4001"}}"#,
+    );
+    files.push(("apps/web/.env.example", "PORT=3000\n"));
+    files.push(("apps/api/.env.example", "PORT=3000\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    // The Group still names both files, since each package reads 3000 from its own.
+    assert_eq!(
+        group_warning(&output),
+        format!(
+            "procly: {GROUP_WARNING}, and api has port 3000 written in apps/api/.env.example, web has port 3000 \
+             written in apps/web/.env.example."
+        )
+    );
+    assert_eq!(run_and_port(&stdout(&output), "web").1, None);
+    assert_eq!(shared_port_lines(&output), Vec::<String>::new(), "{}", stderr(&output));
 }
 
 #[test]
