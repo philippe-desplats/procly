@@ -55,12 +55,12 @@ fn strict_tasks(command: &str) -> Vec<String> {
 }
 
 /// The task names among the arguments `arguments` of turbo: the words after `run` or `watch`, or from the first one as
-/// in `turbo dev`, up to the first option. Which options take the next word as their value is not known here, so no
-/// word behind an option is read as a task.
+/// in `turbo dev`, up to the first option after that. Which options take the next word as their value is not known here,
+/// so the word behind one is never taken for a task.
 fn named_tasks(arguments: &[String]) -> &[String] {
     let verb = arguments.iter().position(|word| word == "run" || word == "watch");
     let named = match verb {
-        // Only options may come before `run` or `watch`, behind a task either word is not one of them.
+        // `run` or `watch` starts the tasks when it comes first or behind options, not behind a task.
         Some(at) if at == 0 || arguments[0].starts_with('-') => &arguments[at + 1..],
         _ => arguments,
     };
@@ -282,6 +282,10 @@ mod tests {
             ("turbo dev lint --filter web", &["dev", "lint"]),
             ("turbo run dev lint --filter web", &["dev", "lint"]),
             ("turbo run dev --concurrency 20", &["dev"]),
+            (
+                "turbo run dev --concurrency 20 --output-logs new-only --ui stream",
+                &["dev"],
+            ),
             ("turbo run dev --profile out.json", &["dev"]),
             // What follows an option may be its value, so a task written there is not read.
             ("turbo run dev --parallel lint", &["dev"]),

@@ -146,7 +146,7 @@ The line names one entry and one variable, the first found, even when several ar
 A Group that does not run turbo gets no such line, nor does a Worktree with neither file, nor one whose file cannot be read or does not hold a JSON object, which never stops `init`. Neither does turbo in loose mode, which passes its tasks the whole environment: `"envMode": "loose"` at the top level of the file, or `--env-mode=loose` (or `--env-mode loose`) in the turbo command. Init changes neither file, see [the recipe for a turbo monorepo](configuration.md#a-turbo-monorepo). These limits remain:
 
 - A root script that reaches turbo through another script is not seen to run it.
-- A task written behind an option is not checked, and a command with no task before its first option gets no line.
+- A task written behind an option, as `lint` in `turbo run dev --filter web lint`, is not checked.
 - The line may show although turbo passes the variables when they are listed under the task of one package, such as `web#dev`, or in the `turbo.json` of a package, or when Turborepo 1 infers a mode that passes them, since init reads none of these.
 - Init applies a `!` entry to what any of the 4 keys lists. Whether Turborepo scopes it that way is not verified.
 

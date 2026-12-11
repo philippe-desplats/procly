@@ -1530,13 +1530,15 @@ fn turbo_exclusion(excluded: &str, entry: &str, key: &str) -> String {
     format!("{TURBO_LINE}turbo.json excludes {excluded} with \"{entry}\" in {key}, remove that entry.")
 }
 
-/// Runs init on the Worktree `main` and asserts that it says `line` on stderr and in the comment right above the Group,
-/// and that the proposal loads.
+/// Runs init on the Worktree `main` and asserts that `line` is the one thing it says about turbo, on stderr and in the
+/// comment right above the Group, and that the proposal loads.
 fn assert_says_about_turbo(procly: &Procly, main: &Path, line: &str) {
     let output = init(procly, main);
 
     let (notes, proposal) = (stderr(&output), stdout(&output));
     assert!(notes.contains(&format!("procly: the {line}\n")), "{line}\n{notes}");
+    assert_eq!(notes.matches(TURBO_LINE).count(), 1, "{notes}");
+    assert_eq!(proposal.matches(TURBO_LINE).count(), 1, "{proposal}");
     assert!(
         proposal.contains(&format!("\n# The {line}\n[services.dev]\n")),
         "{line}\n{proposal}"
