@@ -187,6 +187,45 @@ fn up_json_carries_every_lease_of_a_service_declaring_2_port_names() {
 }
 
 #[test]
+fn up_reports_the_port_a_running_service_was_probed_on_once_its_health_check_names_another() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (declared_http, declared_admin) = (free_port(), free_port());
+    let probing = |port_name: &str| {
+        format!(
+            "[services.multi]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {declared_http}, admin = {declared_admin} }}\nhealth = {{ port = '{port_name}' }}\n",
+            test_server().display()
+        )
+    };
+    write(&main, "procly.toml", &probing("http"));
+    let started = json_succeeded(&procly.procly_in(&main, &["up", "--json", "multi"]));
+    let leases = &started["services"][0]["ports"];
+    let leased_http = leases["http"].as_u64().expect("the http Lease");
+    let leased_admin = leases["admin"].as_u64().expect("the admin Lease");
+    assert_ne!(leased_http, leased_admin);
+    assert_eq!(started["services"][0]["port"], json!(leased_http));
+
+    // Read now, the declaration would probe `admin`. The Service that runs was probed on `http`.
+    write(&main, "procly.toml", &probing("admin"));
+    let reused = json_succeeded(&procly.procly_in(&main, &["up", "--json", "multi"]));
+    let text = procly.procly_in(&main, &["up", "multi"]);
+
+    let row = &reused["services"][0];
+    assert_eq!(row["outcome"], json!("reused"));
+    assert_eq!(row["port"], json!(leased_http));
+    assert_eq!(row["url"], json!(format!("http://localhost:{leased_http}")));
+    // `admin` has a URL only once the health check names it, so the new declaration was read.
+    assert_eq!(row["urls"]["admin"], json!(format!("http://localhost:{leased_admin}")));
+    assert_success(&text);
+    assert_eq!(
+        stdout(&text),
+        format!(
+            "multi reused http://localhost:{leased_http} port {leased_http}, http://localhost:{leased_admin} port {leased_admin}\n"
+        )
+    );
+}
+
+#[test]
 fn up_json_lists_what_the_service_needs_in_the_order_it_came_up() {
     let procly = Procly::new();
     let main = git_repository(procly.scratch(), "app");
