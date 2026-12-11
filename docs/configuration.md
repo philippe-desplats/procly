@@ -109,7 +109,7 @@ The directory of a Process service is where the `cd` or `pushd` commands at the 
 
 ## Groups
 
-A Group is a Process service that covers other Services. It runs one command, usually the monorepo-wide dev command, as one unit, so a team can adopt Procly without splitting that command into one per app. The Services it covers stay declared with their own Port names, Derived variables and health settings, which is where the Group takes its Leases and variables from.
+A Group is a Process service that covers other Services. It runs one command, usually the monorepo-wide dev command, as one unit, so a team can adopt Procly without splitting that command into one per Service. The Services it covers stay declared with their own Port names, Derived variables and health settings, which is where the Group takes its Leases and variables from.
 
 ```toml
 [services.web]
@@ -140,7 +140,7 @@ procly: service dev listens on ports other than the Leases of the Services it co
 
 `procly env dev` prints the same variables without starting anything.
 
-A limit of Groups: Procly cannot tell which covered Service listens on which Lease. The Group runs one command, and a covered Service declares no command, directory or process of its own, so the processes of the tree that listen cannot be attributed to a covered Service, other than by the port it declares. If 2 covered Services listen each on the Lease of the other, for instance because each app reads its port from its own `.env` file where the ports are swapped, the Group is healthy, since every Lease is listened on by its tree, and `up` reports for each covered Service the Lease it was granted, not the port it listens on. Have each app read its port from `PORT_<SERVICE>_<NAME>`, which the Group injects, rather than from a file of its own, and check the URLs `procly up` prints when the declared ports change.
+A limit of Groups: Procly cannot tell which covered Service listens on which Lease. The Group runs one command, and a covered Service declares no command, directory or process of its own, so the processes of the tree that listen cannot be attributed to a covered Service, other than by the port it declares. If 2 covered Services listen each on the Lease of the other, for instance because each Service reads its port from its own `.env` file where the ports are swapped, the Group is healthy, since every Lease is listened on by its tree, and `up` reports for each covered Service the Lease it was granted, not the port it listens on. Have each Service read its port from `PORT_<SERVICE>_<NAME>`, which the Group injects, rather than from a file of its own, and check the URLs `procly up` prints when the declared ports change.
 
 A Group and the Services it covers never run side by side in one Worktree:
 
@@ -154,19 +154,19 @@ A Group and the Services it covers never run side by side in one Worktree:
 
 `up dev` starts what `dev` needs and what the Services it covers need, but not the covered Services. A need that points to a Service of the same Group is the Group itself, and a Service outside the Group that needs a covered Service starts the Group instead, since a Group never starts over a covered Service that runs alone. A Group refuses `ports`, `env`, and the `health` keys `port`, `path` and `status`, which are the ones of the Services it covers, and `health.timeout` is its own. It does not need a Service it covers, and it covers at least 1 Service, each one a declared Process service that is not itself a Group, and no Service is covered by 2 Groups. The Leases of a covered Service count as used as long as its Group runs, and are dated again when it ends.
 
-### A Group whose apps read their port from a file
+### A Group whose Services read their port from a file
 
-An app that reads its port from a file of its own, such as `PORT=3001` in its `.env`, listens on that port in every Worktree. In the Main worktree that is its Lease. In a secondary Worktree the Lease is another port, the Group fails at once with a Port mismatch, and 2 Worktrees running the Group would fight over the same port. Pick one of these:
+A Service that reads its port from a file of its own, such as `PORT=3001` in its `.env`, listens on that port in every Worktree. In the Main worktree that is its Lease. In a secondary Worktree the Lease is another port, the Group fails at once with a Port mismatch, and 2 Worktrees running the Group would fight over the same port. Pick one of these:
 
-- Have each app read its Lease from `PORT_<SERVICE>_<NAME>`, which the Group injects, such as `PORT_WEB_HTTP`, and fall back to its own file when the variable is unset. With Next.js, `next dev --port ${PORT_WEB_HTTP:-3001}` in the `dev` script of `web`.
+- Have each Service read its Lease from `PORT_<SERVICE>_<NAME>`, which the Group injects, such as `PORT_WEB_HTTP`, and fall back to its own file when the variable is unset. With Next.js, `next dev --port ${PORT_WEB_HTTP:-3001}` in the `dev` script of `web`.
 - When the task runner filters the environment, let those variables through. With Turborepo, follow [the recipe for a turbo monorepo](#a-turbo-monorepo).
 - Or start the Services one by one, `procly up api` then `procly up web`. Each one then gets `PORT` on its own, the variable most dev servers already read.
 
-`procly init` says so above the Group it proposes, and names on stderr the apps whose port it sees written in their `dev` script or in a `.env.example`. For a Group over turbo it also says when `turbo.json` does not pass `PORT_*` through, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
+`procly init` says so above the Group it proposes, and names on stderr the Services whose port it sees written in their `dev` script or in a `.env.example`. For a Group over turbo it also says when `turbo.json` does not pass `PORT_*` through, see [Proposing a configuration](init.md#the-root-script-of-a-monorepo).
 
 #### A turbo monorepo
 
-Turborepo in strict mode passes a task only the variables its `turbo.json` lists, and an app that reads `PORT` does not read `PORT_API_HTTP`. These 3 changes let 2 Worktrees run the Group side by side, here for the apps `api` and `web`:
+Turborepo in strict mode passes a task only the variables its `turbo.json` lists, and a Service that reads `PORT` does not read `PORT_API_HTTP`. These 3 changes let 2 Worktrees run the Group side by side, here for the Services `api` and `web`:
 
 ```diff
  turbo.json
@@ -182,7 +182,7 @@ Turborepo in strict mode passes a task only the variables its `turbo.json` lists
 
 List `PORT_*` under `globalPassThroughEnv`, or the `passThroughEnv` of the task, rather than under `globalEnv` or `env`. Turborepo documents that [passthrough values do not contribute to hashes for caching](https://turborepo.dev/docs/reference/configuration#globalpassthroughenv), while those 2 other keys do. A port does not change what a task builds, so a Worktree with other ports has no reason to miss the cache.
 
-Each script gives its app the Lease of its Service as the `PORT` it reads. When `PORT_API_HTTP` is unset, as under `procly up api`, which sets `PORT` itself, the script passes on the `PORT` it was given. Run outside Procly with no `PORT` in the shell, it sets `PORT` to an empty value, so check that the app then still reads its own file.
+Each script gives its package the Lease of its Service as the `PORT` it reads. When `PORT_API_HTTP` is unset, as under `procly up api`, which sets `PORT` itself, the script passes on the `PORT` it was given. Run outside Procly with no `PORT` in the shell, it sets `PORT` to an empty value, so check that the package then still reads its own file.
 
 ## `procly up` without arguments
 
@@ -512,7 +512,7 @@ env = { CACHE_PORT = "{services.cache.ports.redis}" }
 REDIS_URL = "{services.cache.resources.main.url}"
 ```
 
-Indexes are handed out on first use and stored in `indexes.json` of the state directory, so a Worktree keeps its index across restarts of the Service and of the Daemon, in `procly env`, the Env file and `procly up` alike. Each resource of a Service has an index of its own, numbered in the alphabetical order of the resource keys. The Main worktree has the lowest ones, whichever Worktree asks first, so an app that never picks a database reads the one it always did. An index is never given back, also when its Worktree is removed: in v0.1 Redis indexes are never released, and a collection of the indexes of removed Worktrees is planned for v0.2.
+Indexes are handed out on first use and stored in `indexes.json` of the state directory, so a Worktree keeps its index across restarts of the Service and of the Daemon, in `procly env`, the Env file and `procly up` alike. Each resource of a Service has an index of its own, numbered in the alphabetical order of the resource keys. The Main worktree has the lowest ones, whichever Worktree asks first, so a Service that never picks a database reads the one it always did. An index is never given back, also when its Worktree is removed: in v0.1 Redis indexes are never released, and a collection of the indexes of removed Worktrees is planned for v0.2.
 
 When every index is taken, `procly env` and `procly up` exit with 125 and tell the way out, and the Worktrees that have an index keep it:
 
@@ -565,7 +565,7 @@ Procly also sets `PROCLY=1` and `PROCLY_SERVICE`, the name of the Service, so th
 
 Once something answers on the Lease the health check probes, or once the health timeout has passed, Procly reads the TCP ports the process tree of the Service listens on, that is every process of its session: the process group of its leader and those of the tasks it started in groups of their own. A process that left the session with `setsid` is not part of the Service. A Service that an older Daemon started is read through the process group of its leader only. When it listens on none of its Leases and on another port, `up` stops its process tree and exits with 4, a Port mismatch naming the port it listened on.
 
-When the Lease the health check probes differs from the port its Port name declares, Procly also reads those ports while it waits for the health check, at most every 250 ms. As soon as the tree listens on that declared port, the one of the health check of the Service or of a Service its Group covers, and not on the Lease of that Service, `up` and `restart` stop it and exit with 4 rather than at the end of the health timeout: the app read its port from a file of its own, or ignored `PORT`. For a Group, Procly first keeps reading for up to 10 s, whatever is left of the health timeout, until each Service it covers has listened on a port of its own, so that apps that bind a few seconds apart are all named with their ports. A covered Service still on no port of its own then is told as `api did not listen on a port of its own within 10 s, its Lease is port 24000`. The same wait follows a Port mismatch of a Group seen once something answers on its Leases or at the end of its health timeout, so `up` and `restart` report it up to 10 s later. A Service alone is reported at once. A port the tree opens early that is not the declared health port, such as a debugger or a fixed HMR port, decides nothing, and neither does a declared port that is the Lease of any Service of the Worktree. Where each health Lease is its declared port, as in the Main worktree unless that port was held when the Lease was granted, nothing is read early.
+When the Lease the health check probes differs from the port its Port name declares, Procly also reads those ports while it waits for the health check, at most every 250 ms. As soon as the tree listens on that declared port, the one of the health check of the Service or of a Service its Group covers, and not on the Lease of that Service, `up` and `restart` stop it and exit with 4 rather than at the end of the health timeout: the Service read its port from a file of its own, or ignored `PORT`. For a Group, Procly first keeps reading for up to 10 s, whatever is left of the health timeout, until each Service it covers has listened on a port of its own, so that Services that bind a few seconds apart are all named with their ports. A covered Service still on no port of its own then is told as `api did not listen on a port of its own within 10 s, its Lease is port 24000`. The same wait follows a Port mismatch of a Group seen once something answers on its Leases or at the end of its health timeout, so `up` and `restart` report it up to 10 s later. A Service alone is reported at once. A port the tree opens early that is not the declared health port, such as a debugger or a fixed HMR port, decides nothing, and neither does a declared port that is the Lease of any Service of the Worktree. Where each health Lease is its declared port, as in the Main worktree unless that port was held when the Lease was granted, nothing is read early.
 
 ### What `procly up` prints
 

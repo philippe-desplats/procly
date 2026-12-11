@@ -1096,7 +1096,7 @@ fn is_resource_name(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Long enough for a dev server compiling a large app on its first start.
+/// Long enough for a dev server compiling a large package on its first start.
 fn default_health_timeout() -> Duration {
     Duration::from_mins(1)
 }
