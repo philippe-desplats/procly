@@ -1297,6 +1297,9 @@ fn a_turbo_json_that_drops_the_port_variables_is_said_on_stderr_and_above_the_gr
     assert_loads(&procly, &main, "dev");
 }
 
+/// How every line about the file of turbo starts, whatever drops the port variables.
+const TURBO_LINE: &str = "Group dev runs turbo, and ";
+
 /// Runs init on a turbo monorepo whose root `dev` script is `script`, with the `extra` files, asserts it proposed the
 /// Group, and tells whether it says the port variables are dropped, on stderr and in the proposal alike.
 fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
@@ -1307,9 +1310,9 @@ fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
 
     let (notes, proposal) = (stderr(&output), stdout(&output));
     assert!(proposal.contains("[services.dev]"), "{script}: {proposal}");
-    let on_stderr = notes.contains("through to its tasks");
+    let on_stderr = notes.contains(TURBO_LINE);
     assert_eq!(
-        proposal.contains("through to its tasks"),
+        proposal.contains(TURBO_LINE),
         on_stderr,
         "{script} {extra:?}: {notes}\n{proposal}"
     );
@@ -1521,6 +1524,123 @@ fn an_entry_that_starts_with_a_bang_takes_out_what_it_matches() {
     assert!(!says_dropped_without_ports(others), "{others}");
 }
 
+/// What stderr and the comment above the Group say when the `!` entry `entry`, listed under `key`, takes `excluded`
+/// out, after `the ` or `The `.
+fn turbo_exclusion(excluded: &str, entry: &str, key: &str) -> String {
+    format!("{TURBO_LINE}turbo.json excludes {excluded} with \"{entry}\" in {key}, remove that entry.")
+}
+
+/// Runs init on the Worktree `main` and asserts that it says `line` on stderr and in the comment right above the Group,
+/// and that the proposal loads.
+fn assert_says_about_turbo(procly: &Procly, main: &Path, line: &str) {
+    let output = init(procly, main);
+
+    let (notes, proposal) = (stderr(&output), stdout(&output));
+    assert!(notes.contains(&format!("procly: the {line}\n")), "{line}\n{notes}");
+    assert!(
+        proposal.contains(&format!("\n# The {line}\n[services.dev]\n")),
+        "{line}\n{proposal}"
+    );
+    assert_loads(procly, main, "dev");
+}
+
+#[test]
+fn a_bang_entry_that_takes_out_a_port_variable_is_named_with_its_key() {
+    for (script, config, excluded, entry, key) in [
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_WEB_HTTP"]}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_HTTP",
+            "globalPassThroughEnv",
+        ),
+        (
+            "turbo run dev",
+            r#"{"globalEnv": ["*", "!PORT_WEB_*"]}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_*",
+            "globalEnv",
+        ),
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["*"], "tasks": {"dev": {"passThroughEnv": ["!PORT_API_HTTP"]}}}"#,
+            "PORT_API_HTTP",
+            "!PORT_API_HTTP",
+            "tasks.dev.passThroughEnv",
+        ),
+        // The entry takes out the 2 variables, and the first one is named.
+        (
+            "turbo run dev",
+            r#"{"pipeline": {"dev": {"env": ["PORT_*", "!PORT_*"]}}}"#,
+            "PORT_API_HTTP",
+            "!PORT_*",
+            "pipeline.dev.env",
+        ),
+        // Behind a task that gets them all.
+        (
+            "turbo run dev lint",
+            r#"{"globalPassThroughEnv": ["PORT_*"], "tasks": {"lint": {"env": ["!PORT_WEB_HTTP"]}}}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_HTTP",
+            "tasks.lint.env",
+        ),
+        // `PORT_API_HTTP` is only missing, and adding `PORT_*` would still leave `PORT_WEB_HTTP` out.
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["CI", "!PORT_WEB_HTTP"]}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_HTTP",
+            "globalPassThroughEnv",
+        ),
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, script, &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_exclusion(excluded, entry, key));
+    }
+}
+
+#[test]
+fn a_bang_entry_that_takes_out_no_variable_of_the_tasks_run_leaves_the_advice() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_ADMIN_*"]}"#,
+        r#"{"globalPassThroughEnv": ["CI"], "tasks": {"build": {"env": ["!PORT_*"]}}}"#,
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
+    }
+}
+
+#[test]
+fn a_group_whose_services_got_no_port_names_the_bang_entry_that_takes_every_port_variable_out() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", r#"{"globalPassThroughEnv": ["*", "!PORT_*"]}"#));
+    let main = repository(&procly, &files);
+
+    let line = turbo_exclusion("the PORT_ variables", "!PORT_*", "globalPassThroughEnv");
+
+    assert_says_about_turbo(&procly, &main, &line);
+}
+
+#[test]
+fn a_line_break_in_a_task_does_not_break_the_line_that_names_its_key() {
+    let procly = Procly::new();
+    // A carriage return alone does not end a line of the comment, and TOML refuses it there.
+    let main = turbo_monorepo(
+        &procly,
+        "turbo run 'de\\rv'",
+        &[(
+            "turbo.json",
+            r#"{"globalEnv": ["*"], "tasks": {"de\rv": {"env": ["!PORT_WEB_HTTP"]}}}"#,
+        )],
+    );
+
+    let line = turbo_exclusion("PORT_WEB_HTTP", "!PORT_WEB_HTTP", "tasks.de v.env");
+
+    assert_says_about_turbo(&procly, &main, &line);
+}
+
 #[test]
 fn a_turbo_json_in_loose_mode_gets_no_line() {
     let loose = r#"{"envMode": "loose", "globalPassThroughEnv": ["CI"]}"#;
@@ -1576,7 +1696,7 @@ fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group()
 
     let output = init(&procly, &main);
 
-    assert!(!stderr(&output).contains("through to its tasks"), "{}", stderr(&output));
+    assert!(!stderr(&output).contains(TURBO_LINE), "{}", stderr(&output));
     let environment = procly.procly_in(&main, &["env", "dev"]);
     assert_success(&environment);
     assert!(
@@ -1594,7 +1714,7 @@ fn says_dropped_without_ports(config: &str) -> bool {
     files.push(("turbo.json", config));
     let main = repository(&procly, &files);
 
-    stderr(&init(&procly, &main)).contains("through to its tasks")
+    stderr(&init(&procly, &main)).contains(TURBO_LINE)
 }
 
 #[test]

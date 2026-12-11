@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::group;
+use super::{group, single_line};
 use crate::guard::PACKAGE_MANAGERS;
 use crate::ports::COVERED_PREFIX;
 use crate::shell;
@@ -111,41 +111,90 @@ fn passes(config: &Value, tasks: &[String], variables: &[String]) -> bool {
     tasks.iter().all(|task| passes_to(config, task, variables))
 }
 
-/// Whether `config` passes the port variables `variables` to the task `task`: every one is matched by an entry listed
-/// globally, or for that task, under `tasks` as Turborepo 2 names the table, or `pipeline` as Turborepo 1 does, and by
-/// none of the negations among those entries.
-fn passes_to(config: &Value, task: &str, variables: &[String]) -> bool {
+/// An entry of a list of variables in the configuration of turbo.
+struct Entry<'a> {
+    /// The key that lists it, as `globalEnv` or `tasks.dev.env`.
+    key: String,
+    pattern: &'a str,
+}
+
+/// The entries that count for the task `task`: the global ones, then those listed for that task, under `tasks` as
+/// Turborepo 2 names the table, or `pipeline` as Turborepo 1 does.
+fn entries<'a>(config: &'a Value, task: &str) -> Vec<Entry<'a>> {
+    let global = ["globalPassThroughEnv", "globalEnv"]
+        .into_iter()
+        .map(|key| (key.to_owned(), config.get(key)));
     let own = ["tasks", "pipeline"].into_iter().flat_map(|table| {
         let entry = config.get(table).and_then(|table| table.get(task));
         ["passThroughEnv", "env"]
             .into_iter()
-            .map(move |key| entry.and_then(|entry| entry.get(key)))
+            .map(move |key| (format!("{table}.{task}.{key}"), entry.and_then(|entry| entry.get(key))))
     });
-    let listed: Vec<&str> = ["globalPassThroughEnv", "globalEnv"]
-        .into_iter()
-        .map(|key| config.get(key))
+    global
         .chain(own)
-        .filter_map(|list| list.and_then(Value::as_array))
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    // An entry that starts with `!` takes out what it matches, whatever includes it.
-    let taken_out = |name: &str| {
-        listed
-            .iter()
-            .filter_map(|entry| entry.strip_prefix('!'))
-            .any(|pattern| matches_pattern(pattern, name))
-    };
+        .flat_map(|(key, list)| {
+            list.and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |pattern| Entry {
+                    key: key.clone(),
+                    pattern,
+                })
+        })
+        .collect()
+}
+
+/// The first of `entries` that takes `name` out: an entry that starts with `!` takes out what it matches, whatever
+/// includes it.
+fn taking_out<'e, 'a>(entries: &'e [Entry<'a>], name: &str) -> Option<&'e Entry<'a>> {
+    entries.iter().find(|entry| {
+        entry
+            .pattern
+            .strip_prefix('!')
+            .is_some_and(|pattern| matches_pattern(pattern, name))
+    })
+}
+
+/// Whether `config` passes the port variables `variables` to the task `task`: every one is matched by an entry that
+/// counts for that task, and taken out by none.
+fn passes_to(config: &Value, task: &str, variables: &[String]) -> bool {
+    let entries = entries(config, task);
     // A Group whose covered Services got no port has no variable to match yet, only a wildcard can cover the ones declared later.
     if variables.is_empty() {
-        return !taken_out(COVERED_PREFIX)
-            && listed.iter().any(|entry| {
-                entry.ends_with('*') && (entry.starts_with(COVERED_PREFIX) || matches_pattern(entry, COVERED_PREFIX))
+        return taking_out(&entries, COVERED_PREFIX).is_none()
+            && entries.iter().any(|Entry { pattern, .. }| {
+                pattern.ends_with('*')
+                    && (pattern.starts_with(COVERED_PREFIX) || matches_pattern(pattern, COVERED_PREFIX))
             });
     }
-    variables
-        .iter()
-        .all(|variable| !taken_out(variable) && listed.iter().any(|entry| matches_pattern(entry, variable)))
+    variables.iter().all(|variable| {
+        taking_out(&entries, variable).is_none() && entries.iter().any(|entry| matches_pattern(entry.pattern, variable))
+    })
+}
+
+/// What the line says of the first `!` entry that takes one of the port variables `variables` out of one of the tasks
+/// `tasks`, after the name of the file. `None` when no entry takes one out.
+fn exclusion(config: &Value, tasks: &[String], variables: &[String]) -> Option<String> {
+    // Without a port there is no variable to name, only the prefix of all those declared later.
+    let prefix = [COVERED_PREFIX.to_owned()];
+    let names = if variables.is_empty() { &prefix } else { variables };
+    tasks.iter().find_map(|task| {
+        let entries = entries(config, task);
+        names.iter().find_map(|name| {
+            let entry = taking_out(&entries, name)?;
+            let excluded = if variables.is_empty() {
+                format!("the {COVERED_PREFIX} variables")
+            } else {
+                name.clone()
+            };
+            // The key holds the name of a task, which may hold any character.
+            let (pattern, key) = (entry.pattern, single_line(&entry.key));
+            Some(format!(
+                "excludes {excluded} with \"{pattern}\" in {key}, remove that entry."
+            ))
+        })
+    })
 }
 
 /// `text` without the `//` and `/* */` comments outside its strings, each one replaced by a space. A block comment that
@@ -200,8 +249,9 @@ fn read_config(worktree: &Path) -> Option<(&'static str, Value)> {
 }
 
 /// The sentence that says the configuration of turbo drops the port variables `variables` of the Group `group`, which
-/// runs the command line `command`. `None` when it passes them through, by its lists or by its loose mode, when the
-/// Group does not run turbo in strict mode, and when no configuration of turbo reads.
+/// runs the command line `command`, and what to change in it: remove the `!` entry that takes one out, else list
+/// `PORT_*`. `None` when it passes them through, by its lists or by its loose mode, when the Group does not run turbo in
+/// strict mode, when no task is read from the command, and when no configuration of turbo reads.
 pub(super) fn dropped_ports(worktree: &Path, group: &str, command: &str, variables: &[String]) -> Option<String> {
     let tasks = strict_tasks(command);
     if tasks.is_empty() {
@@ -212,12 +262,13 @@ pub(super) fn dropped_ports(worktree: &Path, group: &str, command: &str, variabl
     if config.get("envMode").and_then(Value::as_str) == Some(LOOSE) {
         return None;
     }
-    (!passes(&config, &tasks, variables)).then(|| {
-        format!(
-            "Group {group} runs turbo, and {file} does not pass PORT_* through to its tasks, add \"PORT_*\" to \
-             globalPassThroughEnv in {file}."
-        )
-    })
+    if passes(&config, &tasks, variables) {
+        return None;
+    }
+    let problem = exclusion(&config, &tasks, variables).unwrap_or_else(|| {
+        format!("does not pass PORT_* through to its tasks, add \"PORT_*\" to globalPassThroughEnv in {file}.")
+    });
+    Some(format!("Group {group} runs turbo, and {file} {problem}"))
 }
 
 #[cfg(test)]
