@@ -72,7 +72,7 @@ A port below 1024 and any other way of writing a port are not read from a script
 
 ### Ports named in a `.env.example`
 
-When the `dev` script of a package writes no port as above, init reads the `PORT` key of the `.env.example` of that package. Its number becomes the declared port of the Service, under the Port name `http`, even when the script serves HTTPS: name it `https` yourself for such a server. The script is not rewritten, and a comment above the table of the Service says where the number comes from:
+When the `dev` script of a package writes no port as above, init reads the `PORT` key of the `.env.example` of that package. When the file assigns `PORT` several times, the last assignment that is a port number counts, as a dotenv loader keeps the last one. Its number becomes the declared port of the Service, under the Port name `http`, even when the script serves HTTPS: name it `https` yourself for such a server. The script is not rewritten, and a comment above the table of the Service says where the number comes from:
 
 ```toml
 # port 3333 read from apps/api/.env.example
@@ -93,6 +93,16 @@ procly: the Service two has no port: its dev script writes several different one
 ```
 
 To declare one, add `ports = { http = <port> }`, with the placeholder where the script reads its port if the Service does not read `PORT`, so that parallel Worktrees do not share it.
+
+### Services that declare the same port
+
+The Main worktree keeps the declared ports, so 2 Services cannot both bind the same one there. When several package Services are proposed with the same port, whether it was read from a `dev` script or from a `.env.example`, and whether a Group covers them or not, stderr names them, with `--json` too, and the file each read the port from, one line per port:
+
+```text
+procly: api and web both declare port 3000 (apps/api/.env.example, apps/web/package.json), the Main worktree can bind it only once
+```
+
+The proposal carries the same sentence as a comment above the first of those Services. The ports are proposed as the files state them, so change one before you start the Services. A Service proposed with no port is not counted, and neither is a Compose service.
 
 ### The root script of a monorepo
 

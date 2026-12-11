@@ -2370,3 +2370,268 @@ fn a_line_break_in_the_name_of_a_compose_service_does_not_end_its_comment() {
     );
     assert_loads(&procly, &main, "db--services-injected--run");
 }
+
+#[test]
+fn the_last_port_of_an_env_example_is_taken_as_a_dotenv_loader_would() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\nPORT=3001\n"),
+            // A later assignment that is no port number does not hide the one before it.
+            ("web", "vite", "PORT=4000\nPORT=4001\nPORT=${WEB_PORT}\n"),
+        ],
+    );
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3001), "{proposal}");
+    assert_comment_above(&proposal, "api", "# port 3001 read from apps/api/.env.example");
+    assert_eq!(run_and_port(&proposal, "web").1, Some(4001), "{proposal}");
+}
+
+/// The lines of stderr that name the Services declaring the same port.
+fn shared_port_lines(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("declare port"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn two_packages_with_the_same_port_in_their_env_example_are_named_with_both_files() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[("web", "vite", "PORT=3000\n"), ("api", "node ace serve", "PORT=3000\n")],
+    );
+
+    let output = init(&procly, &main);
+
+    let line = "api and web both declare port 3000 (apps/api/.env.example, apps/web/.env.example), the Main worktree can \
+                bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&output)
+    );
+    let proposal = stdout(&output);
+    // Under the comment the Service already has, and above no other Service.
+    assert_comment_above(
+        &proposal,
+        "api",
+        &format!("# port 3000 read from apps/api/.env.example\n# {line}"),
+    );
+    assert_eq!(proposal.matches(line).count(), 1, "{proposal}");
+    // The proposed ports stay as the files state them.
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3000), "{proposal}");
+    assert_eq!(run_and_port(&proposal, "web").1, Some(3000), "{proposal}");
+
+    let json = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&json);
+    assert_eq!(
+        shared_port_lines(&json),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&json)
+    );
+}
+
+#[test]
+fn a_covered_service_that_declares_no_port_shares_none_whatever_its_env_example_says() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    // Writes 2 ports, so its Service declares none and gets its port from its Lease.
+    files[2] = (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"dev": "a --port 4000 & b --port 4001"}}"#,
+    );
+    files.push(("apps/web/.env.example", "PORT=3000\n"));
+    files.push(("apps/api/.env.example", "PORT=3000\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    // The Group still names both files, since each package reads 3000 from its own.
+    assert_eq!(
+        group_warning(&output),
+        format!(
+            "procly: {GROUP_WARNING}, and api has port 3000 written in apps/api/.env.example, web has port 3000 \
+             written in apps/web/.env.example."
+        )
+    );
+    assert_eq!(run_and_port(&stdout(&output), "web").1, None);
+    assert_eq!(shared_port_lines(&output), Vec::<String>::new(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_port_of_a_dev_script_equal_to_one_of_an_env_example_is_named_with_its_package_json() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\n"),
+            // The script wins over the example, so the file named is the one the port was read from.
+            ("web", "next dev --port 3000", "PORT=4000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (apps/api/.env.example, apps/web/package.json), the Main \
+             worktree can bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn each_port_declared_several_times_gets_one_line_naming_all_its_services() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("a", "vite --port 5000", ""),
+            ("b", "vite", "PORT=3000\n"),
+            ("c", "vite", "PORT=5000\n"),
+            ("d", "vite --port=3000", ""),
+            ("e", "vite", "PORT=5000\n"),
+            ("f", "vite", "PORT=6000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    let low = "b and d both declare port 3000 (apps/b/.env.example, apps/d/package.json), the Main worktree can bind \
+               it only once";
+    let high = "a, c and e all declare port 5000 (apps/a/package.json, apps/c/.env.example, apps/e/.env.example), the \
+                Main worktree can bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {low}"), format!("procly: {high}")],
+        "{}",
+        stderr(&output)
+    );
+    let proposal = stdout(&output);
+    assert_comment_above(&proposal, "a", &format!("# {high}"));
+    assert_comment_above(
+        &proposal,
+        "b",
+        &format!("# port 3000 read from apps/b/.env.example\n# {low}"),
+    );
+}
+
+#[test]
+fn distinct_ports_get_no_line_about_a_shared_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\n"),
+            ("web", "next dev --port 3001", "PORT=3000\n"),
+            // Writes 2 ports, so it declares none, whatever its example says.
+            ("two", "a --port 4000 & b --port 4001", "PORT=3000\n"),
+            // No port at all.
+            ("worker", "node worker.js", ""),
+            ("queue", "node queue.js", ""),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(shared_port_lines(&output), Vec::<String>::new(), "{}", stderr(&output));
+    assert!(!stdout(&output).contains("declare port"), "{}", stdout(&output));
+}
+
+#[test]
+fn two_services_a_group_covers_with_the_same_port_are_named_too() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("apps/api/.env.example", "PORT=3000\n"));
+    // The last assignment is the one both the Service and the Group read.
+    files.push(("apps/web/.env.example", "PORT=3001\nPORT=3000\n"));
+    // A Compose service on the same port is not a package Service.
+    files.push((
+        "compose.yaml",
+        "services:\n  queue:\n    image: acme/queue\n    ports:\n      - '3000:3000'\n",
+    ));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (apps/api/.env.example, apps/web/.env.example), the Main \
+             worktree can bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        group_warning(&output),
+        format!(
+            "procly: {GROUP_WARNING}, and api has port 3000 written in apps/api/.env.example, web has port 3000 \
+             written in apps/web/.env.example."
+        )
+    );
+    assert_loads(&procly, &main, "api");
+}
+
+#[test]
+fn packages_below_a_root_without_a_package_json_that_share_a_port_are_named() {
+    let procly = Procly::new();
+    let main = tracked_repository(
+        &procly,
+        &[
+            (
+                "api/package.json",
+                r#"{"name": "api", "scripts": {"dev": "vite --port 3000"}}"#,
+            ),
+            ("web/package.json", r#"{"name": "web", "scripts": {"dev": "vite"}}"#),
+            ("web/.env.example", "PORT=3000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (api/package.json, web/.env.example), the Main worktree can \
+             bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_line_about_a_shared_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[("api", "vite --port 3000", ""), ("web", "vite --port 3000", "")],
+    );
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let output = init(&procly, &main);
+
+    let line = "api and web both declare port 3000 (apps/a b/package.json, apps/web/package.json), the Main worktree \
+                can bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&output)
+    );
+    assert_comment_above(&stdout(&output), "api", &format!("# {line}"));
+    assert_loads(&procly, &main, "api");
+}
