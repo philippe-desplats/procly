@@ -2575,3 +2575,26 @@ fn packages_below_a_root_without_a_package_json_that_share_a_port_are_named() {
         stderr(&output)
     );
 }
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_line_about_a_shared_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[("api", "vite --port 3000", ""), ("web", "vite --port 3000", "")],
+    );
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let output = init(&procly, &main);
+
+    let line = "api and web both declare port 3000 (apps/a b/package.json, apps/web/package.json), the Main worktree \
+                can bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&output)
+    );
+    assert_comment_above(&stdout(&output), "api", &format!("# {line}"));
+    assert_loads(&procly, &main, "api");
+}
