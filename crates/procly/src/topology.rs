@@ -69,23 +69,14 @@ impl Topology {
 /// A directory inside a Repository but in no Worktree, a git directory or a bare Repository, is an error:
 /// [`TopologyError::NotInWorktree`].
 pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
-    // `git rev-parse` has no NUL-separated output, so a path holding a line break is only told apart from the next one
-    // when its position is known. `--show-cdup` comes first, and what it prints holds only `../` segments, an empty
-    // line at the root of the Worktree, so the first line break ends it whatever the paths hold. Everything after it is
-    // the common directory, whole. Inside a `.git` directory and in a bare Repository `--show-cdup` prints no line at
-    // all, and the first line is then the start of an absolute path, which never matches.
-    let args = ["--show-cdup", "--path-format=absolute", "--git-common-dir"];
-    let output = match rev_parse(dir, &args) {
+    let options = ["--show-cdup", "--path-format=absolute", "--git-common-dir"];
+    let output = match rev_parse(dir, &options) {
         Ok(output) => output,
         Err(TopologyError::NotARepository { .. }) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let (cdup, git_common_dir) = output
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map(|line_break| (&output[..line_break], &output[line_break + 1..]))
-        .filter(|(cdup, _)| is_cdup(cdup))
-        .ok_or_else(|| TopologyError::NotInWorktree { dir: dir.to_owned() })?;
+    let (cdup, git_common_dir) =
+        split_cdup(&output).ok_or_else(|| TopologyError::NotInWorktree { dir: dir.to_owned() })?;
     let git_common_dir = canonicalize(Path::new(OsStr::from_bytes(git_common_dir)))?;
     let toplevel = canonicalize(&dir.join(OsStr::from_bytes(cdup)))?;
     let worktree = worktrees(&git_common_dir)?
@@ -101,6 +92,21 @@ pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
         git_common_dir,
         worktree,
     }))
+}
+
+/// The `--show-cdup` value and the common directory in the output of
+/// `git rev-parse --show-cdup --path-format=absolute --git-common-dir`, `None` when its first line is no `--show-cdup`
+/// value.
+///
+/// `git rev-parse` has no NUL-separated output, so a path holding a line break is only told apart from the next one
+/// when its position is known. `--show-cdup` comes first, and what it prints holds only `../` segments, an empty line
+/// at the root of the Worktree, so the first line break ends it whatever the paths hold. Everything after it is the
+/// common directory, whole. Inside a `.git` directory and in a bare Repository `--show-cdup` prints no line at all, and
+/// the first line is then the start of an absolute path, which never matches.
+fn split_cdup(output: &[u8]) -> Option<(&[u8], &[u8])> {
+    let line_break = output.iter().position(|byte| *byte == b'\n')?;
+    let (cdup, git_common_dir) = (&output[..line_break], &output[line_break + 1..]);
+    is_cdup(cdup).then_some((cdup, git_common_dir))
 }
 
 /// Whether `line` is what `git rev-parse --show-cdup` prints: `../` segments only, none at the root of a Worktree.
@@ -121,16 +127,11 @@ fn rev_parse(dir: &Path, options: &[&str]) -> Result<Vec<u8>, TopologyError> {
     Ok(output)
 }
 
-/// The absolute path `git rev-parse <option>` prints in `dir`, whole whatever its name holds.
-fn rev_parse_path(dir: &Path, option: &str) -> Result<PathBuf, TopologyError> {
-    let output = rev_parse(dir, &["--path-format=absolute", option])?;
-    Ok(PathBuf::from(OsStr::from_bytes(&output)))
-}
-
 /// The git directory private to the Worktree rooted at `worktree`: `.git/worktrees/<name>` for a linked Worktree,
 /// removed by git with the Worktree, and the `.git` directory itself for the Main worktree.
 pub(crate) fn git_dir(worktree: &Path) -> Result<PathBuf, TopologyError> {
-    canonicalize(&rev_parse_path(worktree, "--git-dir")?)
+    let output = rev_parse(worktree, &["--path-format=absolute", "--git-dir"])?;
+    canonicalize(Path::new(OsStr::from_bytes(&output)))
 }
 
 /// The branch checked out in the Worktree rooted at `worktree`, `None` on a detached `HEAD`.
@@ -482,6 +483,54 @@ mod tests {
                 assert!(!topology.worktree.main, "{dir:?} is a linked Worktree");
             }
         }
+    }
+
+    #[test]
+    fn the_output_of_rev_parse_is_split_after_a_first_line_that_is_a_cdup_value() {
+        type Split = Option<(&'static [u8], &'static [u8])>;
+        let cases: [(&[u8], Split); 14] = [
+            (b"\n/repo/.git", Some((b"", b"/repo/.git"))),
+            (b"../\n/repo/.git", Some((b"../", b"/repo/.git"))),
+            (b"../../\n/repo/.git", Some((b"../../", b"/repo/.git"))),
+            (b"..\n/repo/.git", None),
+            (b"../..\n/repo/.git", None),
+            (b"../.\n/repo/.git", None),
+            (b"/repo/.git\n/repo/.git", None),
+            (b"/repo/.git", None),
+            (b"", None),
+            (b"../", None),
+            (b"\n", Some((b"", b""))),
+            (b"\n/repo/a\nb/.git", Some((b"", b"/repo/a\nb/.git"))),
+            (b"../\n/repo/\n.git\n", Some((b"../", b"/repo/\n.git\n"))),
+            (b"a\n/\n../\n/repo/.git", None),
+        ];
+        for (output, expected) in cases {
+            assert_eq!(split_cdup(output), expected, "{:?}", String::from_utf8_lossy(output));
+        }
+    }
+
+    #[test]
+    fn a_directory_reached_through_a_symlink_resolves_to_the_worktree_it_leads_into() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = repository_named(scratch.path(), "repo", false);
+        let deep = root.join("x").join("y");
+        std::fs::create_dir_all(&deep).unwrap();
+        let outside = scratch.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let link = outside.join("link");
+        std::os::unix::fs::symlink(&deep, &link).unwrap();
+
+        let topology = resolve(&link)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{link:?} leads into a Worktree"));
+
+        assert_eq!(topology.worktree.path, root, "the root seen through {link:?}");
+        assert_eq!(
+            topology.git_common_dir,
+            root.join(".git"),
+            "the common directory seen through {link:?}"
+        );
+        assert!(topology.worktree.main, "{link:?} leads into the Main worktree");
     }
 
     #[test]
