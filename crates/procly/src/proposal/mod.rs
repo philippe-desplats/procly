@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::ansi;
+use crate::printable;
 use crate::topology::TopologyError;
 
 #[derive(Debug, thiserror::Error)]
@@ -211,7 +211,7 @@ fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
             .and_then(|name| comments.get(name));
         for comment in comment.into_iter().flat_map(|comment| comment.lines()) {
             text.push_str("# ");
-            text.push_str(&ansi::single_line(comment));
+            text.push_str(&printable::line(comment));
             text.push('\n');
         }
         text.push_str(line);
