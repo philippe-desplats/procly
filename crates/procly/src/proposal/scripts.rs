@@ -357,10 +357,11 @@ fn workspace_packages(worktree: &Path, root: &Value) -> Result<Vec<Package>, Pro
 /// The packages with a `dev` script whose `package.json` git tracks below the root of the Worktree, in the order of
 /// their directories.
 fn tracked_packages(worktree: &Path) -> Result<Vec<Package>, ProposalError> {
-    let manifests = topology::tracked(worktree, "*package.json").map_err(|source| ProposalError::Tracked {
-        dir: worktree.to_owned(),
-        source,
-    })?;
+    let manifests =
+        topology::tracked(worktree, &format!("*{PACKAGE_JSON}")).map_err(|source| ProposalError::Tracked {
+            dir: worktree.to_owned(),
+            source,
+        })?;
     let mut packages = Vec::new();
     for manifest in manifests {
         if manifest.file_name() != Some(OsStr::new(PACKAGE_JSON)) {
