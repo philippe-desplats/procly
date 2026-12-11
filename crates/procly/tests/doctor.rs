@@ -1013,7 +1013,8 @@ fn the_text_of_a_problem_gives_its_fix_and_the_exit_code_is_7() {
     assert!(text.contains("        fix: mv "), "{text}");
     assert!(text.contains("skipped orphans: "), "{text}");
     assert!(
-        stderr(&output).starts_with("procly: 1 check failed, the commands above fix them and doctor ran none"),
+        stderr(&output)
+            .starts_with("procly: 1 check failed, the commands above fix or diagnose them and doctor ran none"),
         "{}",
         stderr(&output)
     );
