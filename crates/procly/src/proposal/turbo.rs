@@ -7,33 +7,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::group;
-use crate::guard::{PACKAGE_MANAGERS, PACKAGE_OPTIONS_WITH_VALUE};
+use super::{group, single_line};
+use crate::guard::PACKAGE_MANAGERS;
 use crate::ports::COVERED_PREFIX;
 use crate::shell;
 
 /// The env mode in which turbo passes the whole environment to its tasks.
 const LOOSE: &str = "loose";
-
-/// The options of `turbo run` that take a value, which may be the next word, as `--concurrency 20`, beside the ones
-/// that narrow it to packages. An option whose value is optional, such as `--graph` or `--continue`, takes it only
-/// after `=`. From <https://turborepo.dev/docs/reference/run>.
-const OPTIONS_WITH_VALUE: [&str; 14] = [
-    "--cache",
-    "--cache-dir",
-    "--cache-workers",
-    "--concurrency",
-    "--env-mode",
-    "--global-deps",
-    "--log-order",
-    "--log-prefix",
-    "--output-logs",
-    "--remote-cache-timeout",
-    "--team",
-    "--token",
-    "--ui",
-    "--verbosity",
-];
 
 /// Whether the options `options` of turbo run it in loose mode, written `--env-mode=loose` or `--env-mode loose`.
 fn runs_loose(options: &[String]) -> bool {
@@ -69,18 +49,26 @@ fn strict_tasks(command: &str) -> Vec<String> {
             if runs_loose(own) {
                 return Vec::new();
             }
-            let with_value: Vec<&str> = PACKAGE_OPTIONS_WITH_VALUE
-                .iter()
-                .chain(&OPTIONS_WITH_VALUE)
-                .copied()
-                .collect();
-            let mut named = shell::positional(own, &with_value);
-            if matches!(named.first(), Some(&("run" | "watch"))) {
-                named.remove(0);
-            }
-            named.into_iter().map(str::to_owned).collect()
+            named_tasks(own).to_vec()
         })
         .collect()
+}
+
+/// The task names among the arguments `arguments` of turbo: the words after `run` or `watch`, or from the first one as
+/// in `turbo dev`, up to the first option after that. Which options take the next word as their value is not known here,
+/// so the word behind one is never taken for a task.
+fn named_tasks(arguments: &[String]) -> &[String] {
+    let verb = arguments.iter().position(|word| word == "run" || word == "watch");
+    let named = match verb {
+        // `run` or `watch` starts the tasks when it comes first or behind options, not behind a task.
+        Some(at) if at == 0 || arguments[0].starts_with('-') => &arguments[at + 1..],
+        _ => arguments,
+    };
+    let end = named
+        .iter()
+        .position(|word| word.starts_with('-'))
+        .unwrap_or(named.len());
+    &named[..end]
 }
 
 /// `words` from the binary or the script a package manager runs for them, as `turbo dev` in `bun run turbo dev`, and
@@ -123,41 +111,110 @@ fn passes(config: &Value, tasks: &[String], variables: &[String]) -> bool {
     tasks.iter().all(|task| passes_to(config, task, variables))
 }
 
-/// Whether `config` passes the port variables `variables` to the task `task`: every one is matched by an entry listed
-/// globally, or for that task, under `tasks` as Turborepo 2 names the table, or `pipeline` as Turborepo 1 does, and by
-/// none of the negations among those entries.
-fn passes_to(config: &Value, task: &str, variables: &[String]) -> bool {
+/// An entry of a list of variables in the configuration of turbo.
+struct Entry<'a> {
+    /// The key that lists it, as `globalEnv` or `tasks.dev.env`.
+    key: String,
+    pattern: &'a str,
+}
+
+/// The entries that count for the task `task`: the global ones, then those listed for that task, under `tasks` as
+/// Turborepo 2 names the table, or `pipeline` as Turborepo 1 does.
+fn entries<'a>(config: &'a Value, task: &str) -> Vec<Entry<'a>> {
+    let global = ["globalPassThroughEnv", "globalEnv"]
+        .into_iter()
+        .map(|key| (key.to_owned(), config.get(key)));
     let own = ["tasks", "pipeline"].into_iter().flat_map(|table| {
         let entry = config.get(table).and_then(|table| table.get(task));
         ["passThroughEnv", "env"]
             .into_iter()
-            .map(move |key| entry.and_then(|entry| entry.get(key)))
+            .map(move |key| (format!("{table}.{task}.{key}"), entry.and_then(|entry| entry.get(key))))
     });
-    let listed: Vec<&str> = ["globalPassThroughEnv", "globalEnv"]
-        .into_iter()
-        .map(|key| config.get(key))
+    global
         .chain(own)
-        .filter_map(|list| list.and_then(Value::as_array))
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    // An entry that starts with `!` takes out what it matches, whatever includes it.
-    let taken_out = |name: &str| {
-        listed
-            .iter()
-            .filter_map(|entry| entry.strip_prefix('!'))
-            .any(|pattern| matches_pattern(pattern, name))
-    };
-    // A Group whose covered Services got no port has no variable to match yet, only a wildcard can cover the ones declared later.
+        .flat_map(|(key, list)| {
+            list.and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |pattern| Entry {
+                    key: key.clone(),
+                    pattern,
+                })
+        })
+        .collect()
+}
+
+/// The first of `entries` that takes `name` out: an entry that starts with `!` takes out what it matches, whatever
+/// includes it.
+fn taking_out<'e, 'a>(entries: &'e [Entry<'a>], name: &str) -> Option<&'e Entry<'a>> {
+    entries.iter().find(|entry| {
+        entry
+            .pattern
+            .strip_prefix('!')
+            .is_some_and(|pattern| matches_pattern(pattern, name))
+    })
+}
+
+/// The names to look for in the lists: the port variables `variables`, or the prefix of all those declared later when
+/// the covered Services got no port.
+fn wanted(variables: &[String]) -> Vec<&str> {
     if variables.is_empty() {
-        return !taken_out(COVERED_PREFIX)
-            && listed.iter().any(|entry| {
-                entry.ends_with('*') && (entry.starts_with(COVERED_PREFIX) || matches_pattern(entry, COVERED_PREFIX))
-            });
+        vec![COVERED_PREFIX]
+    } else {
+        variables.iter().map(String::as_str).collect()
     }
-    variables
-        .iter()
-        .all(|variable| !taken_out(variable) && listed.iter().any(|entry| matches_pattern(entry, variable)))
+}
+
+/// Whether one of `entries` lists `name`, one of the names [`wanted`], whatever takes it out.
+fn lists(entries: &[Entry], name: &str) -> bool {
+    entries.iter().any(|Entry { pattern, .. }| {
+        if name == COVERED_PREFIX {
+            // There is no variable to match yet, only a wildcard can cover the ones declared later.
+            pattern.ends_with('*') && (pattern.starts_with(name) || matches_pattern(pattern, name))
+        } else {
+            matches_pattern(pattern, name)
+        }
+    })
+}
+
+/// Whether `config` passes the port variables `variables` to the task `task`: every one is listed by an entry that
+/// counts for that task, and taken out by none.
+fn passes_to(config: &Value, task: &str, variables: &[String]) -> bool {
+    let entries = entries(config, task);
+    wanted(variables)
+        .into_iter()
+        .all(|name| lists(&entries, name) && taking_out(&entries, name).is_none())
+}
+
+/// Whether each of the tasks `tasks` has every one of the port variables `variables` listed, whatever takes it out.
+fn lists_all(config: &Value, tasks: &[String], variables: &[String]) -> bool {
+    tasks.iter().all(|task| {
+        let entries = entries(config, task);
+        wanted(variables).into_iter().all(|name| lists(&entries, name))
+    })
+}
+
+/// What the line says of the first `!` entry that is the only thing keeping one of the port variables `variables` from
+/// one of the tasks `tasks`: it takes out a variable that another entry lists. `None` when there is no such entry.
+fn exclusion(config: &Value, tasks: &[String], variables: &[String]) -> Option<String> {
+    tasks.iter().find_map(|task| {
+        let entries = entries(config, task);
+        wanted(variables)
+            .into_iter()
+            .filter(|name| lists(&entries, name))
+            .find_map(|name| {
+                let entry = taking_out(&entries, name)?;
+                let excluded = if variables.is_empty() {
+                    format!("the {COVERED_PREFIX} variables")
+                } else {
+                    name.to_owned()
+                };
+                // The key holds the name of a task, which may hold any character.
+                let (pattern, key) = (entry.pattern, single_line(&entry.key));
+                Some(format!("excludes {excluded} with \"{pattern}\" in {key}"))
+            })
+    })
 }
 
 /// `text` without the `//` and `/* */` comments outside its strings, each one replaced by a space. A block comment that
@@ -212,8 +269,10 @@ fn read_config(worktree: &Path) -> Option<(&'static str, Value)> {
 }
 
 /// The sentence that says the configuration of turbo drops the port variables `variables` of the Group `group`, which
-/// runs the command line `command`. `None` when it passes them through, by its lists or by its loose mode, when the
-/// Group does not run turbo in strict mode, and when no configuration of turbo reads.
+/// runs the command line `command`, and what to change in it: remove the `!` entry that takes out a listed variable,
+/// list `PORT_*` for a variable no entry lists, or both. `None` when it passes them through, by its lists or by its
+/// loose mode, when the Group does not run turbo in strict mode, when no task is read from the command, and when no
+/// configuration of turbo reads.
 pub(super) fn dropped_ports(worktree: &Path, group: &str, command: &str, variables: &[String]) -> Option<String> {
     let tasks = strict_tasks(command);
     if tasks.is_empty() {
@@ -224,12 +283,17 @@ pub(super) fn dropped_ports(worktree: &Path, group: &str, command: &str, variabl
     if config.get("envMode").and_then(Value::as_str) == Some(LOOSE) {
         return None;
     }
-    (!passes(&config, &tasks, variables)).then(|| {
-        format!(
-            "Group {group} runs turbo, and {file} does not pass PORT_* through to its tasks, add \"PORT_*\" to \
-             globalPassThroughEnv in {file}."
-        )
-    })
+    if passes(&config, &tasks, variables) {
+        return None;
+    }
+    let unlisted = "does not pass PORT_* through to its tasks";
+    let add = format!("add \"PORT_*\" to globalPassThroughEnv in {file}.");
+    let problem = match exclusion(&config, &tasks, variables) {
+        None => format!("{unlisted}, {add}"),
+        Some(excluded) if lists_all(&config, &tasks, variables) => format!("{excluded}, remove that entry."),
+        Some(excluded) => format!("{excluded} and {unlisted}, remove that entry and {add}"),
+    };
+    Some(format!("Group {group} runs turbo, and {file} {problem}"))
 }
 
 #[cfg(test)]
@@ -237,15 +301,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tasks_are_the_names_turbo_is_given_before_its_double_dash() {
+    fn the_tasks_are_the_names_turbo_is_given_before_its_first_option() {
         for (command, named) in [
             ("turbo run dev", &["dev"][..]),
             ("turbo dev lint --filter web", &["dev", "lint"]),
+            ("turbo run dev lint --filter web", &["dev", "lint"]),
+            ("turbo run dev --concurrency 20", &["dev"]),
             (
                 "turbo run dev --concurrency 20 --output-logs new-only --ui stream",
                 &["dev"],
             ),
-            ("turbo run --cache-dir .turbo --log-order grouped dev", &["dev"]),
+            ("turbo run dev --profile out.json", &["dev"]),
+            // What follows an option may be its value, so a task written there is not read.
+            ("turbo run dev --parallel lint", &["dev"]),
+            ("turbo run --cache-dir .turbo --log-order grouped dev", &[]),
+            ("turbo --cache-dir .turbo dev", &[]),
+            // `run` and `watch` say where the tasks start, also behind options.
+            ("turbo --filter web --filter api run dev", &["dev"]),
+            ("turbo --ui stream watch dev", &["dev"]),
+            // Behind a task, `run` is the value of an option.
+            ("turbo dev --filter run lint", &["dev"]),
             ("turbo run dev --concurrency=20 --parallel", &["dev"]),
             ("turbo watch dev", &["dev"]),
             ("pnpm --silent turbo dev", &["dev"]),
