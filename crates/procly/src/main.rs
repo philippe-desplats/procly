@@ -25,7 +25,7 @@ mod unit;
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -1230,15 +1230,19 @@ fn init(json: bool) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     print(&report.toml)?;
-    if report.written {
-        eprintln!("procly: wrote {}", report.file.display());
-    } else {
-        eprintln!(
-            "procly: {} exists already, left as it is, the proposal above is not written",
-            report.file.display()
-        );
-    }
+    eprintln!("{}", proposal_file_line(&report.file, report.written));
     Ok(ExitCode::SUCCESS)
+}
+
+/// The line of stderr that says whether `init` wrote the proposal to `file`, on one line whatever the directory of the
+/// Worktree is called.
+fn proposal_file_line(file: &Path, written: bool) -> String {
+    let file = ansi::single_line(&file.display().to_string());
+    if written {
+        format!("procly: wrote {file}")
+    } else {
+        format!("procly: {file} exists already, left as it is, the proposal above is not written")
+    }
 }
 
 /// Runs `gc`, printing each Orphan, or with `apply` each deletion on stdout and each failure on stderr.
@@ -1889,6 +1893,17 @@ fn unexpected(response: Response) -> anyhow::Result<ExitCode> {
 mod tests {
     use super::*;
     use crate::protocol::StartOutcome;
+
+    #[test]
+    fn a_line_break_in_the_path_of_the_proposal_file_does_not_break_the_line_that_names_it() {
+        let file = Path::new("/work/a\nb/procly.toml");
+
+        assert_eq!(proposal_file_line(file, true), "procly: wrote /work/a b/procly.toml");
+        assert_eq!(
+            proposal_file_line(file, false),
+            "procly: /work/a b/procly.toml exists already, left as it is, the proposal above is not written"
+        );
+    }
 
     #[test]
     fn an_error_of_a_kind_this_procly_does_not_know_keeps_its_message_and_exits_with_125() {

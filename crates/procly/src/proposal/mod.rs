@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::ansi;
 use crate::topology::TopologyError;
 
 #[derive(Debug, thiserror::Error)]
@@ -165,12 +166,6 @@ fn service_name(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// `text` on a single line, each control character a space, so that a name read from the Worktree, which may hold a
-/// line break, does not end the TOML comment or the line of stderr it is written in.
-pub(crate) fn single_line(text: &str) -> String {
-    text.replace(char::is_control, " ")
-}
-
 /// A `procly.toml` proposed, and what the proposal tells the user about it.
 #[derive(Debug)]
 pub(crate) struct Proposed {
@@ -204,8 +199,8 @@ pub(crate) fn propose(worktree: &Path, from: &Path, repository: &str) -> Result<
 }
 
 /// `body` with each comment of `comments` written right above the table of its Service, one comment line per line of
-/// its text, each control character left in a line a space. A Service name of a proposal is a bare TOML key, so its
-/// table is written `[services.<name>]`.
+/// its text, each control or bidirectional formatting character left in a line a space. A Service name of a proposal
+/// is a bare TOML key, so its table is written `[services.<name>]`.
 fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
     let mut text = String::with_capacity(body.len());
     for line in body.split_inclusive('\n') {
@@ -216,7 +211,7 @@ fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
             .and_then(|name| comments.get(name));
         for comment in comment.into_iter().flat_map(|comment| comment.lines()) {
             text.push_str("# ");
-            text.push_str(&single_line(comment));
+            text.push_str(&ansi::single_line(comment));
             text.push('\n');
         }
         text.push_str(line);

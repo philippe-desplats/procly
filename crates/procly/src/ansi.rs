@@ -1,8 +1,23 @@
-//! The terminal escape sequences in the output `procly logs` prints: kept for a terminal, left out for a program.
+//! What Procly does with text a terminal would act on: the escape sequences in the output `procly logs` prints, kept
+//! for a terminal and left out for a program, and the characters taken out of text read from a Worktree before it is
+//! printed on one line.
 
 use std::borrow::Cow;
 
 use anstyle_parse::{Parser, Perform};
+
+/// `text` on a single line a terminal shows in the order it is written, each control character and each bidirectional
+/// formatting character a space. A name read from the Worktree may hold a line break, which ends the TOML comment or
+/// the line of stderr it is written in, an escape, which a terminal obeys, or a right-to-left override, which reorders
+/// the line a terminal shows.
+pub(crate) fn single_line(text: &str) -> String {
+    text.replace(|c: char| c.is_control() || is_bidirectional_formatting(c), " ")
+}
+
+/// Whether `c` is a bidirectional mark, embedding, override or isolate character, none of which is a control character.
+fn is_bidirectional_formatting(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 
 /// What happens to the escape sequences of an output printed in 1 or several pieces. Stripping removes every whole
 /// sequence (CSI, OSC, and the 2-character ones such as `ESC c`), also one cut between 2 pieces, and keeps every other
@@ -67,6 +82,26 @@ mod tests {
 
     fn stripping() -> Sequences {
         Sequences::new(false, false, false)
+    }
+
+    #[test]
+    fn each_line_break_escape_and_bidirectional_character_is_a_space() {
+        assert_eq!(single_line("a\nb\u{1b}c\u{202e}d\u{2066}e"), "a b c d e");
+        // The 2 marks, then each embedding, override and isolate character.
+        for character in [
+            '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
+            '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(single_line(&format!("a{character}b")), "a b", "{character:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_without_those_characters_is_unchanged() {
+        // Holds the characters right before and after the bidirectional ones, such as the zero width joiner of an emoji.
+        let text = "`été` → 👩\u{200d}💻 done, a\u{2010}b\u{2029}c\u{202f}d\u{2065}e\u{206a}f";
+
+        assert_eq!(single_line(text), text);
     }
 
     #[test]
