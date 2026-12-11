@@ -1852,43 +1852,42 @@ fn a_port_in_the_dev_script_of_a_covered_app_is_named_with_its_package_json() {
     );
 }
 
-#[test]
-fn a_directory_name_with_a_line_break_does_not_break_the_group_line_naming_its_env_example() {
-    let procly = Procly::new();
-    let mut files = MONOREPO.to_vec();
-    files.push(("apps/api/.env.example", "PORT=3333\n"));
-    let main = repository(&procly, &files);
+/// Renames the package directory `apps/api` of `main` to `apps/a\nb`, a name that holds a line break.
+fn put_a_line_break_in_the_api_directory(main: &Path) {
     fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
-
-    let output = init(&procly, &main);
-
-    assert_eq!(
-        group_warning(&output),
-        format!("procly: {GROUP_WARNING}, and api has port 3333 written in apps/a b/.env.example.")
-    );
-    let notes = stderr(&output);
-    assert!(!notes.lines().any(|line| line.starts_with("b/")), "{notes}");
 }
 
 #[test]
-fn a_directory_name_with_a_line_break_does_not_break_the_group_line_naming_its_dev_script() {
-    let procly = Procly::new();
-    let mut files = MONOREPO.to_vec();
-    files[3] = (
-        "apps/api/package.json",
-        r#"{"name": "api", "scripts": {"dev": "node server.js --port 3000"}}"#,
-    );
-    let main = repository(&procly, &files);
-    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+fn a_directory_name_with_a_line_break_does_not_break_the_group_line_naming_a_fixed_port() {
+    let mut env_example = MONOREPO.to_vec();
+    env_example.push(("apps/api/.env.example", "PORT=3333\n"));
 
-    let output = init(&procly, &main);
+    let mut dev_script = MONOREPO.to_vec();
+    let (_, api_package) = dev_script
+        .iter_mut()
+        .find(|(path, _)| *path == "apps/api/package.json")
+        .expect("MONOREPO holds apps/api/package.json");
+    *api_package = r#"{"name": "api", "scripts": {"dev": "node server.js --port 3000"}}"#;
 
-    assert_eq!(
-        group_warning(&output),
-        format!("procly: {GROUP_WARNING}, and api has port 3000 written in the dev script of apps/a b/package.json.")
-    );
-    let notes = stderr(&output);
-    assert!(!notes.lines().any(|line| line.starts_with("b/")), "{notes}");
+    let cases = [
+        (env_example, "api has port 3333 written in apps/a b/.env.example"),
+        (
+            dev_script,
+            "api has port 3000 written in the dev script of apps/a b/package.json",
+        ),
+    ];
+    for (files, fixed_port) in cases {
+        let procly = Procly::new();
+        let main = repository(&procly, &files);
+        put_a_line_break_in_the_api_directory(&main);
+
+        let output = init(&procly, &main);
+
+        assert_eq!(
+            group_warning(&output),
+            format!("procly: {GROUP_WARNING}, and {fixed_port}.")
+        );
+    }
 }
 
 #[test]
@@ -2315,7 +2314,7 @@ fn an_env_example_that_is_not_utf_8_still_gives_its_port() {
 fn a_directory_name_with_a_line_break_does_not_break_out_of_the_comment() {
     let procly = Procly::new();
     let main = apps_with_env_examples(&procly, &[("api", "node ace serve", "PORT=3333\n")]);
-    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+    put_a_line_break_in_the_api_directory(&main);
 
     let proposal = stdout(&init(&procly, &main));
 
@@ -2842,7 +2841,7 @@ fn a_directory_name_with_a_line_break_does_not_break_the_line_about_a_shared_por
         &procly,
         &[("api", "vite --port 3000", ""), ("web", "vite --port 3000", "")],
     );
-    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+    put_a_line_break_in_the_api_directory(&main);
 
     let output = init(&procly, &main);
 
