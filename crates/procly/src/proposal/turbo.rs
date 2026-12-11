@@ -7,7 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{group, single_line};
+use super::group;
+use crate::ansi;
 use crate::guard::PACKAGE_MANAGERS;
 use crate::ports::COVERED_PREFIX;
 use crate::shell;
@@ -211,7 +212,7 @@ fn exclusion(config: &Value, tasks: &[String], variables: &[String]) -> Option<S
                     name.to_owned()
                 };
                 // The key holds the name of a task, which may hold any character.
-                let (pattern, key) = (entry.pattern, single_line(&entry.key));
+                let (pattern, key) = (entry.pattern, ansi::single_line(&entry.key));
                 Some(format!("excludes {excluded} with \"{pattern}\" in {key}"))
             })
     })

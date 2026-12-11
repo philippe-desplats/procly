@@ -1155,6 +1155,44 @@ fn an_escape_in_a_command_that_is_not_tied_is_a_space_in_the_note_with_and_witho
 }
 
 #[test]
+fn a_right_to_left_override_in_a_command_that_is_not_tied_is_a_space_in_the_note() {
+    let procly = Procly::new();
+    let main = monorepo_with_root_script(&procly, "pnpm --filter a\u{202e}b dev & stripe listen");
+
+    let output = init(&procly, &main);
+
+    let notes = stderr(&output);
+    let note = "procly: `pnpm --filter a b dev` cannot be tied to one Service: `a b` is not a package with a `dev` \
+                script.";
+    assert!(notes.lines().any(|line| line == note), "{notes:?}");
+}
+
+#[test]
+fn an_escape_or_override_in_the_name_of_the_worktree_is_a_space_in_the_line_naming_the_proposal_file() {
+    let procly = Procly::new();
+    // No line break here: a Worktree whose path holds one is not resolved.
+    let main = git_repository(procly.scratch(), "a\u{1b}b\u{202e}c");
+    write(
+        &main.join("package.json"),
+        r#"{"name": "shop", "scripts": {"dev": "node server.js"}}"#,
+    );
+    let file = main.with_file_name("a b c").join("procly.toml");
+
+    for line in [
+        format!("procly: wrote {}", file.display()),
+        format!(
+            "procly: {} exists already, left as it is, the proposal above is not written",
+            file.display()
+        ),
+    ] {
+        let output = init(&procly, &main);
+
+        let notes = stderr(&output);
+        assert!(notes.lines().any(|printed| printed == line), "{line}\n{notes:?}");
+    }
+}
+
+#[test]
 fn a_command_run_after_a_cd_home_is_said_to_run_outside_the_worktree() {
     for script in [
         "cd && next dev & stripe listen",

@@ -13,7 +13,7 @@ use super::cover::{self, Member};
 use super::group::{self, Narrowed};
 use super::{Proposal, ProposalError, ServiceEntry, service_name, turbo};
 use crate::config::{TLS_PORT_NAME, VERSIONED_FILE};
-use crate::{ports, topology};
+use crate::{ansi, ports, topology};
 
 /// The JavaScript package manager a Worktree installs with, which runs its scripts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +125,7 @@ impl Package {
     /// relative to the root of the Worktree, and on a single line since a directory name may hold a line break.
     fn display_path(&self, file: Option<&str>) -> String {
         let path = file.map_or_else(|| self.dir.clone(), |file| self.dir.join(file));
-        super::single_line(&path.display().to_string())
+        ansi::single_line(&path.display().to_string())
     }
 
     /// `command` run from the directory of the package.
