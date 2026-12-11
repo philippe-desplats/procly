@@ -488,13 +488,15 @@ mod tests {
     #[test]
     fn the_output_of_rev_parse_is_split_after_a_first_line_that_is_a_cdup_value() {
         type Split = Option<(&'static [u8], &'static [u8])>;
-        let cases: [(&[u8], Split); 14] = [
+        let cases: &[(&[u8], Split)] = &[
             (b"\n/repo/.git", Some((b"", b"/repo/.git"))),
             (b"../\n/repo/.git", Some((b"../", b"/repo/.git"))),
             (b"../../\n/repo/.git", Some((b"../../", b"/repo/.git"))),
             (b"..\n/repo/.git", None),
             (b"../..\n/repo/.git", None),
             (b"../.\n/repo/.git", None),
+            (b"...\n/repo/.git", None),
+            (b"../abc\n/repo/.git", None),
             (b"/repo/.git\n/repo/.git", None),
             (b"/repo/.git", None),
             (b"", None),
@@ -504,8 +506,23 @@ mod tests {
             (b"../\n/repo/\n.git\n", Some((b"../", b"/repo/\n.git\n"))),
             (b"a\n/\n../\n/repo/.git", None),
         ];
-        for (output, expected) in cases {
-            assert_eq!(split_cdup(output), expected, "{:?}", String::from_utf8_lossy(output));
+        let lossy = |split: Split| {
+            split.map(|(cdup, git_common_dir)| {
+                (
+                    String::from_utf8_lossy(cdup).into_owned(),
+                    String::from_utf8_lossy(git_common_dir).into_owned(),
+                )
+            })
+        };
+        for &(output, expected) in cases {
+            let actual = split_cdup(output);
+            assert!(
+                actual == expected,
+                "{:?}: expected {:?}, got {:?}",
+                String::from_utf8_lossy(output),
+                lossy(expected),
+                lossy(actual)
+            );
         }
     }
 
