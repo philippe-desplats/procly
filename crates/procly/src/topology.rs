@@ -26,8 +26,8 @@ pub(crate) enum TopologyError {
     EmptyOutput { dir: PathBuf, args: String },
     #[error("{dir} is not in a git repository")]
     NotARepository { dir: PathBuf },
-    #[error("{dir} is not in a work tree, it is a git directory or a bare Repository")]
-    NotInWorkTree { dir: PathBuf },
+    #[error("{dir} is not in a Worktree, it is a git directory or a bare Repository")]
+    NotInWorktree { dir: PathBuf },
     #[error("{dir} has no Main worktree, and a Compose service in Shared mode runs from it")]
     NoMainWorktree { dir: PathBuf },
     #[error("cannot resolve {path}")]
@@ -65,6 +65,9 @@ impl Topology {
 }
 
 /// The Topology of a directory, or `None` when it is not inside a git Repository.
+///
+/// A directory inside a Repository but in no Worktree, a git directory or a bare Repository, is an error:
+/// [`TopologyError::NotInWorktree`].
 pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
     // `git rev-parse` has no NUL-separated output, so a path holding a line break is only told apart from the next one
     // when its position is known. `--show-cdup` comes first, and what it prints holds only `../` segments, an empty
@@ -82,7 +85,7 @@ pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
         .position(|byte| *byte == b'\n')
         .map(|line_break| (&output[..line_break], &output[line_break + 1..]))
         .filter(|(cdup, _)| is_cdup(cdup))
-        .ok_or_else(|| TopologyError::NotInWorkTree { dir: dir.to_owned() })?;
+        .ok_or_else(|| TopologyError::NotInWorktree { dir: dir.to_owned() })?;
     let git_common_dir = canonicalize(Path::new(OsStr::from_bytes(git_common_dir)))?;
     let toplevel = canonicalize(&dir.join(OsStr::from_bytes(cdup)))?;
     let worktree = worktrees(&git_common_dir)?
@@ -377,7 +380,7 @@ mod tests {
         }
     }
 
-    /// A Repository whose directory name holds a line break, `git init` or `git init --bare` run in it.
+    /// A Repository in a new directory `name` of `scratch`, `git init` or `git init --bare` run in it, whatever `name` holds.
     fn repository_named(scratch: &Path, name: &str, bare: bool) -> PathBuf {
         let root = scratch.join(name);
         std::fs::create_dir(&root).unwrap();
@@ -414,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_git_directory_and_a_bare_repository_are_not_in_a_work_tree_whatever_their_directory_name_holds() {
+    fn a_git_directory_and_a_bare_repository_are_not_in_a_worktree_whatever_their_directory_name_holds() {
         for name in ["a\nb", "\na", "a\n", "a\n\nb", "ab"] {
             let scratch = tempfile::tempdir().unwrap();
             let worktree = repository_named(scratch.path(), name, false);
@@ -422,11 +425,61 @@ mod tests {
 
             for dir in [worktree.join(".git"), bare] {
                 let error = match resolve(&dir) {
-                    Ok(topology) => panic!("{dir:?} is in no work tree, got {topology:?}"),
+                    Ok(topology) => panic!("{dir:?} is in no Worktree, got {topology:?}"),
                     Err(error) => error,
                 };
 
-                assert!(error.to_string().contains("is not in a work tree"), "{dir:?}: {error}");
+                assert!(
+                    matches!(error, TopologyError::NotInWorktree { .. }),
+                    "{dir:?}: expected NotInWorktree, got {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_linked_worktree_whose_directory_name_holds_a_line_break_resolves_to_its_own_root_and_the_main_common_directory()
+     {
+        for name in ["a\nb", "\na", "a\n", "a\n\nb"] {
+            let scratch = tempfile::tempdir().unwrap();
+            let main = repository_named(scratch.path(), "main", false);
+            git(
+                &main,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "root",
+                ],
+            )
+            .unwrap();
+            let linked = scratch.path().join(name);
+            git(
+                &main,
+                &["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()],
+            )
+            .unwrap();
+            let linked = std::fs::canonicalize(&linked).unwrap();
+            let deep = linked.join("x").join("y");
+            std::fs::create_dir_all(&deep).unwrap();
+
+            for dir in [&linked, &deep] {
+                let topology = resolve(dir)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{dir:?} is in a Worktree"));
+
+                assert_eq!(topology.worktree.path, linked, "the root seen from {dir:?}");
+                assert_eq!(
+                    topology.git_common_dir,
+                    main.join(".git"),
+                    "the common directory seen from {dir:?}"
+                );
+                assert!(!topology.worktree.main, "{dir:?} is a linked Worktree");
             }
         }
     }
