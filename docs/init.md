@@ -5,10 +5,10 @@
 ```console
 $ cd ~/code/acme
 $ procly init
-procly: the Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in the dev script of apps/web/package.json.
+procly: the Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in the dev script of apps/web/package.json.
 # Proposed by `procly init`. Review it before you commit it, `procly up` starts what it declares.
 
-# The Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
+# The Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
 [services.dev]
 run = "bun run dev"
 covers = ["web"]
@@ -39,7 +39,7 @@ A `procly.toml` that exists is never overwritten. The proposal is still printed,
 
 Init reads the `package.json` at the root of the Worktree first. When there is one, init reads it and the workspaces it declares, as [Package scripts](#package-scripts) describes, and looks at no other `package.json`.
 
-When the Worktree has no root `package.json`, such as a Rust workspace with a JavaScript app in `apps/desktop`, init looks below the root instead:
+When the Worktree has no root `package.json`, such as a Rust workspace with a JavaScript package in `apps/desktop`, init looks below the root instead:
 
 - Run from a directory whose tracked `package.json` has a `dev` script, init proposes a Service for that package alone.
 - Run from the root, or from any other directory, init proposes a Service for every `package.json` with a `dev` script that git tracks, in the order of their directories. The list comes from `git ls-files`, so init reads only what git tracks: a `package.json` that is untracked or ignored, such as one in an ignored `node_modules`, is never read. A file git tracks is read wherever it sits, even in a `node_modules` added with `git add -f`.
@@ -92,7 +92,7 @@ procly: the Service web has no port: none was found in its dev script nor in app
 procly: the Service two has no port: its dev script writes several different ones, so none is taken, declare one if the Service listens.
 ```
 
-To declare one, add `ports = { http = <port> }`, with the placeholder where the script reads its port if the app does not read `PORT`, so that parallel Worktrees do not share it.
+To declare one, add `ports = { http = <port> }`, with the placeholder where the script reads its port if the Service does not read `PORT`, so that parallel Worktrees do not share it.
 
 ### The root script of a monorepo
 
@@ -102,21 +102,21 @@ Every command left out is named on stderr, with the reason, so that you add it o
 
 A Group covers exactly the Services its command starts, so once commands are left out it covers the Services of the ones that stay. A command is tied to a package by a filter (`--filter`, `-F`, `--workspace`, `yarn workspace`, turbo's `--filter`) that names the `name` of the package or its directory (`./apps/web`), by a directory option (`--dir`, `-C`, `--prefix`), or by the `cd` that precedes it. A command that runs the `dev` script of the whole Worktree (`turbo dev`, `pnpm -r dev`) covers every Service. The Services the Group does not cover stay declared, and `procly up` starts them on their own next to the Group. A kept command that names no package (`next dev` at the root), or names them with a pattern (`--filter "@acme/*"`, `--filter web...`), cannot be tied to one Service. Procly does not guess: stderr names the command and the reason, no Group is proposed, and the Services are started one by one.
 
-A Group that runs the script as it is runs it with the Leases of the Services it covers. The Services it covers get their Leases in `PORT_<SERVICE>_<NAME>`, but a script that writes its port still binds that port in a Worktree other than the Main one, which `up` then reports as a Port mismatch. Point the root command at the Leases, or start the Services one by one, see [A Group whose apps read their port from a file](configuration.md#a-group-whose-apps-read-their-port-from-a-file).
+A Group that runs the script as it is runs it with the Leases of the Services it covers. The Services it covers get their Leases in `PORT_<SERVICE>_<NAME>`, but a script that writes its port still binds that port in a Worktree other than the Main one, which `up` then reports as a Port mismatch. Point the root command at the Leases, or start the Services one by one, see [A Group whose Services read their port from a file](configuration.md#a-group-whose-services-read-their-port-from-a-file).
 
 Every proposed Group comes with a comment right above its table, and one line on stderr that says the same:
 
 ```toml
-# The Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
+# The Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
 [services.dev]
 run = "bun run dev"
 covers = ["api", "web"]
 ```
 
-When init sees a port written for an app the Group covers, the line on stderr names the app and where the port is written: in the `dev` script of its `package.json`, or as a `PORT` key of the `.env.example` of its package. A `.env` file, or any other Env file, is never read, since it may hold secrets and is not committed.
+When init sees a port written for a Service the Group covers, the line on stderr names the Service and where the port is written: in the `dev` script of its `package.json`, or as a `PORT` key of the `.env.example` of its package. A `.env` file, or any other Env file, is never read, since it may hold secrets and is not committed.
 
 ```text
-procly: the Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in apps/web/.env.example.
+procly: the Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one, and web has port 3001 written in apps/web/.env.example.
 ```
 
 When the command the Group runs invokes turbo (`turbo dev`, `pnpm turbo run dev`), init also reads `turbo.json` at the root of the Worktree, else `turbo.jsonc`, comments tolerated. In strict mode turbo passes a task only the variables that file lists, so init looks for the port variables of the Group, for each task the command names, under `globalPassThroughEnv`, `globalEnv`, and the `passThroughEnv` and `env` of that task, under `tasks` or `pipeline`. The value of an option of turbo is no task, such as `20` in `--concurrency 20`. Each entry is a pattern in which `*` stands for any run of characters, and an entry that starts with `!` takes out what it matches, whatever includes it. The variables pass when, for every task, an entry listed globally or for that task matches every `PORT_<SERVICE>_<NAME>` of the Services the Group covers, such as `PORT_*`, `*`, or the names one by one, and no `!` entry among them takes one of them out. With `turbo run dev lint` and `PORT_*` listed under `lint` alone, they do not pass, since `dev` does not get them. When those Services declare no port, there is no name to match, and only a wildcard that can match a `PORT_` variable passes, such as `PORT_*`, unless a `!` entry takes them all out. When the variables do not pass, a second line goes on stderr, and under the first one in the comment above the Group:

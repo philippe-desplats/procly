@@ -1143,9 +1143,9 @@ struct Expected<'a> {
 /// port passes at once, so such a Service turns healthy only once it has stayed alive for [`ALIVE_BEFORE_HEALTHY`],
 /// and one that ends before never does, its supervisor reporting how it ended. A tree listening on the
 /// declared health port of a Service instead of its Lease is one at once, read at most every [`OWNERSHIP_RETRY`]
-/// while it starts. Every Port mismatch is reported through [`stop_on_mismatch`], which lets the other apps of a
-/// Group bind first. Returns the reading of `clock` taken as the Service turned healthy, before anyone could hear of
-/// it, or `None` when it did not.
+/// while it starts. Every Port mismatch is reported through [`stop_on_mismatch`], which lets the other Services of
+/// a Group bind first. Returns the reading of `clock` taken as the Service turned healthy, before anyone could hear
+/// of it, or `None` when it did not.
 async fn check_health(
     service: &Service,
     check: &HealthCheck,
@@ -1223,7 +1223,7 @@ async fn check_health(
 
 /// Stops the Service on the Port mismatch of `leased` and `actual` that the reading `read` of its tree showed, named
 /// per Service of `ports`. A Group is stopped once [`settle`] has let each Service it covers bind, from every port
-/// read meanwhile, and a Service alone at once, as it waits for no other app.
+/// read meanwhile, and a Service alone at once, as it waits for no other Service.
 async fn stop_on_mismatch(
     service: &Service,
     state: &mut watch::Receiver<ServiceState>,
@@ -1247,9 +1247,10 @@ async fn stop_on_mismatch(
 
 /// Reads the ports the tree listens on again, from the reading `seen`, until every Service of `ports` has listened on
 /// a port tied to it or for [`REPORT_GRACE`], whatever is left of the health timeout, the Port mismatch being decided
-/// already: the apps of a Group that bind seconds apart are all named in the report, and a Service still on no port
-/// of its own is one that did not bind within the grace. An app that listened then exited counts as having listened.
-/// Returns every port read, sorted, or `None` once the Service is no longer starting, its end then being another one.
+/// already: the Services of a Group that bind seconds apart are all named in the report, and a Service still on no
+/// port of its own is one that did not bind within the grace. A Service that listened then exited counts as having
+/// listened. Returns every port read, sorted, or `None` once the Service is no longer starting, its end then being
+/// another one.
 async fn settle(
     state: &mut watch::Receiver<ServiceState>,
     tree: &Tree,

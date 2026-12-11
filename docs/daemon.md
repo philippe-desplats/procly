@@ -114,7 +114,7 @@ A process is named by its program, the file name of its first argument (`argv[0]
 
 `procly status --json` carries them in the `foreign` list of each Worktree that has some, with a `kind` of `process` or `container`, and leaves the list out of a Worktree that has none. Processes are found with `lsof`, which on macOS sees only the processes of your user, and containers with `docker ps`. Without `lsof` or a running Docker engine, the list is empty. Procly never stops a Foreign process, see [Containers started outside Procly](configuration.md#containers-started-outside-procly) for the ones in the way of a Compose service.
 
-When `procly up` or `procly restart` starts a Process service while a Foreign process listens from the [directory of that Service](configuration.md#the-directory-of-a-service), a second dev server of the same app being the usual case, the answer for that Service warns of it. The Service is still started and the exit code stays 0, since a process listening from the same directory, such as a Storybook next to `next dev`, does not always stop the Service:
+When `procly up` or `procly restart` starts a Process service while a Foreign process listens from the [directory of that Service](configuration.md#the-directory-of-a-service), a second dev server of the same package being the usual case, the answer for that Service warns of it. The Service is still started and the exit code stays 0, since a process listening from the same directory, such as a Storybook next to `next dev`, does not always stop the Service:
 
 ```console
 $ procly up web

@@ -196,8 +196,7 @@ fn docker_compose() -> Check {
     };
     if !output.status.success() {
         let reason = first_line(&output.stderr);
-        // How a docker that has no `compose` plugin refuses the probe: on its flag, or on the command itself.
-        if reason.starts_with("unknown flag") || reason.starts_with("docker: unknown command") {
+        if daemon::lacks_compose_plugin(&reason) {
             return no_compose_plugin();
         }
         return Check::failed(
@@ -217,21 +216,14 @@ fn docker_compose() -> Check {
     }
 }
 
-/// A docker that does not know `compose` found no plugin of that name. Its configuration, read from `DOCKER_CONFIG`
-/// or else from under `HOME`, can declare where plugins are, so another value of either can hide one that is
-/// installed, and installing Docker again would not help.
+/// A docker that does not know `compose` found no plugin of that name in the environment of this command.
 fn no_compose_plugin() -> Check {
-    let in_effect =
-        |name| std::env::var_os(name).map_or_else(|| "unset".to_owned(), |value| value.to_string_lossy().into_owned());
     Check::failed(
         DOCKER_COMPOSE,
-        format!(
-            "docker found no compose plugin in this environment, with HOME={} and DOCKER_CONFIG={}, the plugin is \
-             usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)",
-            in_effect("HOME"),
-            in_effect("DOCKER_CONFIG")
-        ),
-        // Its Client section lists the plugins docker sees.
+        daemon::no_compose_plugin_reason("this environment", |name| {
+            std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+        }),
+        // It repairs nothing: its Client section lists the plugins docker sees.
         Some("docker info".to_owned()),
     )
 }
@@ -497,8 +489,8 @@ pub(crate) fn text(report: &Report) -> String {
     text
 }
 
-/// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes it. `None` when no
-/// check failed, since there is then nothing to fix and no agent is started.
+/// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes or diagnoses it.
+/// `None` when no check failed, since there is then nothing to fix and no agent is started.
 pub(crate) fn prompt(report: &Report) -> Option<String> {
     let failed: Vec<&Check> = report
         .checks
@@ -510,9 +502,10 @@ pub(crate) fn prompt(report: &Report) -> Option<String> {
     }
     let mut prompt = format!(
         "`procly doctor` checked this machine and found {} {} listed below. Fix them in the order listed. For each \
-         problem, run the commands under it, one after the other, then say what you did. Run no other command and \
-         change nothing else. Do not start a Procly Daemon yourself. A problem with no command is one no command \
-         fixes: explain what is wrong and what you would do, and change nothing.\n",
+         problem, run the commands under it, one after the other, then say what you did. A command may only diagnose \
+         its problem instead of fixing it: then explain what it found. Run no other command and change nothing else. \
+         Do not start a Procly Daemon yourself. A problem with no command is one no command fixes: explain what is \
+         wrong and what you would do, and change nothing.\n",
         failed.len(),
         if failed.len() == 1 { "problem" } else { "problems" }
     );
@@ -597,6 +590,13 @@ mod tests {
         };
         let prompt = prompt(&report).expect("two checks failed");
         assert!(prompt.contains("found 2 problems"), "{prompt}");
+        assert!(
+            prompt.contains(
+                "For each problem, run the commands under it, one after the other, then say what you did. A command \
+                 may only diagnose its problem instead of fixing it: then explain what it found."
+            ),
+            "{prompt}"
+        );
         assert!(
             prompt.contains("1. leased_ports: one\n   two\n   Commands:\n   - kill 1\n   - kill 2\n"),
             "{prompt}"

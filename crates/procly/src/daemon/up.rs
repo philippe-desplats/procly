@@ -381,7 +381,7 @@ fn doubt_warning(service: &str, port: u16) -> String {
 }
 
 /// What `up` says of each Foreign process listening from the directory of the Process service `name` it started, which
-/// the Service may fail against, as a second dev server of the same app does. Nothing for a Compose service or a
+/// the Service may fail against, as a second dev server of the same package does. Nothing for a Compose service or a
 /// Group, nothing of the requesting command `requested_by` nor of any of its ancestors, and nothing when the system
 /// cannot be read: the warning never fails `up`.
 async fn foreign_warnings(
