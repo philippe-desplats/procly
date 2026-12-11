@@ -273,13 +273,18 @@ pub(super) async fn reach(
             })
             .await
         };
-        let (Leased { ports, urls, .. }, covered) = match reach {
+        let (leased, covered) = match reach {
             Ok(reach) => reach,
             Err(message) => return Response::Error { message, kind: None },
         };
+        // The Lease probed is the one of the running Service, not the one its declaration read now would probe.
+        let leased = Leased {
+            health_port: port,
+            ..leased
+        };
         let mut warnings = Vec::new();
         if scope.config.settings.portless && !portless_warned {
-            warnings.extend(alias(registry, scope, current, &ports, &urls).await);
+            warnings.extend(alias(registry, scope, current, &leased).await);
             portless_warned = !warnings.is_empty();
         }
         warnings.extend(doubt.map(|doubt| doubt_warning(current, doubt)));
@@ -291,15 +296,9 @@ pub(super) async fn reach(
         }
         let covers = reached_through(current, outcome, covered);
         reached.push(UpService {
-            url: probed_url(port, &ports, &urls),
-            service: current.clone(),
-            outcome,
-            via,
-            port,
-            ports,
-            urls,
             warnings,
             covers,
+            ..leased.into_up(current.clone(), outcome, via)
         });
     }
     // The Service that was asked for comes last, after everything it needs.
@@ -332,17 +331,7 @@ pub(super) async fn reach(
 fn reached_through(group: &str, outcome: StartOutcome, covered: Vec<(String, Leased)>) -> Vec<UpService> {
     covered
         .into_iter()
-        .map(|(service, leased)| UpService {
-            url: probed_url(leased.health_port, &leased.ports, &leased.urls),
-            service,
-            outcome,
-            via: Some(group.to_owned()),
-            port: leased.health_port,
-            ports: leased.ports,
-            urls: leased.urls,
-            warnings: Vec::new(),
-            covers: Vec::new(),
-        })
+        .map(|(service, leased)| leased.into_up(service, outcome, Some(group.to_owned())))
         .collect()
 }
 
@@ -392,7 +381,7 @@ fn doubt_warning(service: &str, port: u16) -> String {
 }
 
 /// What `up` says of each Foreign process listening from the directory of the Process service `name` it started, which
-/// the Service may fail against, as a second dev server of the same app does. Nothing for a Compose service or a
+/// the Service may fail against, as a second dev server of the same package does. Nothing for a Compose service or a
 /// Group, nothing of the requesting command `requested_by` nor of any of its ancestors, and nothing when the system
 /// cannot be read: the warning never fails `up`.
 async fn foreign_warnings(
@@ -934,37 +923,24 @@ fn plan_resources(
 }
 
 /// Aliases the Leases of the Service `name`, see [`alias_leases`], and returns the warning when that failed.
-async fn alias(
-    registry: &Arc<Registry>,
-    scope: &Scope,
-    name: &str,
-    ports: &BTreeMap<String, u16>,
-    urls: &BTreeMap<String, String>,
-) -> Option<String> {
+async fn alias(registry: &Arc<Registry>, scope: &Scope, name: &str, leased: &Leased) -> Option<String> {
     let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
-    let (ports, urls) = (ports.clone(), urls.clone());
+    let leased = leased.clone();
     // Asking git, running `portless` and writing the aliases are blocking.
-    blocking(ALIAS_FAILED, move || {
-        alias_leases(&registry, &scope, &name, &ports, &urls)
-    })
-    .await
-    .unwrap_or_else(Some)
+    blocking(ALIAS_FAILED, move || alias_leases(&registry, &scope, &name, &leased))
+        .await
+        .unwrap_or_else(Some)
 }
 
 /// Aliases each Lease of the Service `name` that is an `http://` URL to a Portless name, and returns the warning when
 /// an alias could not be made. A Service with several of them names each after its Port name. Outside the Main
 /// worktree the branch comes first, for the Lease of a Pinned branch the Pinned branch. Blocking.
-fn alias_leases(
-    registry: &Registry,
-    scope: &Scope,
-    name: &str,
-    ports: &BTreeMap<String, u16>,
-    urls: &BTreeMap<String, String>,
-) -> anyhow::Result<Option<String>> {
-    let http: Vec<(&String, u16)> = urls
+fn alias_leases(registry: &Registry, scope: &Scope, name: &str, leased: &Leased) -> anyhow::Result<Option<String>> {
+    let http: Vec<(&String, u16)> = leased
+        .urls
         .iter()
         .filter(|(_, url)| url.starts_with("http://"))
-        .filter_map(|(port_name, _)| Some((port_name, *ports.get(port_name)?)))
+        .filter_map(|(port_name, _)| Some((port_name, *leased.ports.get(port_name)?)))
         .collect();
     if http.is_empty() {
         return Ok(None);
@@ -994,8 +970,8 @@ fn alias_leases(
     Ok(registry.portless.alias(&registry.leases, &wanted))
 }
 
-/// The Leases of a Service and where to reach them.
-#[derive(Debug, Default)]
+/// The reach of a Service: its Leases and where to reach them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Leased {
     /// The Lease its health check probes, if it has a Port name.
     health_port: Option<u16>,
@@ -1005,48 +981,125 @@ struct Leased {
     urls: BTreeMap<String, String>,
 }
 
-/// The Leases of the Service `name` and the URLs of the ones whose scheme is known. A Group has none of its own, the
-/// Services it covers have.
-fn service_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Leased> {
-    let service = scope.service(registry, name)?;
-    let declared = service.declared;
-    let injected = match declared.kind(name)? {
-        ServiceKind::Group { .. } => return Ok(Leased::default()),
-        ServiceKind::Process { .. } | ServiceKind::Compose { .. } => {
-            environment::injected(&service, Leasing::AsGranted)?
+impl Leased {
+    /// The reach of the Service `name`, declared as `declared` in the Worktree of `topology`, from its Leases `ports`
+    /// and the one its health check probes: the URLs are the ones of the Leases whose scheme is known. Blocking: it
+    /// reads the Driver, and the compose file of a Compose service.
+    fn of(
+        name: &str,
+        declared: &ServiceConfig,
+        topology: &Topology,
+        health_port: Option<u16>,
+        ports: BTreeMap<String, u16>,
+    ) -> anyhow::Result<Self> {
+        let driver = scheme_driver(
+            name,
+            declared,
+            &topology.worktree.path,
+            driver::user_dir().as_deref(),
+            || Ok(topology.main()?.worktree.path),
+        )?;
+        let urls = lease_urls(name, declared, driver.as_ref(), &ports)?;
+        Ok(Self {
+            health_port,
+            ports,
+            urls,
+        })
+    }
+
+    /// What `up` answers for the Service `service` reached so, without a warning nor a covered Service.
+    fn into_up(self, service: String, outcome: StartOutcome, via: Option<String>) -> UpService {
+        UpService {
+            service,
+            outcome,
+            via,
+            url: self.probed_url(),
+            port: self.health_port,
+            ports: self.ports,
+            urls: self.urls,
+            warnings: Vec::new(),
+            covers: Vec::new(),
         }
-    };
-    let driver = scheme_driver(name, declared, scope.worktree(), driver::user_dir().as_deref(), || {
-        Ok(scope.topology.main()?.worktree.path)
-    })?;
-    let urls = lease_urls(name, declared, driver.as_ref(), &injected.leases)?;
-    Ok(Leased {
-        health_port: injected.health_port,
-        ports: injected.leases,
-        urls,
+    }
+
+    /// The Service `service` a running Group covers, reached so, as the status of the Group lists it.
+    fn into_covered(self, service: String) -> CoveredService {
+        CoveredService {
+            service,
+            port: self.health_port,
+            ports: self.ports,
+            urls: self.urls,
+        }
+    }
+
+    /// The URL of the Lease the health check probes, if its scheme is known.
+    fn probed_url(&self) -> Option<String> {
+        self.health_port
+            .and_then(|port| self.ports.iter().find(|&(_, &lease)| lease == port))
+            .and_then(|(port_name, _)| self.urls.get(port_name).cloned())
+    }
+}
+
+/// The Services the Service `name`, declared as `declared`, covers when it is a Group, `None` for any other Service.
+fn group_covers<'a>(name: &str, declared: &'a ServiceConfig) -> anyhow::Result<Option<&'a [String]>> {
+    Ok(match declared.kind(name)? {
+        ServiceKind::Group { covers, .. } => Some(covers),
+        ServiceKind::Process { .. } | ServiceKind::Compose { .. } => None,
     })
 }
 
-/// The Leases of each Service the Group `name` covers, by [`service_leases`], in the order it covers them. Empty for
-/// any other Service.
-fn covered_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Vec<(String, Leased)>> {
-    let ServiceKind::Group { covers, .. } = scope.declared(name)?.kind(name)? else {
-        return Ok(Vec::new());
-    };
-    covers
+/// The reach of the Service `name`, declared as `declared`, from its own Leases, which `read` reads. A Group has none
+/// of its own, the Services it covers have, so `read` is not called for one.
+fn own_reach(
+    name: &str,
+    declared: &ServiceConfig,
+    read: impl FnOnce() -> anyhow::Result<Leased>,
+) -> anyhow::Result<Leased> {
+    match group_covers(name, declared)? {
+        Some(_) => Ok(Leased::default()),
+        None => read(),
+    }
+}
+
+/// Each Service the Service `name`, declared as `declared`, covers, in the order it covers them, with the reach `reach`
+/// finds for it. Empty for a Service that is not a Group.
+fn covered_reaches(
+    name: &str,
+    declared: &ServiceConfig,
+    reach: impl Fn(&str) -> anyhow::Result<Leased>,
+) -> anyhow::Result<Vec<(String, Leased)>> {
+    group_covers(name, declared)?
+        .unwrap_or_default()
         .iter()
-        .map(|covered| Ok((covered.clone(), service_leases(registry, scope, covered)?)))
+        .map(|covered| Ok((covered.clone(), reach(covered)?)))
         .collect()
 }
 
-/// The URL of the Lease `port` the health check probes, among the `urls` of every Lease of `ports`.
-fn probed_url(port: Option<u16>, ports: &BTreeMap<String, u16>, urls: &BTreeMap<String, String>) -> Option<String> {
-    port.and_then(|port| ports.iter().find(|&(_, &lease)| lease == port))
-        .and_then(|(port_name, _)| urls.get(port_name).cloned())
+/// The reach of the Service `name`, granting the Leases it does not hold yet, for the answer of `up`. A Group has no
+/// Leases of its own.
+fn service_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Leased> {
+    let service = scope.service(registry, name)?;
+    own_reach(name, service.declared, || {
+        let injected = environment::injected(&service, Leasing::AsGranted)?;
+        Leased::of(
+            name,
+            service.declared,
+            &scope.topology,
+            injected.health_port,
+            injected.leases,
+        )
+    })
+}
+
+/// Each Service the Group `name` covers with its reach, by [`service_leases`]. Empty for any other Service.
+fn covered_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Vec<(String, Leased)>> {
+    covered_reaches(name, scope.declared(name)?, |covered| {
+        service_leases(registry, scope, covered)
+    })
 }
 
 /// Where to reach each Lease the Service `name` of the Worktree of `topology` holds now, by Port name, by the rule of
-/// [`service_leases`], for the status report. Nothing is granted, so a Port name without a Lease has no URL, and a
+/// [`Leased::of`], for the status report. Nothing is granted, so a Port name without a Lease has no URL, and a
 /// Group has none of its own. Blocking: it reads the configuration, and the compose file of a Compose service.
 pub(super) fn reached_urls(
     registry: &Registry,
@@ -1057,10 +1110,7 @@ pub(super) fn reached_urls(
     let Some(declared) = config.services.get(name) else {
         return Ok(BTreeMap::new());
     };
-    if let ServiceKind::Group { .. } = declared.kind(name)? {
-        return Ok(BTreeMap::new());
-    }
-    Ok(granted_reach(registry, topology, &config, name, declared)?.1)
+    Ok(granted_reach(registry, topology, &config, name, declared)?.urls)
 }
 
 /// Each Service the Group `name` of the Worktree of `topology` covers, in the order it covers them, with the Leases it
@@ -1075,46 +1125,32 @@ pub(super) fn reached_covers(
     let Some(declared) = config.services.get(name) else {
         return Ok(Vec::new());
     };
-    let ServiceKind::Group { covers, .. } = declared.kind(name)? else {
-        return Ok(Vec::new());
-    };
-    covers
-        .iter()
-        .map(|covered| {
-            let declared = super::declared(&config, &topology.worktree.path, covered)?;
-            let (ports, urls) = granted_reach(registry, topology, &config, covered, declared)?;
-            let port = declared
-                .health_port_name(covered)?
-                .and_then(|port_name| ports.get(port_name).copied());
-            Ok(CoveredService {
-                service: covered.clone(),
-                port,
-                ports,
-                urls,
-            })
-        })
-        .collect()
+    let covered = covered_reaches(name, declared, |covered| {
+        let declared = super::declared(&config, &topology.worktree.path, covered)?;
+        granted_reach(registry, topology, &config, covered, declared)
+    })?;
+    Ok(covered
+        .into_iter()
+        .map(|(service, leased)| leased.into_covered(service))
+        .collect())
 }
 
-/// The Leases the Service `name`, declared as `declared`, holds now in the Worktree of `topology`, by Port name, and
-/// the URLs of the ones whose scheme is known. Nothing is granted. Blocking.
+/// The reach of the Service `name`, declared as `declared`, from the Leases it holds now in the Worktree of `topology`.
+/// Nothing is granted. A Group has no Leases of its own. Blocking.
 fn granted_reach(
     registry: &Registry,
     topology: &Topology,
     config: &Config,
     name: &str,
     declared: &ServiceConfig,
-) -> anyhow::Result<(BTreeMap<String, u16>, BTreeMap<String, String>)> {
-    let leases = environment::granted(registry, topology, config, name)?;
-    let driver = scheme_driver(
-        name,
-        declared,
-        &topology.worktree.path,
-        driver::user_dir().as_deref(),
-        || Ok(topology.main()?.worktree.path),
-    )?;
-    let urls = lease_urls(name, declared, driver.as_ref(), &leases)?;
-    Ok((leases, urls))
+) -> anyhow::Result<Leased> {
+    own_reach(name, declared, || {
+        let ports = environment::granted(registry, topology, config, name)?;
+        let health_port = declared
+            .health_port_name(name)?
+            .and_then(|port_name| ports.get(port_name).copied());
+        Leased::of(name, declared, topology, health_port, ports)
+    })
 }
 
 /// The Driver whose URL gives the scheme of the Leases of the Service `name`: the one it declares, else, for a
@@ -1186,6 +1222,110 @@ mod tests {
         urls.iter()
             .map(|&(port_name, url)| (port_name.to_owned(), url.to_owned()))
             .collect()
+    }
+
+    /// The reach of a Mailpit whose health check probes its SMTP Lease.
+    fn mailpit_reach() -> Leased {
+        Leased {
+            health_port: Some(24001),
+            ports: leases(&[("http", 24000), ("smtp", 24001)]),
+            urls: urls(&[("http", "http://localhost:24000"), ("smtp", "smtp://localhost:24001")]),
+        }
+    }
+
+    #[test]
+    fn the_probed_url_is_the_one_of_the_lease_the_health_check_probes() {
+        assert_eq!(mailpit_reach().probed_url().as_deref(), Some("smtp://localhost:24001"));
+
+        let unprobed = Leased {
+            health_port: None,
+            ..mailpit_reach()
+        };
+        assert_eq!(unprobed.probed_url(), None);
+
+        let without_scheme = Leased {
+            urls: urls(&[("http", "http://localhost:24000")]),
+            ..mailpit_reach()
+        };
+        assert_eq!(without_scheme.probed_url(), None);
+    }
+
+    #[test]
+    fn the_answer_of_up_for_a_service_carries_its_reach() {
+        let up = mailpit_reach().into_up("mailpit".to_owned(), StartOutcome::Reused, Some("dev".to_owned()));
+
+        assert_eq!(up.service, "mailpit");
+        assert_eq!(up.outcome, StartOutcome::Reused);
+        assert_eq!(up.via.as_deref(), Some("dev"));
+        assert_eq!(up.port, Some(24001));
+        assert_eq!(up.url.as_deref(), Some("smtp://localhost:24001"));
+        assert_eq!(up.ports, leases(&[("http", 24000), ("smtp", 24001)]));
+        assert_eq!(
+            up.urls,
+            urls(&[("http", "http://localhost:24000"), ("smtp", "smtp://localhost:24001")])
+        );
+        assert_eq!(up.warnings, Vec::<String>::new());
+        assert!(up.covers.is_empty());
+    }
+
+    #[test]
+    fn the_status_of_a_covered_service_carries_its_reach() {
+        assert_eq!(
+            mailpit_reach().into_covered("mailpit".to_owned()),
+            CoveredService {
+                service: "mailpit".to_owned(),
+                port: Some(24001),
+                ports: leases(&[("http", 24000), ("smtp", 24001)]),
+                urls: urls(&[("http", "http://localhost:24000"), ("smtp", "smtp://localhost:24001")]),
+            }
+        );
+    }
+
+    #[test]
+    fn the_walk_over_a_group_reaches_each_service_it_covers_in_the_order_it_covers_them() {
+        let group = declared("run = 'x'\ncovers = ['web', 'api']\n");
+
+        let reached = covered_reaches("dev", &group, |covered| {
+            Ok(Leased {
+                health_port: Some(if covered == "web" { 24000 } else { 24001 }),
+                ..Leased::default()
+            })
+        })
+        .unwrap();
+
+        let reached: Vec<(&str, Option<u16>)> = reached
+            .iter()
+            .map(|(service, leased)| (service.as_str(), leased.health_port))
+            .collect();
+        assert_eq!(reached, [("web", Some(24000)), ("api", Some(24001))]);
+    }
+
+    #[test]
+    fn the_walk_over_a_service_that_is_not_a_group_reaches_nothing() {
+        for text in ["run = 'x'\n", "compose = 'db'\n"] {
+            let reached = covered_reaches("web", &declared(text), |covered| -> anyhow::Result<Leased> {
+                panic!("{covered} is not covered")
+            })
+            .unwrap();
+            assert!(reached.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_group_has_no_leases_of_its_own_to_read() {
+        let group = declared("run = 'x'\ncovers = ['web']\n");
+
+        let reach = own_reach("dev", &group, || panic!("the Leases of a Group are not read")).unwrap();
+
+        assert_eq!(reach, Leased::default());
+    }
+
+    #[test]
+    fn a_service_that_is_not_a_group_is_reached_by_the_leases_read_for_it() {
+        for text in ["run = 'x'\n", "compose = 'db'\n"] {
+            let reach = own_reach("mailpit", &declared(text), || Ok(mailpit_reach())).unwrap();
+            assert_eq!(reach, mailpit_reach(), "{text}");
+        }
     }
 
     #[test]

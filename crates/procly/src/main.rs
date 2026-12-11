@@ -296,7 +296,7 @@ enum Command {
     /// Check that Procly can work here: `docker compose` v2, the Daemon and its version, the Session unit, the state
     /// documents, the `procly.toml` of the current Worktree and the Drivers it names, the Guard, Portless, the
     /// Worktrunk hooks, the ports Leases hold, the Orphans and the Portless aliases. Each problem comes with the
-    /// command that fixes it, and nothing is changed or run.
+    /// command that fixes or diagnoses it, and nothing is changed or run.
     #[command(
         after_help = "Run the commands it names yourself, or hand them to your coding agent with `--agent`. Exit codes: \
                       0 when every check passed, was skipped because it does not apply here, or is only a warning, 7 \
@@ -304,8 +304,8 @@ enum Command {
                       fails, such as for the agent CLI of `--agent` failing. See docs/doctor.md and docs/exit-codes.md."
     )]
     Doctor {
-        /// Hand a prompt listing the problems and the command that fixes each to your own coding agent in its
-        /// non-interactive mode, from the current directory. Without this flag no command is ever run, and when
+        /// Hand a prompt listing the problems and the command that fixes or diagnoses each to your own coding agent
+        /// in its non-interactive mode, from the current directory. Without this flag no command is ever run, and when
         /// every check passed no agent is started. The standard output of the agent goes to stderr. With `--json`,
         /// the prompt is in the document unless it was handed to the agent.
         #[arg(long, value_enum)]
@@ -1342,7 +1342,7 @@ fn doctor(state: &StateDir, agent: Option<AgentCli>, json: bool) -> anyhow::Resu
             );
         }
     } else if !json {
-        eprintln!("procly: {failed} {checks} failed, the commands above fix them and doctor ran none");
+        eprintln!("procly: {failed} {checks} failed, the commands above fix or diagnose them and doctor ran none");
     }
     Ok(ExitCode::from(EXIT_DOCTOR_FAILED))
 }

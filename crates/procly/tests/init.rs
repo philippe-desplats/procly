@@ -154,7 +154,7 @@ fn a_monorepo_gets_a_service_per_app_dev_script_and_a_group_for_the_root_dev_com
 [services.api]
 run = \"cd apps/api && bun run dev\"
 
-# The Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
+# The Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
 [services.dev]
 run = \"bun run dev\"
 covers = [\"api\", \"web\"]
@@ -1205,8 +1205,8 @@ fn init_says_nothing_of_worktree_hooks_without_a_worktrunk_config_or_once_the_bl
 }
 
 /// What stderr and the comment above a proposed Group say about secondary Worktrees, before any fixed port is named.
-const GROUP_WARNING: &str = "the Group dev isolates a secondary Worktree only when each app it covers reads its port \
-                             from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one";
+const GROUP_WARNING: &str = "the Group dev isolates a secondary Worktree only when each Service it covers reads its \
+                             port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one";
 
 /// The line of stderr that warns about the Group, which there is exactly one of.
 fn group_warning(output: &Output) -> String {
@@ -1297,6 +1297,9 @@ fn a_turbo_json_that_drops_the_port_variables_is_said_on_stderr_and_above_the_gr
     assert_loads(&procly, &main, "dev");
 }
 
+/// How every line about the file of turbo starts, whatever drops the port variables.
+const TURBO_LINE: &str = "Group dev runs turbo, and ";
+
 /// Runs init on a turbo monorepo whose root `dev` script is `script`, with the `extra` files, asserts it proposed the
 /// Group, and tells whether it says the port variables are dropped, on stderr and in the proposal alike.
 fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
@@ -1307,9 +1310,9 @@ fn says_dropped(script: &str, extra: &[(&str, &str)]) -> bool {
 
     let (notes, proposal) = (stderr(&output), stdout(&output));
     assert!(proposal.contains("[services.dev]"), "{script}: {proposal}");
-    let on_stderr = notes.contains("through to its tasks");
+    let on_stderr = notes.contains(TURBO_LINE);
     assert_eq!(
-        proposal.contains("through to its tasks"),
+        proposal.contains(TURBO_LINE),
         on_stderr,
         "{script} {extra:?}: {notes}\n{proposal}"
     );
@@ -1344,7 +1347,7 @@ fn the_port_variables_of_another_task_do_not_count() {
 fn every_task_the_group_runs_has_to_pass_the_port_variables() {
     let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(says_dropped("turbo run dev lint", &[("turbo.json", lint_only)]));
-    // The value of an option is no task, so `20` and `stream` ask nothing of the configuration.
+    // Nothing behind an option is read as a task, so `20` and `stream` ask nothing of the configuration.
     let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(!says_dropped(
         "turbo run dev --concurrency 20 --ui stream",
@@ -1353,6 +1356,25 @@ fn every_task_the_group_runs_has_to_pass_the_port_variables() {
     let both =
         r#"{"globalEnv": ["CI"], "tasks": {"dev": {"env": ["PORT_*"]}, "lint": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(!says_dropped("turbo run dev lint", &[("turbo.json", both)]));
+}
+
+#[test]
+fn the_tasks_of_a_turbo_command_are_read_up_to_its_first_option() {
+    let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped(
+        "turbo run dev --profile out.json",
+        &[("turbo.json", dev_only)]
+    ));
+    let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(says_dropped(
+        "turbo run dev lint --filter web",
+        &[("turbo.json", lint_only)]
+    ));
+    // No task comes before the first option, so there is none to check.
+    assert!(!says_dropped(
+        "turbo run --cache-dir .turbo --log-order grouped dev",
+        &[DROPPING]
+    ));
 }
 
 /// A `turbo.json` that passes no port variable through.
@@ -1502,6 +1524,167 @@ fn an_entry_that_starts_with_a_bang_takes_out_what_it_matches() {
     assert!(!says_dropped_without_ports(others), "{others}");
 }
 
+/// What stderr and the comment above the Group say when the `!` entry `entry`, listed under `key`, takes `excluded`
+/// out, after `the ` or `The `.
+fn turbo_exclusion(excluded: &str, entry: &str, key: &str) -> String {
+    format!("{TURBO_LINE}turbo.json excludes {excluded} with \"{entry}\" in {key}, remove that entry.")
+}
+
+/// Runs init on the Worktree `main` and asserts that `line` is the one thing it says about turbo, on stderr and in the
+/// comment right above the Group, and that the proposal loads.
+fn assert_says_about_turbo(procly: &Procly, main: &Path, line: &str) {
+    let output = init(procly, main);
+
+    let (notes, proposal) = (stderr(&output), stdout(&output));
+    assert!(notes.contains(&format!("procly: the {line}\n")), "{line}\n{notes}");
+    assert_eq!(notes.matches(TURBO_LINE).count(), 1, "{notes}");
+    assert_eq!(proposal.matches(TURBO_LINE).count(), 1, "{proposal}");
+    assert!(
+        proposal.contains(&format!("\n# The {line}\n[services.dev]\n")),
+        "{line}\n{proposal}"
+    );
+    assert_loads(procly, main, "dev");
+}
+
+#[test]
+fn a_bang_entry_that_takes_out_a_port_variable_is_named_with_its_key() {
+    for (script, config, excluded, entry, key) in [
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["PORT_*", "!PORT_WEB_HTTP"]}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_HTTP",
+            "globalPassThroughEnv",
+        ),
+        (
+            "turbo run dev",
+            r#"{"globalEnv": ["*", "!PORT_WEB_*"]}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_*",
+            "globalEnv",
+        ),
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["*"], "tasks": {"dev": {"passThroughEnv": ["!PORT_API_HTTP"]}}}"#,
+            "PORT_API_HTTP",
+            "!PORT_API_HTTP",
+            "tasks.dev.passThroughEnv",
+        ),
+        // The entry takes out the 2 variables, and the first one is named.
+        (
+            "turbo run dev",
+            r#"{"pipeline": {"dev": {"env": ["PORT_*", "!PORT_*"]}}}"#,
+            "PORT_API_HTTP",
+            "!PORT_*",
+            "pipeline.dev.env",
+        ),
+        // Behind a task that gets them all.
+        (
+            "turbo run dev lint",
+            r#"{"globalPassThroughEnv": ["PORT_*"], "tasks": {"lint": {"env": ["!PORT_WEB_HTTP"]}}}"#,
+            "PORT_WEB_HTTP",
+            "!PORT_WEB_HTTP",
+            "tasks.lint.env",
+        ),
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, script, &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_exclusion(excluded, entry, key));
+    }
+}
+
+#[test]
+fn a_bang_entry_over_a_variable_that_no_entry_lists_leaves_the_advice() {
+    // Without the `!` entry the variable would still not pass.
+    for config in [
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_WEB_HTTP"]}"#,
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_*"]}"#,
+        // Listed for a task the command does not run.
+        r#"{"globalEnv": ["!PORT_*"], "tasks": {"build": {"env": ["PORT_*"]}}}"#,
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
+    }
+}
+
+#[test]
+fn one_line_says_both_when_a_bang_entry_takes_a_variable_out_and_another_is_listed_by_no_entry() {
+    for (script, config, key) in [
+        (
+            "turbo run dev",
+            r#"{"globalPassThroughEnv": ["PORT_WEB_*", "!PORT_WEB_HTTP"]}"#,
+            "globalPassThroughEnv",
+        ),
+        // The variable no entry lists is that of another task.
+        (
+            "turbo run dev lint",
+            r#"{"tasks": {"dev": {"env": ["PORT_*", "!PORT_WEB_HTTP"]}}}"#,
+            "tasks.dev.env",
+        ),
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, script, &[("turbo.json", config)]);
+        let line = format!(
+            "{TURBO_LINE}turbo.json excludes PORT_WEB_HTTP with \"!PORT_WEB_HTTP\" in {key} and does not pass PORT_* \
+             through to its tasks, remove that entry and add \"PORT_*\" to globalPassThroughEnv in turbo.json."
+        );
+        assert_says_about_turbo(&procly, &main, &line);
+    }
+}
+
+#[test]
+fn a_bang_entry_that_takes_out_no_variable_of_the_tasks_run_leaves_the_advice() {
+    for config in [
+        r#"{"globalPassThroughEnv": ["CI", "!PORT_ADMIN_*"]}"#,
+        r#"{"globalPassThroughEnv": ["CI"], "tasks": {"build": {"env": ["!PORT_*"]}}}"#,
+    ] {
+        let procly = Procly::new();
+        let main = turbo_monorepo(&procly, "turbo run dev", &[("turbo.json", config)]);
+        assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
+    }
+}
+
+#[test]
+fn a_group_whose_services_got_no_port_names_the_bang_entry_that_takes_every_port_variable_out() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", r#"{"globalPassThroughEnv": ["*", "!PORT_*"]}"#));
+    let main = repository(&procly, &files);
+
+    let line = turbo_exclusion("the PORT_ variables", "!PORT_*", "globalPassThroughEnv");
+
+    assert_says_about_turbo(&procly, &main, &line);
+}
+
+#[test]
+fn a_group_whose_services_got_no_port_keeps_the_advice_when_no_wildcard_lists_their_variables() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("turbo.json", r#"{"globalPassThroughEnv": ["CI", "!PORT_*"]}"#));
+    let main = repository(&procly, &files);
+
+    assert_says_about_turbo(&procly, &main, &turbo_warning("turbo.json"));
+}
+
+#[test]
+fn a_line_break_in_a_task_does_not_break_the_line_that_names_its_key() {
+    let procly = Procly::new();
+    // A carriage return alone does not end a line of the comment, and TOML refuses it there.
+    let main = turbo_monorepo(
+        &procly,
+        "turbo run 'de\\rv'",
+        &[(
+            "turbo.json",
+            r#"{"globalEnv": ["*"], "tasks": {"de\rv": {"env": ["!PORT_WEB_HTTP"]}}}"#,
+        )],
+    );
+
+    let line = turbo_exclusion("PORT_WEB_HTTP", "!PORT_WEB_HTTP", "tasks.de v.env");
+
+    assert_says_about_turbo(&procly, &main, &line);
+}
+
 #[test]
 fn a_turbo_json_in_loose_mode_gets_no_line() {
     let loose = r#"{"envMode": "loose", "globalPassThroughEnv": ["CI"]}"#;
@@ -1557,7 +1740,7 @@ fn the_port_variables_listed_by_name_are_those_procly_env_prints_for_the_group()
 
     let output = init(&procly, &main);
 
-    assert!(!stderr(&output).contains("through to its tasks"), "{}", stderr(&output));
+    assert!(!stderr(&output).contains(TURBO_LINE), "{}", stderr(&output));
     let environment = procly.procly_in(&main, &["env", "dev"]);
     assert_success(&environment);
     assert!(
@@ -1575,7 +1758,7 @@ fn says_dropped_without_ports(config: &str) -> bool {
     files.push(("turbo.json", config));
     let main = repository(&procly, &files);
 
-    stderr(&init(&procly, &main)).contains("through to its tasks")
+    stderr(&init(&procly, &main)).contains(TURBO_LINE)
 }
 
 #[test]
@@ -2369,4 +2552,269 @@ fn a_line_break_in_the_name_of_a_compose_service_does_not_end_its_comment() {
         &format!("# {}", left_out("db [services.injected] run", "DB_PORT")),
     );
     assert_loads(&procly, &main, "db--services-injected--run");
+}
+
+#[test]
+fn the_last_port_of_an_env_example_is_taken_as_a_dotenv_loader_would() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\nPORT=3001\n"),
+            // A later assignment that is no port number does not hide the one before it.
+            ("web", "vite", "PORT=4000\nPORT=4001\nPORT=${WEB_PORT}\n"),
+        ],
+    );
+
+    let proposal = stdout(&init(&procly, &main));
+
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3001), "{proposal}");
+    assert_comment_above(&proposal, "api", "# port 3001 read from apps/api/.env.example");
+    assert_eq!(run_and_port(&proposal, "web").1, Some(4001), "{proposal}");
+}
+
+/// The lines of stderr that name the Services declaring the same port.
+fn shared_port_lines(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.contains("declare port"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn two_packages_with_the_same_port_in_their_env_example_are_named_with_both_files() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[("web", "vite", "PORT=3000\n"), ("api", "node ace serve", "PORT=3000\n")],
+    );
+
+    let output = init(&procly, &main);
+
+    let line = "api and web both declare port 3000 (apps/api/.env.example, apps/web/.env.example), the Main worktree can \
+                bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&output)
+    );
+    let proposal = stdout(&output);
+    // Under the comment the Service already has, and above no other Service.
+    assert_comment_above(
+        &proposal,
+        "api",
+        &format!("# port 3000 read from apps/api/.env.example\n# {line}"),
+    );
+    assert_eq!(proposal.matches(line).count(), 1, "{proposal}");
+    // The proposed ports stay as the files state them.
+    assert_eq!(run_and_port(&proposal, "api").1, Some(3000), "{proposal}");
+    assert_eq!(run_and_port(&proposal, "web").1, Some(3000), "{proposal}");
+
+    let json = procly.procly_in(&main, &["init", "--json"]);
+
+    assert_success(&json);
+    assert_eq!(
+        shared_port_lines(&json),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&json)
+    );
+}
+
+#[test]
+fn a_covered_service_that_declares_no_port_shares_none_whatever_its_env_example_says() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    // Writes 2 ports, so its Service declares none and gets its port from its Lease.
+    files[2] = (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"dev": "a --port 4000 & b --port 4001"}}"#,
+    );
+    files.push(("apps/web/.env.example", "PORT=3000\n"));
+    files.push(("apps/api/.env.example", "PORT=3000\n"));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    // The Group still names both files, since each package reads 3000 from its own.
+    assert_eq!(
+        group_warning(&output),
+        format!(
+            "procly: {GROUP_WARNING}, and api has port 3000 written in apps/api/.env.example, web has port 3000 \
+             written in apps/web/.env.example."
+        )
+    );
+    assert_eq!(run_and_port(&stdout(&output), "web").1, None);
+    assert_eq!(shared_port_lines(&output), Vec::<String>::new(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_port_of_a_dev_script_equal_to_one_of_an_env_example_is_named_with_its_package_json() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\n"),
+            // The script wins over the example, so the file named is the one the port was read from.
+            ("web", "next dev --port 3000", "PORT=4000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (apps/api/.env.example, apps/web/package.json), the Main \
+             worktree can bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn each_port_declared_several_times_gets_one_line_naming_all_its_services() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("a", "vite --port 5000", ""),
+            ("b", "vite", "PORT=3000\n"),
+            ("c", "vite", "PORT=5000\n"),
+            ("d", "vite --port=3000", ""),
+            ("e", "vite", "PORT=5000\n"),
+            ("f", "vite", "PORT=6000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    let low = "b and d both declare port 3000 (apps/b/.env.example, apps/d/package.json), the Main worktree can bind \
+               it only once";
+    let high = "a, c and e all declare port 5000 (apps/a/package.json, apps/c/.env.example, apps/e/.env.example), the \
+                Main worktree can bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {low}"), format!("procly: {high}")],
+        "{}",
+        stderr(&output)
+    );
+    let proposal = stdout(&output);
+    assert_comment_above(&proposal, "a", &format!("# {high}"));
+    assert_comment_above(
+        &proposal,
+        "b",
+        &format!("# port 3000 read from apps/b/.env.example\n# {low}"),
+    );
+}
+
+#[test]
+fn distinct_ports_get_no_line_about_a_shared_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[
+            ("api", "node ace serve", "PORT=3000\n"),
+            ("web", "next dev --port 3001", "PORT=3000\n"),
+            // Writes 2 ports, so it declares none, whatever its example says.
+            ("two", "a --port 4000 & b --port 4001", "PORT=3000\n"),
+            // No port at all.
+            ("worker", "node worker.js", ""),
+            ("queue", "node queue.js", ""),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(shared_port_lines(&output), Vec::<String>::new(), "{}", stderr(&output));
+    assert!(!stdout(&output).contains("declare port"), "{}", stdout(&output));
+}
+
+#[test]
+fn two_services_a_group_covers_with_the_same_port_are_named_too() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("apps/api/.env.example", "PORT=3000\n"));
+    // The last assignment is the one both the Service and the Group read.
+    files.push(("apps/web/.env.example", "PORT=3001\nPORT=3000\n"));
+    // A Compose service on the same port is not a package Service.
+    files.push((
+        "compose.yaml",
+        "services:\n  queue:\n    image: acme/queue\n    ports:\n      - '3000:3000'\n",
+    ));
+    let main = repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (apps/api/.env.example, apps/web/.env.example), the Main \
+             worktree can bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        group_warning(&output),
+        format!(
+            "procly: {GROUP_WARNING}, and api has port 3000 written in apps/api/.env.example, web has port 3000 \
+             written in apps/web/.env.example."
+        )
+    );
+    assert_loads(&procly, &main, "api");
+}
+
+#[test]
+fn packages_below_a_root_without_a_package_json_that_share_a_port_are_named() {
+    let procly = Procly::new();
+    let main = tracked_repository(
+        &procly,
+        &[
+            (
+                "api/package.json",
+                r#"{"name": "api", "scripts": {"dev": "vite --port 3000"}}"#,
+            ),
+            ("web/package.json", r#"{"name": "web", "scripts": {"dev": "vite"}}"#),
+            ("web/.env.example", "PORT=3000\n"),
+        ],
+    );
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        shared_port_lines(&output),
+        [
+            "procly: api and web both declare port 3000 (api/package.json, web/.env.example), the Main worktree can \
+             bind it only once"
+        ],
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_line_about_a_shared_port() {
+    let procly = Procly::new();
+    let main = apps_with_env_examples(
+        &procly,
+        &[("api", "vite --port 3000", ""), ("web", "vite --port 3000", "")],
+    );
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let output = init(&procly, &main);
+
+    let line = "api and web both declare port 3000 (apps/a b/package.json, apps/web/package.json), the Main worktree \
+                can bind it only once";
+    assert_eq!(
+        shared_port_lines(&output),
+        [format!("procly: {line}")],
+        "{}",
+        stderr(&output)
+    );
+    assert_comment_above(&stdout(&output), "api", &format!("# {line}"));
+    assert_loads(&procly, &main, "api");
 }

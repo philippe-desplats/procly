@@ -64,6 +64,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use self::clock::Clock;
 pub(crate) use self::compose::major as compose_major;
 use self::compose::{Composes, Isolated};
+pub(crate) use self::compose::{lacks_compose_plugin, no_compose_plugin_reason};
 use self::container_record::ContainerRecords;
 use self::foreign_cache::ForeignCache;
 use self::held::HeldEnvironments;
