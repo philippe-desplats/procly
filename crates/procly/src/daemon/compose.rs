@@ -2034,6 +2034,12 @@ fn trimmed_output(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_missing_compose_plugin_is_read_from_the_first_line_that_says_something() {
+        assert!(lacks_compose_plugin("\n  \n  unknown flag: --short\nUsage:  docker"));
+        assert!(!lacks_compose_plugin("Usage:  docker\nunknown flag: --short"));
+    }
+
     fn record(service: &str, worktrees: &[&str], isolated: Option<&str>) -> ContainerRecord {
         ContainerRecord {
             repository: PathBuf::from("/p/work/acme/.git"),
