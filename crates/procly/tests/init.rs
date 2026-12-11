@@ -1138,6 +1138,23 @@ fn a_kept_command_that_names_no_package_gets_no_group_and_stderr_says_so() {
 }
 
 #[test]
+fn an_escape_in_a_command_that_is_not_tied_is_a_space_in_the_note_with_and_without_json() {
+    let procly = Procly::new();
+    // The package name is in the command and in the reason it is not tied, so the escape is in the note twice.
+    let main = monorepo_with_root_script(&procly, "pnpm --filter a\u{1b}b dev & stripe listen");
+
+    for args in [&["init"][..], &["init", "--json"]] {
+        let output = procly.procly_in(&main, args);
+
+        assert_success(&output);
+        let notes = stderr(&output);
+        let note = "procly: `pnpm --filter a b dev` cannot be tied to one Service: `a b` is not a package with a `dev` \
+                    script.";
+        assert!(notes.lines().any(|line| line == note), "{args:?}: {notes:?}");
+    }
+}
+
+#[test]
 fn a_command_run_after_a_cd_home_is_said_to_run_outside_the_worktree() {
     for script in [
         "cd && next dev & stripe listen",
