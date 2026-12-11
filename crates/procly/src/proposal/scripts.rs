@@ -386,14 +386,25 @@ fn add_package(
     if let Some(port) = example {
         service.ports.insert(PORT_NAME.to_owned(), port);
     }
-    let portless = service.ports.is_empty();
+    let declared = service.ports.values().next().copied();
     let name = proposal.add(&package.name, service);
     if let Some(port) = example {
         proposal
             .comments
             .insert(name.clone(), format!("port {port} read from {file}"));
     }
-    if portless {
+    if let Some(port) = declared {
+        let read_from = if written {
+            super::single_line(&package.dir.join("package.json").display().to_string())
+        } else {
+            file
+        };
+        proposal
+            .package_ports
+            .entry(port)
+            .or_default()
+            .insert(name.clone(), read_from);
+    } else {
         let why = if written {
             "its dev script writes several different ones, so none is taken".to_owned()
         } else {
@@ -439,14 +450,40 @@ fn propose_nested(worktree: &Path, from: &Path, proposal: &mut Proposal) -> Resu
 /// Adds the Services the `dev` scripts of the Worktree rooted at `worktree` call for: one per workspace package with
 /// a `dev` script, and a Group for the `dev` script of the root that covers them, or, without workspaces, one for the
 /// root package. A Worktree with no root `package.json` gets one per package below its root instead, see
-/// [`propose_nested`]. Tells whether the Worktree has a root `package.json`.
+/// [`propose_nested`]. Then names the Services that declare the same port, see [`note_shared_ports`]. Tells whether the
+/// Worktree has a root `package.json`.
 pub(super) fn propose(worktree: &Path, from: &Path, proposal: &mut Proposal) -> Result<bool, ProposalError> {
-    let Some(root) = read_package(worktree)? else {
-        propose_nested(worktree, from, proposal)?;
-        return Ok(false);
-    };
-    propose_root(worktree, &root, proposal)?;
-    Ok(true)
+    let root = read_package(worktree)?;
+    match &root {
+        Some(root) => propose_root(worktree, root, proposal)?,
+        None => propose_nested(worktree, from, proposal)?,
+    }
+    note_shared_ports(proposal);
+    Ok(root.is_some())
+}
+
+/// Says which package Services declare the same port, which the Main worktree cannot bind twice: one note per such port,
+/// also written as a comment above the first of its Services.
+fn note_shared_ports(proposal: &mut Proposal) {
+    for (port, services) in &proposal.package_ports {
+        let names: Vec<&str> = services.keys().map(String::as_str).collect();
+        let Some((last, others @ [first, ..])) = names.split_last() else {
+            continue;
+        };
+        let quantifier = if others.len() == 1 { "both" } else { "all" };
+        let files: Vec<&str> = services.values().map(String::as_str).collect();
+        let line = format!(
+            "{} and {last} {quantifier} declare port {port} ({}), the Main worktree can bind it only once",
+            others.join(", "),
+            files.join(", ")
+        );
+        let comment = proposal.comments.entry((*first).to_owned()).or_default();
+        if !comment.is_empty() {
+            comment.push('\n');
+        }
+        comment.push_str(&line);
+        proposal.notes.push(line);
+    }
 }
 
 /// Adds the Services the root `package.json` `root` of the Worktree and its workspaces call for, see [`propose`].
@@ -590,7 +627,8 @@ fn fixed_ports(
     Ok(fixed)
 }
 
-/// The `PORT` the `.env.example` of the package in `dir` sets, `None` when it has no such file or no such key.
+/// The `PORT` the `.env.example` of the package in `dir` sets, `None` when it has no such file or no such key. Several
+/// assignments leave the last one that is a port number, as a dotenv loader keeps the last assignment of a key.
 fn example_port(worktree: &Path, dir: &Path) -> Result<Option<u16>, ProposalError> {
     let path = worktree.join(dir).join(ENV_EXAMPLE);
     let bytes = match fs::read(&path) {
@@ -599,7 +637,7 @@ fn example_port(worktree: &Path, dir: &Path) -> Result<Option<u16>, ProposalErro
         Err(source) => return Err(ProposalError::Read { path, source }),
     };
     // A comment in another encoding than UTF-8 hides no `PORT`.
-    Ok(String::from_utf8_lossy(&bytes).lines().find_map(port_assignment))
+    Ok(String::from_utf8_lossy(&bytes).lines().rev().find_map(port_assignment))
 }
 
 /// The port a line of an Env file assigns to `PORT`, as in `PORT=3000`, `export PORT="3000"` or `PORT = 3000`.

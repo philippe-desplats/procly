@@ -114,6 +114,9 @@ struct Proposal {
     /// A comment written right above the table of a Service, by the name of the Service.
     #[serde(skip)]
     comments: BTreeMap<String, String>,
+    /// The ports the package Services declare, each with the names of those Services and the file each read it from.
+    #[serde(skip)]
+    package_ports: BTreeMap<u16, BTreeMap<String, String>>,
 }
 
 impl Proposal {
