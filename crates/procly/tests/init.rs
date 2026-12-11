@@ -1155,9 +1155,10 @@ fn an_escape_in_a_command_that_is_not_tied_is_a_space_in_the_note_with_and_witho
 }
 
 #[test]
-fn a_right_to_left_override_in_a_command_that_is_not_tied_is_a_space_in_the_note() {
+fn a_right_to_left_override_written_as_a_json_escape_in_a_command_that_is_not_tied_is_a_space_in_the_note() {
     let procly = Procly::new();
-    // A `package.json` written by hand holds U+202E as the JSON escape, never as the raw character `serde_json` writes.
+    // The test rewrites the `package.json` with U+202E as the JSON escape, the form a hand-written file may hold,
+    // where `serde_json` writes the raw character.
     let main = monorepo_with_root_script(&procly, "pnpm --filter a\u{202e}b dev & stripe listen");
     let package = main.join("package.json");
     let raw = fs::read_to_string(&package).expect("read the root package.json");
