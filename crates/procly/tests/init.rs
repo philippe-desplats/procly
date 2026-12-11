@@ -1157,7 +1157,15 @@ fn an_escape_in_a_command_that_is_not_tied_is_a_space_in_the_note_with_and_witho
 #[test]
 fn a_right_to_left_override_in_a_command_that_is_not_tied_is_a_space_in_the_note() {
     let procly = Procly::new();
+    // A `package.json` written by hand holds U+202E as the JSON escape, never as the raw character `serde_json` writes.
     let main = monorepo_with_root_script(&procly, "pnpm --filter a\u{202e}b dev & stripe listen");
+    let package = main.join("package.json");
+    let raw = fs::read_to_string(&package).expect("read the root package.json");
+    assert!(
+        raw.contains('\u{202e}'),
+        "the root package.json holds the raw character: {raw}"
+    );
+    write(&package, &raw.replace('\u{202e}', "\\u202e"));
 
     let output = init(&procly, &main);
 
@@ -1168,28 +1176,33 @@ fn a_right_to_left_override_in_a_command_that_is_not_tied_is_a_space_in_the_note
 }
 
 #[test]
-fn an_escape_or_override_in_the_name_of_the_worktree_is_a_space_in_the_line_naming_the_proposal_file() {
+fn a_line_break_an_escape_or_an_override_in_the_name_of_the_worktree_is_a_space_in_the_line_naming_the_proposal_file() {
     let procly = Procly::new();
-    // No line break here: a Worktree whose path holds one is not resolved.
-    let main = git_repository(procly.scratch(), "a\u{1b}b\u{202e}c");
+    let main = git_repository(procly.scratch(), "a\nb\u{1b}c\u{202e}d");
     write(
         &main.join("package.json"),
         r#"{"name": "shop", "scripts": {"dev": "node server.js"}}"#,
     );
-    let file = main.with_file_name("a b c").join("procly.toml");
+    let file = main.with_file_name("a b c d").join("procly.toml");
+    let file = file.display();
 
-    for line in [
-        format!("procly: wrote {}", file.display()),
-        format!(
-            "procly: {} exists already, left as it is, the proposal above is not written",
-            file.display()
-        ),
-    ] {
-        let output = init(&procly, &main);
+    let first = init(&procly, &main);
 
-        let notes = stderr(&output);
-        assert!(notes.lines().any(|printed| printed == line), "{line}\n{notes:?}");
-    }
+    let wrote = format!("procly: wrote {file}");
+    let notes = stderr(&first);
+    assert!(
+        notes.lines().any(|printed| printed == wrote),
+        "the `wrote` line of the first init: {wrote:?}\n{notes:?}"
+    );
+
+    let second = init(&procly, &main);
+
+    let exists = format!("procly: {file} exists already, left as it is, the proposal above is not written");
+    let notes = stderr(&second);
+    assert!(
+        notes.lines().any(|printed| printed == exists),
+        "the `exists already` line of the second init: {exists:?}\n{notes:?}"
+    );
 }
 
 #[test]

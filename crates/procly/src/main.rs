@@ -17,6 +17,7 @@ mod mcp;
 mod output;
 mod placeholder;
 mod ports;
+mod printable;
 mod proposal;
 mod shell;
 mod status;
@@ -1237,7 +1238,7 @@ fn init(json: bool) -> anyhow::Result<ExitCode> {
 /// The line of stderr that says whether `init` wrote the proposal to `file`, on one line whatever the directory of the
 /// Worktree is called.
 fn proposal_file_line(file: &Path, written: bool) -> String {
-    let file = ansi::single_line(&file.display().to_string());
+    let file = printable::path_line(file);
     if written {
         format!("procly: wrote {file}")
     } else {

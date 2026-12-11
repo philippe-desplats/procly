@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_yaml_ng::Value;
 
 use super::{HealthEntry, Proposal, ProposalError, ResourceEntry, ServiceEntry, service_name};
-use crate::ansi;
 use crate::guard::COMPOSE_FILES;
+use crate::printable;
 use crate::topology::SLUG_MAX_LEN;
 
 /// The databases a Postgres server keeps for itself, which a Logical resource is never pointed at.
@@ -279,8 +279,9 @@ fn unread_variable(mapping: &Value) -> Option<String> {
 /// What the proposal says of each port of the compose service `name` that it leaves out because its variable has no
 /// default, one sentence per variable.
 fn unread_ports(name: &str, service: &Value) -> Vec<String> {
-    // Keeps the sentence on one line, whatever the name holds.
-    let name = ansi::single_line(name);
+    // The sentence goes into a note on stderr and a comment of the proposal, where a line break or an escape in the
+    // name would break the line.
+    let name = printable::line(name);
     let mut sentences = Vec::new();
     for variable in port_entries(service).filter_map(unread_variable) {
         let sentence =

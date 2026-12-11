@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::ansi;
 use crate::config::VERSIONED_FILE;
 use crate::daemon::worktrunk;
+use crate::printable;
 use crate::proposal::{self, ProposalError};
 use crate::topology::{self, Topology, TopologyError};
 
@@ -61,7 +61,7 @@ pub(crate) fn propose(cwd: &Path) -> Result<ProposalReport, InitError> {
         .notes
         .into_iter()
         .chain(worktrunk::suggestion(&worktree))
-        .map(|note| ansi::single_line(&note))
+        .map(|note| printable::line(&note))
         .collect();
     Ok(ProposalReport {
         file,
