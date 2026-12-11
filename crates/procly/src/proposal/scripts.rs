@@ -55,9 +55,12 @@ impl Manager {
     }
 }
 
+/// The manifest of a package.
+const PACKAGE_JSON: &str = "package.json";
+
 /// Reads the `package.json` in `dir`, `None` when there is none.
 fn read_package(dir: &Path) -> Result<Option<Value>, ProposalError> {
-    let path = dir.join("package.json");
+    let path = dir.join(PACKAGE_JSON);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -116,6 +119,13 @@ impl Package {
             ports,
             ..ServiceEntry::process(run)
         }
+    }
+
+    /// The path of `file` in the package, or of its directory with no `file`, as a comment or a note prints it:
+    /// relative to the root of the Worktree, and on a single line since a directory name may hold a line break.
+    fn display_path(&self, file: Option<&str>) -> String {
+        let path = file.map_or_else(|| self.dir.clone(), |file| self.dir.join(file));
+        super::single_line(&path.display().to_string())
     }
 
     /// `command` run from the directory of the package.
@@ -353,7 +363,7 @@ fn tracked_packages(worktree: &Path) -> Result<Vec<Package>, ProposalError> {
     })?;
     let mut packages = Vec::new();
     for manifest in manifests {
-        if manifest.file_name() != Some(OsStr::new("package.json")) {
+        if manifest.file_name() != Some(OsStr::new(PACKAGE_JSON)) {
             continue;
         }
         let Some(dir) = manifest.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
@@ -374,8 +384,7 @@ fn add_package(
     manager: Manager,
     proposal: &mut Proposal,
 ) -> Result<String, ProposalError> {
-    // A directory name may hold a line break, which would end the comment or the line of stderr that names the file.
-    let file = super::single_line(&package.dir.join(ENV_EXAMPLE).display().to_string());
+    let file = package.display_path(Some(ENV_EXAMPLE));
     let written = !script_ports(&package.script).is_empty();
     let example = if written {
         None
@@ -395,7 +404,7 @@ fn add_package(
     }
     if let Some(port) = declared {
         let read_from = if written {
-            super::single_line(&package.dir.join("package.json").display().to_string())
+            package.display_path(Some(PACKAGE_JSON))
         } else {
             file
         };
@@ -431,10 +440,11 @@ fn propose_nested(worktree: &Path, from: &Path, proposal: &mut Proposal) -> Resu
         packages = vec![packages.swap_remove(at)];
     } else {
         proposal.notes.extend(separate.iter().map(|package| {
-            let dir = package.dir.display();
+            let manifest = package.display_path(Some(PACKAGE_JSON));
+            let dir = package.display_path(None);
             format!(
-                "{dir}/package.json has a dev script, but {dir} holds its own {VERSIONED_FILE}, so it is a separate \
-                 project and is not proposed."
+                "{manifest} has a dev script, but {dir} holds its own {VERSIONED_FILE}, so it is a separate project \
+                 and is not proposed."
             )
         }));
     }
@@ -609,17 +619,18 @@ fn fixed_ports(
         if !covers.contains(&member.service) {
             continue;
         }
-        let manifest = package.dir.join("package.json");
         let found = match bind_port(&package.script) {
-            Some((port, _)) => Some((port, format!("the dev script of {}", manifest.display()))),
-            None => example_port(worktree, &package.dir)?
-                .map(|port| (port, package.dir.join(ENV_EXAMPLE).display().to_string())),
+            Some((port, _)) => {
+                let manifest = package.display_path(Some(PACKAGE_JSON));
+                Some((port, format!("the dev script of {manifest}")))
+            }
+            None => example_port(worktree, &package.dir)?.map(|port| (port, package.display_path(Some(ENV_EXAMPLE)))),
         };
         if let Some((port, place)) = found {
             fixed.push(FixedPort {
                 service: member.service.clone(),
                 port,
-                place: super::single_line(&place),
+                place,
             });
         }
     }

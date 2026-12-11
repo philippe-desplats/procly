@@ -2059,6 +2059,25 @@ fn a_tracked_package_in_a_directory_with_its_own_procly_toml_is_a_separate_proje
 }
 
 #[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_note_about_a_separate_project() {
+    let procly = Procly::new();
+    let mut files = NESTED_APP.to_vec();
+    files.push((
+        "sample/a\nb/package.json",
+        r#"{"name": "acme-shop", "scripts": {"dev": "vite"}}"#,
+    ));
+    files.push(("sample/a\nb/procly.toml", "[services.web]\nrun = 'sleep 1000'\n"));
+    let main = tracked_repository(&procly, &files);
+
+    let output = init(&procly, &main);
+
+    let said = stderr(&output);
+    let note = "procly: sample/a b/package.json has a dev script, but sample/a b holds its own procly.toml, so it is a \
+                separate project and is not proposed.";
+    assert!(said.lines().any(|line| line == note), "{said}");
+}
+
+#[test]
 fn without_a_root_package_json_nor_a_tracked_one_with_a_dev_script_init_says_where_it_looked() {
     let procly = Procly::new();
     let main = tracked_repository(
