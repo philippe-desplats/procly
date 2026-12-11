@@ -87,8 +87,8 @@ How Rust code is written in this repository. Process and PTY handling has its ow
   - Example: `crates/procly/tests/cli.rs` runs `procly --version` and asserts on its stdout and exit status.
 
 - **ALWAYS** test pure logic (parsing, port arithmetic, template rendering) with unit tests in a `#[cfg(test)] mod tests` at the bottom of its module.
-  - Pure logic tested in place stays fast and close to the code. Everything touching a process, a socket or the filesystem goes through an integration test instead.
-  - Example: `Range` parsing and Derived variable rendering get unit tests, `procly up` gets an integration test.
+  - Pure logic tested in place stays fast and close to the code. A unit test may also give the function under test a temporary directory, or run `git` in one, to check that function's own contract. What a command does, and anything that starts a Daemon or a Service or listens on a socket, goes through an integration test of the binary instead.
+  - Example: `Range` parsing, Derived variable rendering and `topology::resolve` in a temporary Repository get unit tests, `procly up` gets an integration test.
 
 - **ALWAYS** mark a test that needs Docker by a name starting with `docker_` and a first line `if !require_docker() { return; }`, from `tests/common/mod.rs`.
   - A machine without `docker compose` v2 skips these slow tests and prints why, so the suite stays green there.
