@@ -37,7 +37,8 @@ pub(crate) struct ProposalReport {
     pub(crate) toml: String,
     /// Whether the Worktree had no `procly.toml`. One that exists is never overwritten.
     pub(crate) written: bool,
-    /// The choices the proposal made that deserve a second look. They go to stderr, the document does not carry them.
+    /// The choices the proposal made that deserve a second look, one line each with no control character. They go to
+    /// stderr, the document does not carry them.
     #[serde(skip)]
     pub(crate) notes: Vec<String>,
 }
@@ -56,6 +57,8 @@ pub(crate) fn propose(cwd: &Path) -> Result<ProposalReport, InitError> {
     let written = write_new(&file, &proposed.toml)?;
     let mut notes = proposed.notes;
     notes.extend(worktrunk::suggestion(&worktree));
+    // Cleaned here, whatever built the note, since a note may quote text of the Worktree and goes to the terminal.
+    let notes = notes.iter().map(|note| proposal::single_line(note)).collect();
     Ok(ProposalReport {
         file,
         toml: proposed.toml,

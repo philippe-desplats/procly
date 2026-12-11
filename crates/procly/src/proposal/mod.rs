@@ -167,7 +167,7 @@ fn service_name(raw: &str, fallback: &str) -> String {
 
 /// `text` on a single line, each control character a space, so that a name read from the Worktree, which may hold a
 /// line break, does not end the TOML comment or the line of stderr it is written in.
-fn single_line(text: &str) -> String {
+pub(crate) fn single_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
@@ -204,7 +204,8 @@ pub(crate) fn propose(worktree: &Path, from: &Path, repository: &str) -> Result<
 }
 
 /// `body` with each comment of `comments` written right above the table of its Service, one comment line per line of
-/// its text. A Service name of a proposal is a bare TOML key, so its table is written `[services.<name>]`.
+/// its text, each control character left in a line a space. A Service name of a proposal is a bare TOML key, so its
+/// table is written `[services.<name>]`.
 fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
     let mut text = String::with_capacity(body.len());
     for line in body.split_inclusive('\n') {
@@ -215,7 +216,7 @@ fn with_comments(body: &str, comments: &BTreeMap<String, String>) -> String {
             .and_then(|name| comments.get(name));
         for comment in comment.into_iter().flat_map(|comment| comment.lines()) {
             text.push_str("# ");
-            text.push_str(comment);
+            text.push_str(&single_line(comment));
             text.push('\n');
         }
         text.push_str(line);
@@ -234,6 +235,15 @@ mod tests {
         assert_eq!(
             with_comments(body, &comments),
             "[services.api]\nrun = \"a\"\n\n# the Group\n[services.dev]\nrun = \"b\"\n\n[services.dev.env]\nX = \"1\"\n"
+        );
+    }
+
+    #[test]
+    fn a_control_character_of_a_comment_line_is_a_space() {
+        let comments = BTreeMap::from([("dev".to_owned(), "one\rtwo\nthree\u{1b}four".to_owned())]);
+        assert_eq!(
+            with_comments("[services.dev]\n", &comments),
+            "# one two\n# three four\n[services.dev]\n"
         );
     }
 
