@@ -154,7 +154,7 @@ fn a_monorepo_gets_a_service_per_app_dev_script_and_a_group_for_the_root_dev_com
 [services.api]
 run = \"cd apps/api && bun run dev\"
 
-# The Group dev isolates a secondary Worktree only when each app it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
+# The Group dev isolates a secondary Worktree only when each Service it covers reads its port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one.
 [services.dev]
 run = \"bun run dev\"
 covers = [\"api\", \"web\"]
@@ -1205,8 +1205,8 @@ fn init_says_nothing_of_worktree_hooks_without_a_worktrunk_config_or_once_the_bl
 }
 
 /// What stderr and the comment above a proposed Group say about secondary Worktrees, before any fixed port is named.
-const GROUP_WARNING: &str = "the Group dev isolates a secondary Worktree only when each app it covers reads its port \
-                             from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one";
+const GROUP_WARNING: &str = "the Group dev isolates a secondary Worktree only when each Service it covers reads its \
+                             port from PORT_<SERVICE>_<NAME>, otherwise start the Services one by one";
 
 /// The line of stderr that warns about the Group, which there is exactly one of.
 fn group_warning(output: &Output) -> String {

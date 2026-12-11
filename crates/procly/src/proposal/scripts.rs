@@ -521,9 +521,10 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
                 ..ServiceEntry::process(run)
             },
         );
-        // The Leases of a secondary Worktree reach the apps only through these variables, a Group gets no `PORT`.
+        // The Leases of a secondary Worktree reach the covered Services only through these variables, a Group gets no
+        // `PORT`.
         let warning = format!(
-            "Group {group} isolates a secondary Worktree only when each app it covers reads its port from \
+            "Group {group} isolates a secondary Worktree only when each Service it covers reads its port from \
              PORT_<SERVICE>_<NAME>, otherwise start the Services one by one"
         );
         let named: Vec<String> = fixed
@@ -545,7 +546,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
     Ok(())
 }
 
-/// A port an app a Group covers binds whatever the Lease, since it is written in a file of the app.
+/// A port a Service a Group covers binds whatever the Lease, since it is written in a file of its package.
 #[derive(Debug)]
 struct FixedPort {
     service: String,
@@ -554,7 +555,7 @@ struct FixedPort {
     place: String,
 }
 
-/// The example of an Env file a package may hold, whose `PORT` key is the port its app reads when its own Env file,
+/// The example of an Env file a package may hold, whose `PORT` key is the port the package reads when its own Env file,
 /// which init never reads, copies it.
 const ENV_EXAMPLE: &str = ".env.example";
 
@@ -745,7 +746,7 @@ mod tests {
         for (line, port) in [
             ("PORT=3000", Some(3000)),
             ("  export PORT=\"3001\"", Some(3001)),
-            ("PORT = '3002' # the web app", Some(3002)),
+            ("PORT = '3002' # the web package", Some(3002)),
             ("API_PORT=3003", None),
             ("# PORT=3004", None),
             ("PORT=", None),
