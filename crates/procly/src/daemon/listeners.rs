@@ -3,7 +3,9 @@
 
 use super::process_group::Pid;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -186,14 +188,58 @@ pub(super) fn working_directories(pids: &[i32]) -> BTreeMap<i32, PathBuf> {
     };
     let mut directories = BTreeMap::new();
     let mut pid = None;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        if let Some(value) = line.strip_prefix('p') {
-            pid = value.parse().ok();
-        } else if let (Some(path), Some(pid)) = (line.strip_prefix('n'), pid) {
-            directories.insert(pid, PathBuf::from(path));
+    // A line break in a name is always escaped, so a line is never cut inside one, and the name stays bytes since it
+    // need not be UTF-8.
+    for line in output.stdout.split(|byte| *byte == b'\n') {
+        match line {
+            [b'p', value @ ..] => pid = std::str::from_utf8(value).ok().and_then(|value| value.parse().ok()),
+            [b'n', name @ ..] => {
+                if let Some(pid) = pid {
+                    directories.insert(pid, PathBuf::from(OsStr::from_bytes(&unescape_lsof_name(name))));
+                }
+            }
+            _ => {}
         }
     }
     directories
+}
+
+/// The bytes of a name as `lsof` printed it in a `-F` output, with the escapes of `man lsof` undone: `\\` into `\`, `\b`,
+/// `\f`, `\n`, `\r` and `\t` into their control characters, and `\xNN` into the byte `NN`.
+///
+/// The name is read once from left to right, so `\\n` is a backslash then the letter n, never a line break. A trailing
+/// backslash, a `\x` without 2 hex digits and any other sequence stay as printed. The `^` form `lsof` gives the other
+/// control characters (`^@`, `^A`) stays as printed too, since it cannot be undone: a literal `^A` of 2 printable
+/// characters is printed exactly like a control A, so a name holding either is not matched to its directory.
+fn unescape_lsof_name(escaped: &[u8]) -> Vec<u8> {
+    let mut name = Vec::with_capacity(escaped.len());
+    let mut rest = escaped;
+    while let Some((&byte, tail)) = rest.split_first() {
+        let decoded = match (byte, tail) {
+            (b'\\', [b'\\', ..]) => Some((b'\\', 1)),
+            (b'\\', [b'b', ..]) => Some((0x08, 1)),
+            (b'\\', [b'f', ..]) => Some((0x0c, 1)),
+            (b'\\', [b'n', ..]) => Some((b'\n', 1)),
+            (b'\\', [b'r', ..]) => Some((b'\r', 1)),
+            (b'\\', [b't', ..]) => Some((b'\t', 1)),
+            (b'\\', [b'x', high, low, ..]) => {
+                let digit = |digit: &u8| char::from(*digit).to_digit(16);
+                digit(high)
+                    .zip(digit(low))
+                    .and_then(|(high, low)| u8::try_from(high * 16 + low).ok())
+                    .map(|byte| (byte, 3))
+            }
+            _ => None,
+        };
+        if let Some((decoded, consumed)) = decoded {
+            name.push(decoded);
+            rest = &tail[consumed..];
+        } else {
+            name.push(byte);
+            rest = tail;
+        }
+    }
+    name
 }
 
 /// Runs `lsof` with `args`. `None` when it cannot run or fails, `lsof` exiting with 1 when no file matches.
@@ -384,6 +430,70 @@ mod tests {
             full_command("node server", Some("/usr/bin/node"), Some("node")),
             "node server"
         );
+    }
+
+    #[test]
+    fn undoes_the_escapes_lsof_writes_in_a_name_and_leaves_every_other_form_as_printed() {
+        let cases: [(&[u8], &[u8]); 16] = [
+            (b"/srv/app", b"/srv/app"),
+            (b"/srv/a\\nb", b"/srv/a\nb"),
+            (b"/srv/a\\tb", b"/srv/a\tb"),
+            (b"/srv/a\\rb", b"/srv/a\rb"),
+            (b"/srv/a\\bb", b"/srv/a\x08b"),
+            (b"/srv/a\\fb", b"/srv/a\x0cb"),
+            // A backslash is printed doubled: this is a backslash then the letter n, never a line break.
+            (b"/srv/a\\\\nb", b"/srv/a\\nb"),
+            (b"/srv/a\\\\\\nb", b"/srv/a\\\nb"),
+            (b"/srv/\\x41", b"/srv/A"),
+            (b"/srv/\\x4a\\x4A", b"/srv/JJ"),
+            (b"/srv/\\xc3\\xa9", "/srv/é".as_bytes()),
+            // A lone backslash at the end names nothing to undo.
+            (b"/srv/a\\", b"/srv/a\\"),
+            // `\x` needs 2 hex digits.
+            (b"/srv/a\\x", b"/srv/a\\x"),
+            (b"/srv/a\\x4", b"/srv/a\\x4"),
+            (b"/srv/a\\x4g", b"/srv/a\\x4g"),
+            // Another sequence stays as printed.
+            (b"/srv/a\\qb", b"/srv/a\\qb"),
+        ];
+        for (escaped, name) in cases {
+            assert_eq!(
+                unescape_lsof_name(escaped),
+                name,
+                "{}",
+                String::from_utf8_lossy(escaped)
+            );
+        }
+    }
+
+    #[test]
+    fn the_caret_form_stays_as_printed_since_a_literal_caret_a_prints_the_same_as_a_control_a() {
+        assert_eq!(unescape_lsof_name(b"/srv/^A"), b"/srv/^A");
+        assert_eq!(unescape_lsof_name(b"/srv/^@x"), b"/srv/^@x");
+    }
+
+    #[test]
+    fn reads_the_working_directory_of_a_process_whose_name_holds_a_line_break_a_tab_a_backslash_and_a_non_ascii_character()
+     {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let directory = root.path().join("a\nb\tc\\nd\u{e9}");
+        std::fs::create_dir(&directory).expect("a directory whose name holds control characters");
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .current_dir(&directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sleep starts");
+        let pid = i32::try_from(child.id()).expect("a pid fits in i32");
+        let directories = working_directories(&[pid]);
+        // Started here, so it is ours to stop.
+        let _ = child.kill();
+        let _ = child.wait();
+        // `lsof` prints the real path of the directory, which may differ from the temporary one by a symlink.
+        let expected = directory.canonicalize().expect("the directory exists");
+        assert_eq!(directories.get(&pid), Some(&expected));
     }
 
     #[test]
