@@ -509,6 +509,139 @@ fn up_with_docker_but_without_compose_v2_says_what_to_install() {
         "{message}"
     );
     assert!(message.contains("'compose' is not a docker command"), "{message}");
+    assert!(
+        message.contains("https://docs.docker.com/compose/install/"),
+        "{message}"
+    );
+}
+
+/// Runs `procly up db` against a stand-in `docker` that prints `printed` on stderr and fails. The Daemon is started
+/// with a `HOME` and a `DOCKER_CONFIG` of its own, and `up` runs with `variables` instead, each one set to its value
+/// or absent. `service_env` holds further entries of the `env` table of the Service.
+fn up_with_failing_docker(
+    printed: &str,
+    variables: [(&str, Option<&str>); 2],
+    service_env: &str,
+) -> std::process::Output {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let toml = config(free_port(), "").replace("env = { ", &format!("env = {{ {service_env}"));
+    std::fs::write(main.join("procly.toml"), toml).expect("write the config");
+    let bin = procly.scratch().join("bin");
+    std::fs::create_dir(&bin).expect("create the bin directory");
+    let docker = bin.join("docker");
+    std::fs::write(
+        &docker,
+        format!("#!/bin/sh\ncat >&2 <<'EOF'\n{printed}\nEOF\nexit 125\n"),
+    )
+    .expect("write the stand-in docker");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    let status = procly
+        .command()
+        .current_dir(&main)
+        .env("HOME", procly.scratch().join("daemon-home"))
+        .env("DOCKER_CONFIG", procly.scratch().join("daemon-docker"))
+        .arg("status")
+        .output()
+        .expect("the procly binary runs");
+    assert_success(&status);
+    let mut up = procly.command();
+    up.current_dir(&main)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .args(["up", "db"]);
+    for (name, value) in variables {
+        match value {
+            Some(value) => up.env(name, value),
+            None => up.env_remove(name),
+        };
+    }
+    up.output().expect("the procly binary runs")
+}
+
+#[test]
+fn up_with_a_docker_that_finds_no_compose_plugin_names_the_home_and_docker_config_of_the_command() {
+    let output = up_with_failing_docker(
+        "unknown flag: --short",
+        [
+            ("HOME", Some("/nowhere/caller")),
+            ("DOCKER_CONFIG", Some("/nowhere/caller-docker")),
+        ],
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(125));
+    let message = stderr(&output);
+    assert!(
+        message.contains(
+            "docker compose v2 is required by service db: docker found no compose plugin in the environment of this \
+             command, with HOME=/nowhere/caller and DOCKER_CONFIG=/nowhere/caller-docker, the plugin is usually \
+             declared in $HOME/.docker/config.json (cliPluginsExtraDirs)"
+        ),
+        "{message}"
+    );
+    assert!(
+        !message.contains("https://docs.docker.com/compose/install/"),
+        "{message}"
+    );
+}
+
+#[test]
+fn up_without_home_nor_docker_config_says_both_are_unset_when_docker_refuses_the_compose_command() {
+    // The refusal comes after a blank line and before the usage docker adds.
+    let output = up_with_failing_docker(
+        "\ndocker: unknown command: docker compose\n\nRun 'docker --help' for more information",
+        [("HOME", None), ("DOCKER_CONFIG", None)],
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(125));
+    let message = stderr(&output);
+    assert!(
+        message.contains("with HOME=unset and DOCKER_CONFIG=unset,"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("https://docs.docker.com/compose/install/"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_docker_config_the_service_sets_is_the_one_named_since_docker_runs_with_it() {
+    let output = up_with_failing_docker(
+        "unknown flag: --short",
+        [
+            ("HOME", Some("/nowhere/caller")),
+            ("DOCKER_CONFIG", Some("/nowhere/caller-docker")),
+        ],
+        "DOCKER_CONFIG = \"/nowhere/service-docker\", ",
+    );
+
+    let message = stderr(&output);
+    assert!(
+        message.contains("and DOCKER_CONFIG=/nowhere/service-docker,"),
+        "{message}"
+    );
+}
+
+#[test]
+fn up_with_a_docker_failing_for_another_reason_keeps_that_reason_and_the_install_page() {
+    // Only the first line tells why docker failed, so the second one is no sign of a missing plugin.
+    let output = up_with_failing_docker(
+        "permission denied while reading the configuration\nunknown flag: --short",
+        [("HOME", Some("/nowhere/caller")), ("DOCKER_CONFIG", None)],
+        "",
+    );
+
+    assert_eq!(output.status.code(), Some(125));
+    let message = stderr(&output);
+    assert!(
+        message.contains(
+            "docker compose v2 is required by service db: permission denied while reading the configuration\n\
+             unknown flag: --short, install it from https://docs.docker.com/compose/install/"
+        ),
+        "{message}"
+    );
 }
 
 #[test]

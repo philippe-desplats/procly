@@ -56,6 +56,9 @@ const OUTPUT_TAIL: usize = 2000;
 pub(crate) enum ComposeError {
     #[error("docker compose v2 is required by service {service}: {reason}, install it from {INSTALL_URL}")]
     Unavailable { service: String, reason: String },
+    /// Installing Docker again would not help, so unlike [`ComposeError::Unavailable`] it names no install page.
+    #[error("docker compose v2 is required by service {service}: {reason}")]
+    NoPlugin { service: String, reason: String },
     #[error("`docker compose {args}` failed for service {service}: {stderr}")]
     Command {
         service: String,
@@ -1486,7 +1489,8 @@ async fn wait_healthy(health: &HealthCheck, timeout: Duration) -> Result<(), Ser
 }
 
 impl Docker {
-    /// Fails with what to install when `docker compose` v2 cannot run.
+    /// Fails with what to install when `docker compose` v2 cannot run, or with where docker looked for the plugin
+    /// when it found none.
     async fn check_available(&self) -> Result<(), ComposeError> {
         let unavailable = |reason: String| ComposeError::Unavailable {
             service: self.service.clone(),
@@ -1500,13 +1504,29 @@ impl Docker {
             Err(error) => return Err(unavailable(format!("cannot run docker: {error}"))),
         };
         if !output.status.success() {
-            return Err(unavailable(trimmed_output(&output.stderr)));
+            let reason = trimmed_output(&output.stderr);
+            if lacks_compose_plugin(&reason) {
+                return Err(ComposeError::NoPlugin {
+                    service: self.service.clone(),
+                    reason: no_compose_plugin_reason("the environment of this command", |name| self.variable(name)),
+                });
+            }
+            return Err(unavailable(reason));
         }
         let version = trimmed_output(&output.stdout);
         match major(&version) {
             Some(major) if major < 2 => Err(unavailable(format!("found docker compose {version}"))),
             _ => Ok(()),
         }
+    }
+
+    /// The value of `name` in the environment `docker` runs in, where the last of 2 entries of a name wins.
+    fn variable(&self, name: &str) -> Option<String> {
+        self.env
+            .iter()
+            .rev()
+            .find(|(variable, _)| variable == name)
+            .map(|(_, value)| value.clone())
     }
 
     /// The directory of the compose file, which `docker compose` takes as the directory of the project.
@@ -1946,6 +1966,27 @@ impl StackService {
 /// The major version in `2.29.1` or `v2.29.1`.
 pub(crate) fn major(version: &str) -> Option<u32> {
     version.trim_start_matches('v').split('.').next()?.parse().ok()
+}
+
+/// Whether `stderr` is how a docker that has no `compose` plugin refuses the probe of its version: on its flag, or on
+/// the command itself. Only how its first line that says something starts is read, since docker can print its usage
+/// after it.
+pub(crate) fn lacks_compose_plugin(stderr: &str) -> bool {
+    let reason = stderr.trim_start();
+    reason.starts_with("unknown flag") || reason.starts_with("docker: unknown command")
+}
+
+/// What to say of a docker that found no `compose` plugin in `environment`, whose variables `variable` reads. Its
+/// configuration, read from `DOCKER_CONFIG` or else from under `HOME`, can declare where plugins are, so another
+/// value of either can hide one that is installed, and installing Docker again would not help.
+pub(crate) fn no_compose_plugin_reason(environment: &str, variable: impl Fn(&str) -> Option<String>) -> String {
+    let in_effect = |name| variable(name).unwrap_or_else(|| "unset".to_owned());
+    format!(
+        "docker found no compose plugin in {environment}, with HOME={} and DOCKER_CONFIG={}, the plugin is usually \
+         declared in $HOME/.docker/config.json (cliPluginsExtraDirs)",
+        in_effect("HOME"),
+        in_effect("DOCKER_CONFIG")
+    )
 }
 
 /// The output of a command as trimmed text, an invalid UTF-8 sequence read as a replacement character.

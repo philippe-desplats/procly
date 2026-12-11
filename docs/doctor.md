@@ -1,6 +1,6 @@
 # Checking the installation
 
-`procly doctor` checks that Procly can work here: the machine, the Daemon, the state it keeps, the `procly.toml` of the current Worktree and what holds the ports Procly leased. It lists every check with its result, and for each problem the command that fixes it. It changes nothing and runs none of those commands, you decide what runs.
+`procly doctor` checks that Procly can work here: the machine, the Daemon, the state it keeps, the `procly.toml` of the current Worktree and what holds the ports Procly leased. It lists every check with its result, and for each problem the command that fixes or diagnoses it. It changes nothing and runs none of those commands, you decide what runs.
 
 ```console
 $ procly doctor
@@ -19,7 +19,7 @@ failed  leased_ports: lease web.http port 24081 of /home/me/app-login is held by
 failed  orphans: 3 Orphans left by removed Worktrees
         fix: procly gc
 passed  portless_aliases: every Portless alias Procly made is held by a Lease
-procly: 2 checks failed, the commands above fix them and doctor ran none
+procly: 2 checks failed, the commands above fix or diagnose them and doctor ran none
 $ echo $?
 7
 ```
@@ -58,9 +58,16 @@ failed  docker_compose: docker found no compose plugin in this environment, with
 
 `docker info` fixes nothing by itself: its Client section lists the plugins docker sees. Run it with the same `HOME` and `DOCKER_CONFIG` as the ones the message names. Any other failure of `docker compose version --short` reads `docker compose v2 is unavailable:` followed by that first line.
 
+`procly up` and `procly logs` recognise the same refusal of a Compose service. The Daemon runs `docker` in the environment of the command that asked, with the `env` of the Service added, so the error names `HOME` and `DOCKER_CONFIG` as that `docker` got them, and gives no page to install Docker from:
+
+```console
+$ procly up db
+procly: docker compose v2 is required by service db: docker found no compose plugin in the environment of this command, with HOME=/tmp/sandbox and DOCKER_CONFIG=unset, the plugin is usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)
+```
+
 ## Handing the problems to your coding agent
 
-`procly doctor --agent <cli>` hands the problems to your own coding agent instead of leaving you to run the commands. Doctor builds a prompt that lists each failed check with its message and its commands, and runs the agent from the current directory with that prompt, the same way [`procly eject --agent`](eject.md#the-prompt) does. The agent runs in its non-interactive mode, so it applies your own permission settings. Doctor still runs no command of its own. A `warning` or a `skipped` check is not in the prompt.
+`procly doctor --agent <cli>` hands the problems to your own coding agent instead of leaving you to run the commands. Doctor builds a prompt that lists each failed check with its message and its commands, says that a command may only diagnose its problem, in which case the agent explains what it found, and runs the agent from the current directory with that prompt, the same way [`procly eject --agent`](eject.md#the-prompt) does. The agent runs in its non-interactive mode, so it applies your own permission settings. Doctor still runs no command of its own. A `warning` or a `skipped` check is not in the prompt.
 
 | `--agent` | Command run |
 | --- | --- |
