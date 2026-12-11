@@ -64,26 +64,13 @@ impl Topology {
 
 /// The Topology of a directory, or `None` when it is not inside a git Repository.
 pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
-    let args = [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-common-dir",
-        "--show-toplevel",
-    ];
-    let output = match git(dir, &args) {
-        Ok(output) => output,
-        Err(TopologyError::NotARepository { .. }) => return Ok(None),
-        Err(error) => return Err(error),
+    // 1 call per path: `git rev-parse` has no NUL-separated output, so 2 paths in one output could not be told apart
+    // from a path holding a line break.
+    let Some(git_common_dir) = rev_parse_path(dir, "--git-common-dir")? else {
+        return Ok(None);
     };
-    let mut lines = output
-        .split(|&byte| byte == b'\n')
-        .map(|line| PathBuf::from(OsStr::from_bytes(line)));
-    let (Some(git_common_dir), Some(toplevel)) = (lines.next(), lines.next()) else {
-        return Err(TopologyError::UnexpectedOutput {
-            dir: dir.to_owned(),
-            args: args.join(" "),
-            output: String::from_utf8_lossy(&output).into_owned(),
-        });
+    let Some(toplevel) = rev_parse_path(dir, "--show-toplevel")? else {
+        return Ok(None);
     };
     let git_common_dir = canonicalize(&git_common_dir)?;
     let toplevel = canonicalize(&toplevel)?;
@@ -100,6 +87,25 @@ pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
         git_common_dir,
         worktree,
     }))
+}
+
+/// The absolute path `git rev-parse <option>` prints in `dir`, whole whatever its name holds, `None` when `dir` is not
+/// inside a git Repository.
+fn rev_parse_path(dir: &Path, option: &str) -> Result<Option<PathBuf>, TopologyError> {
+    let args = ["rev-parse", "--path-format=absolute", option];
+    let output = match git(dir, &args) {
+        Ok(output) => output,
+        Err(TopologyError::NotARepository { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if output.is_empty() {
+        return Err(TopologyError::UnexpectedOutput {
+            dir: dir.to_owned(),
+            args: args.join(" "),
+            output: String::new(),
+        });
+    }
+    Ok(Some(PathBuf::from(OsStr::from_bytes(&output))))
 }
 
 /// The git directory private to the Worktree rooted at `worktree`: `.git/worktrees/<name>` for a linked Worktree,
@@ -331,6 +337,29 @@ mod tests {
             .map(|entry| entry.branch)
             .collect();
         assert_eq!(branches, [Some("feature/login".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_worktree_whose_directory_name_holds_a_line_break_is_resolved_whole() {
+        for name in ["a\nb", "\na", "a\n", "a\n\nb"] {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            git(&root, &["init", "--quiet"]).unwrap();
+            let root = std::fs::canonicalize(&root).unwrap();
+
+            let topology = resolve(&root)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name:?} is a Worktree"));
+
+            assert_eq!(topology.worktree.path, root, "the root of {name:?}");
+            assert_eq!(
+                topology.git_common_dir,
+                root.join(".git"),
+                "the git directory of {name:?}"
+            );
+            assert!(topology.worktree.main, "{name:?} is the Main worktree");
+        }
     }
 
     #[test]
