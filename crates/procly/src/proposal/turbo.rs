@@ -8,32 +8,12 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::group;
-use crate::guard::{PACKAGE_MANAGERS, PACKAGE_OPTIONS_WITH_VALUE};
+use crate::guard::PACKAGE_MANAGERS;
 use crate::ports::COVERED_PREFIX;
 use crate::shell;
 
 /// The env mode in which turbo passes the whole environment to its tasks.
 const LOOSE: &str = "loose";
-
-/// The options of `turbo run` that take a value, which may be the next word, as `--concurrency 20`, beside the ones
-/// that narrow it to packages. An option whose value is optional, such as `--graph` or `--continue`, takes it only
-/// after `=`. From <https://turborepo.dev/docs/reference/run>.
-const OPTIONS_WITH_VALUE: [&str; 14] = [
-    "--cache",
-    "--cache-dir",
-    "--cache-workers",
-    "--concurrency",
-    "--env-mode",
-    "--global-deps",
-    "--log-order",
-    "--log-prefix",
-    "--output-logs",
-    "--remote-cache-timeout",
-    "--team",
-    "--token",
-    "--ui",
-    "--verbosity",
-];
 
 /// Whether the options `options` of turbo run it in loose mode, written `--env-mode=loose` or `--env-mode loose`.
 fn runs_loose(options: &[String]) -> bool {
@@ -69,18 +49,26 @@ fn strict_tasks(command: &str) -> Vec<String> {
             if runs_loose(own) {
                 return Vec::new();
             }
-            let with_value: Vec<&str> = PACKAGE_OPTIONS_WITH_VALUE
-                .iter()
-                .chain(&OPTIONS_WITH_VALUE)
-                .copied()
-                .collect();
-            let mut named = shell::positional(own, &with_value);
-            if matches!(named.first(), Some(&("run" | "watch"))) {
-                named.remove(0);
-            }
-            named.into_iter().map(str::to_owned).collect()
+            named_tasks(own).to_vec()
         })
         .collect()
+}
+
+/// The task names among the arguments `arguments` of turbo: the words after `run` or `watch`, or from the first one as
+/// in `turbo dev`, up to the first option. Which options take the next word as their value is not known here, so no
+/// word behind an option is read as a task.
+fn named_tasks(arguments: &[String]) -> &[String] {
+    let verb = arguments.iter().position(|word| word == "run" || word == "watch");
+    let named = match verb {
+        // Only options may come before `run` or `watch`, behind a task either word is not one of them.
+        Some(at) if at == 0 || arguments[0].starts_with('-') => &arguments[at + 1..],
+        _ => arguments,
+    };
+    let end = named
+        .iter()
+        .position(|word| word.starts_with('-'))
+        .unwrap_or(named.len());
+    &named[..end]
 }
 
 /// `words` from the binary or the script a package manager runs for them, as `turbo dev` in `bun run turbo dev`, and
@@ -237,15 +225,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tasks_are_the_names_turbo_is_given_before_its_double_dash() {
+    fn the_tasks_are_the_names_turbo_is_given_before_its_first_option() {
         for (command, named) in [
             ("turbo run dev", &["dev"][..]),
             ("turbo dev lint --filter web", &["dev", "lint"]),
-            (
-                "turbo run dev --concurrency 20 --output-logs new-only --ui stream",
-                &["dev"],
-            ),
-            ("turbo run --cache-dir .turbo --log-order grouped dev", &["dev"]),
+            ("turbo run dev lint --filter web", &["dev", "lint"]),
+            ("turbo run dev --concurrency 20", &["dev"]),
+            ("turbo run dev --profile out.json", &["dev"]),
+            // What follows an option may be its value, so a task written there is not read.
+            ("turbo run dev --parallel lint", &["dev"]),
+            ("turbo run --cache-dir .turbo --log-order grouped dev", &[]),
+            ("turbo --cache-dir .turbo dev", &[]),
+            // `run` and `watch` say where the tasks start, also behind options.
+            ("turbo --filter web --filter api run dev", &["dev"]),
+            ("turbo --ui stream watch dev", &["dev"]),
+            // Behind a task, `run` is the value of an option.
+            ("turbo dev --filter run lint", &["dev"]),
             ("turbo run dev --concurrency=20 --parallel", &["dev"]),
             ("turbo watch dev", &["dev"]),
             ("pnpm --silent turbo dev", &["dev"]),

@@ -1344,7 +1344,7 @@ fn the_port_variables_of_another_task_do_not_count() {
 fn every_task_the_group_runs_has_to_pass_the_port_variables() {
     let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(says_dropped("turbo run dev lint", &[("turbo.json", lint_only)]));
-    // The value of an option is no task, so `20` and `stream` ask nothing of the configuration.
+    // Nothing behind an option is read as a task, so `20` and `stream` ask nothing of the configuration.
     let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(!says_dropped(
         "turbo run dev --concurrency 20 --ui stream",
@@ -1353,6 +1353,25 @@ fn every_task_the_group_runs_has_to_pass_the_port_variables() {
     let both =
         r#"{"globalEnv": ["CI"], "tasks": {"dev": {"env": ["PORT_*"]}, "lint": {"passThroughEnv": ["PORT_*"]}}}"#;
     assert!(!says_dropped("turbo run dev lint", &[("turbo.json", both)]));
+}
+
+#[test]
+fn the_tasks_of_a_turbo_command_are_read_up_to_its_first_option() {
+    let dev_only = r#"{"tasks": {"dev": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(!says_dropped(
+        "turbo run dev --profile out.json",
+        &[("turbo.json", dev_only)]
+    ));
+    let lint_only = r#"{"tasks": {"lint": {"passThroughEnv": ["PORT_*"]}}}"#;
+    assert!(says_dropped(
+        "turbo run dev lint --filter web",
+        &[("turbo.json", lint_only)]
+    ));
+    // No task comes before the first option, so there is none to check.
+    assert!(!says_dropped(
+        "turbo run --cache-dir .turbo --log-order grouped dev",
+        &[DROPPING]
+    ));
 }
 
 /// A `turbo.json` that passes no port variable through.
