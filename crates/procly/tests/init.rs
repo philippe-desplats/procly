@@ -1853,6 +1853,45 @@ fn a_port_in_the_dev_script_of_a_covered_app_is_named_with_its_package_json() {
 }
 
 #[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_group_line_naming_its_env_example() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files.push(("apps/api/.env.example", "PORT=3333\n"));
+    let main = repository(&procly, &files);
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        group_warning(&output),
+        format!("procly: {GROUP_WARNING}, and api has port 3333 written in apps/a b/.env.example.")
+    );
+    let notes = stderr(&output);
+    assert!(!notes.lines().any(|line| line.starts_with("b/")), "{notes}");
+}
+
+#[test]
+fn a_directory_name_with_a_line_break_does_not_break_the_group_line_naming_its_dev_script() {
+    let procly = Procly::new();
+    let mut files = MONOREPO.to_vec();
+    files[3] = (
+        "apps/api/package.json",
+        r#"{"name": "api", "scripts": {"dev": "node server.js --port 3000"}}"#,
+    );
+    let main = repository(&procly, &files);
+    fs::rename(main.join("apps/api"), main.join("apps/a\nb")).expect("rename the package directory");
+
+    let output = init(&procly, &main);
+
+    assert_eq!(
+        group_warning(&output),
+        format!("procly: {GROUP_WARNING}, and api has port 3000 written in the dev script of apps/a b/package.json.")
+    );
+    let notes = stderr(&output);
+    assert!(!notes.lines().any(|line| line.starts_with("b/")), "{notes}");
+}
+
+#[test]
 fn a_dot_env_file_is_never_read() {
     let procly = Procly::new();
     let mut files = MONOREPO.to_vec();

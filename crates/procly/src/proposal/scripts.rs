@@ -588,7 +588,7 @@ fn propose_root(worktree: &Path, root: &Value, proposal: &mut Proposal) -> Resul
 struct FixedPort {
     service: String,
     port: u16,
-    /// Where the port is written, as stderr names it.
+    /// Where the port is written, as stderr names it, on a single line whatever the directory of the package is called.
     place: String,
 }
 
@@ -619,7 +619,7 @@ fn fixed_ports(
             fixed.push(FixedPort {
                 service: member.service.clone(),
                 port,
-                place,
+                place: super::single_line(&place),
             });
         }
     }
