@@ -541,6 +541,28 @@ pub fn wait_until_host_port_closes(port: u16) {
     );
 }
 
+/// Waits for the host port a container publishes to answer a connection on `127.0.0.1` or `::1`, the check the Daemon
+/// makes before it looks for what holds a port, up to [`DOCKER_DEADLINE`].
+///
+/// The port may open after `docker run` returned: with Colima, the `ssh` process of Lima opens it a few ms later, more
+/// while the machine is busy, and the Daemon finds it free in between.
+pub fn wait_until_host_port_answers(port: u16) {
+    let addresses = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ];
+    eventually_within(
+        DOCKER_DEADLINE,
+        &format!("the host port {port} to answer after its container started"),
+        || {
+            addresses
+                .iter()
+                .any(|address| std::net::TcpStream::connect_timeout(address, Duration::from_millis(200)).is_ok())
+        },
+        String::new,
+    );
+}
+
 /// Whether `docker compose` v2 and a running Docker engine are available, printing why a Docker test is skipped
 /// otherwise. When they are, waits for the turn of the test and returns it. The wait has no deadline, since a turn
 /// ends with the test that holds it.
