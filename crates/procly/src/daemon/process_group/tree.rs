@@ -596,7 +596,7 @@ fn read_listing_or_refuse() -> Option<Vec<Member>> {
 /// Reads every process of the system. macOS has no session column in `ps`, which prints 0, so `getsid` asks each.
 #[cfg(not(target_os = "linux"))]
 fn read_listing() -> Option<Vec<Member>> {
-    let output = std::process::Command::new("ps")
+    let output = crate::spawn::command("ps")
         .args(["-axo", "pid=,pgid=,stat=,lstart="])
         .env("LC_ALL", "C")
         .env("TZ", "UTC")

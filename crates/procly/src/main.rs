@@ -32,9 +32,9 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-// The protocol and the state directory live in `procly-client`, shared with the desktop app, and keep their paths
-// in this crate.
-use procly_client::{protocol, state_dir};
+// The protocol, the start of processes and the state directory live in `procly-client`, shared with the desktop app,
+// and keep their paths in this crate.
+use procly_client::{protocol, spawn, state_dir};
 
 use crate::ansi::Sequences;
 use crate::protocol::{

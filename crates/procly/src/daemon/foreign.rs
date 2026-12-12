@@ -5,12 +5,13 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use super::listeners;
 use super::process_group;
 use crate::protocol::{ForeignProcess, Occupant};
+use crate::spawn;
 use crate::topology;
 
 /// How long a probe waits for a connection to a port.
@@ -74,7 +75,7 @@ impl Container {
 /// environment of the Daemon otherwise. `None` when Docker cannot tell, as when it is not installed or not running.
 /// Blocking.
 pub(super) fn containers(args: &[&str], env: Option<&[(String, String)]>) -> Option<Vec<Container>> {
-    let mut command = Command::new("docker");
+    let mut command = spawn::command("docker");
     command
         .arg("ps")
         .args(args)

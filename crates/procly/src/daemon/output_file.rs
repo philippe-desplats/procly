@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use super::process_group::{self, DRAIN_TIMEOUT};
 use super::worktree_dir;
 use crate::output::{self, OutputBuffer};
+use crate::spawn;
 use crate::topology::Topology;
 
 /// The size at which the Daemon empties an output file, once it has read it. As much as the output buffer holds, the
@@ -105,7 +106,7 @@ impl OutputFiles {
     pub(crate) fn start_writer(&self, path: &Path) -> Result<Writer, WriterError> {
         let (reader, stdout) = io::pipe()?;
         let stderr = stdout.try_clone()?;
-        let mut command = tokio::process::Command::new(&self.executable);
+        let mut command = tokio::process::Command::from(spawn::command(&self.executable));
         command
             .arg("output-file")
             .arg(path)

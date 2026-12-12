@@ -7,6 +7,7 @@
 
 mod client;
 pub mod protocol;
+pub mod spawn;
 pub mod state_dir;
 
 pub use client::{

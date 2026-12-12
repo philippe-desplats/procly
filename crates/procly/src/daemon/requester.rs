@@ -3,15 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::listeners;
+use crate::spawn;
 
 /// The requesting command `pid` and every process it descends from, such as the agent and the shell that ran it, read
 /// with `ps`, so that `up` never tells the requester to stop itself. Only `pid` when the processes cannot be listed.
 /// Blocking.
 pub(super) fn lineage(pid: i32) -> BTreeSet<i32> {
-    let mut command = Command::new("ps");
+    let mut command = spawn::command("ps");
     command
         .args(["-A", "-o", "pid=,ppid="])
         .stdin(Stdio::null())
@@ -65,7 +66,7 @@ pub(super) fn describe(pid: Option<i32>, cwd: &Path) -> String {
 
 /// The parent pid and the executable name of a process, read with `ps`, which macOS and Linux both ship.
 fn parent_and_name(pid: i32) -> Option<(i32, String)> {
-    let output = Command::new("ps")
+    let output = spawn::command("ps")
         .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
         .output()
         .ok()

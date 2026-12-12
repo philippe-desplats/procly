@@ -796,17 +796,17 @@ fn launch(
             (Stdio::from(file.stdout), Stdio::from(file.stderr), None)
         }
     };
-    let mut command = CommandWrap::with_new("/bin/sh", |command| {
-        command
-            .arg("-c")
-            .arg(&spec.command)
-            .current_dir(&spec.cwd)
-            .env_clear()
-            .envs(spec.env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr);
-    });
+    let mut shell = crate::spawn::command("/bin/sh");
+    shell
+        .arg("-c")
+        .arg(&spec.command)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(spec.env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    let mut command = CommandWrap::from(tokio::process::Command::from(shell));
     process_group::lead_session(&mut command);
     let spawned = command.spawn();
     // The handles the process writes with are its own now, the Daemon keeps none.
