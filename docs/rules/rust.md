@@ -80,6 +80,12 @@ How Rust code is written in this repository. Process and PTY handling has its ow
     }
     ```
 
+## Output
+
+- **ALWAYS** pass text read from a Worktree (a directory or file name, a script, a command, a key of `package.json` or `turbo.json`) through `printable::line`, or a path through `printable::path_line`, before it reaches stderr, stdout or a TOML comment.
+  - A name may hold a line break, an escape or a right-to-left override, which breaks the line or drives the terminal. Each new place that prints such text has to make the call itself, and 5 tickets (#264, #268, #271, #274, #276) each fixed one place that did not.
+  - Example: `eprintln!("procly: wrote {}", printable::path_line(&file))`.
+
 ## Tests
 
 - **ALWAYS** test a binary through the binary itself, from `crates/<crate>/tests/`, using `env!("CARGO_BIN_EXE_<name>")`.
@@ -104,6 +110,10 @@ How Rust code is written in this repository. Process and PTY handling has its ow
 - **ALWAYS** run `make check` before pushing, it runs `cargo fmt --check`, Clippy and rustdoc with warnings denied, then the tests.
   - The CI runs the same `make` targets on macOS and Linux, so a green local `make check` predicts a green CI.
   - Example: `make check`, or `make fmt` first to apply the formatting.
+
+- **ALWAYS** run the unit tests of one module of the CLI with `cargo test --locked -p procly --bins <module path>`.
+  - The `procly` crate has binaries and no library target, so `--lib` fails with "no library targets found".
+  - Example: `cargo test --locked -p procly --bins daemon::listeners`.
 
 - **ALWAYS** silence a lint with `#[expect(<lint>, reason = "...")]`, never with a bare `#[allow]`.
   - Clippy `pedantic` is on and some of its lints will be wrong for a given line. `expect` records why, and fails the build once the exception is no longer needed.
