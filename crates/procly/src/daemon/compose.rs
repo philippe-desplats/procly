@@ -26,7 +26,7 @@ use tokio::task::JoinSet;
 
 use super::clock::Clock;
 use super::container_record::{ContainerRecord, ContainerRecords, Key as ContainerKey};
-use super::foreign::{self, Container as ListedContainer};
+use super::foreign::{self, Container as ListedContainer, Holding};
 use super::health::HealthCheck;
 use super::isolated_record::{IsolatedRecord, IsolatedRecords};
 use super::job::{Fingerprint, JobSpec, Jobs};
@@ -51,7 +51,7 @@ const RECENT_LOG_LINES: &str = "1000";
 const READY_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a start keeps looking again at Leases only the Docker engine still listens on, once their container is
 /// gone, or that `lsof` could not tell about. The last look starts as it runs out, none after it, and ends on its own,
-/// so the wait can be a little longer.
+/// so the wait is longer by that look, which can take seconds when `lsof` runs out of time.
 ///
 /// Colima forwards a published port from an `ssh` process that closes it after `docker stop` returned. Over 76
 /// closings under load (16 and 40 busy loops, 2026-12-12, Docker engine 29.5.2) the longest took 9.6 s and 2 took
@@ -1442,6 +1442,27 @@ enum Look {
     Closing(Vec<Conflict>),
 }
 
+/// What a look found, from the conflict on the container name in `conflicts`, empty when it is free, and what holds
+/// each Lease that is held.
+fn look(mut conflicts: Vec<Conflict>, holdings: impl IntoIterator<Item = (u16, Holding)>) -> Look {
+    // A held container name is never a port being closed.
+    let mut closing = conflicts.is_empty();
+    for (port, holding) in holdings {
+        closing &= holding.may_be_closing();
+        let (occupant, stop) = holding.into_occupant(port);
+        conflicts.push(Conflict {
+            held: Held::Port { port },
+            occupant,
+            stop,
+        });
+    }
+    if closing && !conflicts.is_empty() {
+        Look::Closing(conflicts)
+    } else {
+        Look::Settled(Occupants::Conflicts(conflicts))
+    }
+}
+
 /// Says in the Daemon log that the start of `service` waited for `ports`, and whether it `spent` the whole bound,
 /// which leaves them held.
 fn log_wait(service: &str, ports: &BTreeSet<u16>, waited: Duration, spent: bool) {
@@ -1712,24 +1733,10 @@ impl Docker {
                     stop: Some(format!("docker rm --force {name}")),
                 });
             }
-            // A held container name is never a port being closed.
-            let mut closing = conflicts.is_empty();
-            for port in leased {
-                if let Some(holding) = foreign::holding(port, Some(&env)) {
-                    closing &= holding.may_be_closing();
-                    let (occupant, stop) = holding.into_occupant(port);
-                    conflicts.push(Conflict {
-                        held: Held::Port { port },
-                        occupant,
-                        stop,
-                    });
-                }
-            }
-            if closing && !conflicts.is_empty() {
-                Look::Closing(conflicts)
-            } else {
-                Look::Settled(Occupants::Conflicts(conflicts))
-            }
+            let holdings = leased
+                .into_iter()
+                .filter_map(|port| Some((port, foreign::holding(port, Some(&env))?)));
+            look(conflicts, holdings)
         })
         .await;
         // A lookup that could not run finds nothing, and `docker compose up` reports what it runs into.
@@ -2114,6 +2121,43 @@ fn trimmed_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether the look at one Lease held as `holding` asks for another one.
+    fn looks_again(conflicts: Vec<Conflict>, holding: Holding) -> bool {
+        matches!(look(conflicts, [(24000, holding)]), Look::Closing(_))
+    }
+
+    #[test]
+    fn a_look_is_taken_again_only_while_every_conflict_is_a_port_that_may_be_closing() {
+        assert!(looks_again(Vec::new(), Holding::EngineOnly));
+        assert!(looks_again(Vec::new(), Holding::Unread));
+        assert!(!looks_again(Vec::new(), Holding::Unseen));
+        let named = Holding::Named {
+            occupant: crate::protocol::Occupant::Process {
+                pid: 10,
+                command: "node".to_owned(),
+            },
+            stop: "kill 10".to_owned(),
+        };
+        let held = look(Vec::new(), [(24000, Holding::Unread), (24001, named)]);
+        assert!(matches!(held, Look::Settled(Occupants::Conflicts(conflicts)) if conflicts.len() == 2));
+
+        let name = Conflict {
+            held: Held::ContainerName {
+                name: "app-db-1".to_owned(),
+            },
+            occupant: crate::protocol::Occupant::Container {
+                name: "app-db-1".to_owned(),
+                project: None,
+                service: None,
+            },
+            stop: None,
+        };
+        assert!(!looks_again(vec![name], Holding::EngineOnly));
+
+        let free = look(Vec::new(), []);
+        assert!(matches!(free, Look::Settled(Occupants::Conflicts(conflicts)) if conflicts.is_empty()));
+    }
 
     #[test]
     fn a_missing_compose_plugin_is_read_from_the_first_line_that_says_something() {
