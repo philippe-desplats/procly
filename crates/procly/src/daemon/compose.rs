@@ -26,7 +26,7 @@ use tokio::task::JoinSet;
 
 use super::clock::Clock;
 use super::container_record::{ContainerRecord, ContainerRecords, Key as ContainerKey};
-use super::foreign::{self, Container as ListedContainer};
+use super::foreign::{self, Container as ListedContainer, Holding};
 use super::health::HealthCheck;
 use super::isolated_record::{IsolatedRecord, IsolatedRecords};
 use super::job::{Fingerprint, JobSpec, Jobs};
@@ -49,6 +49,14 @@ const LOG_LINES: &str = "20";
 const RECENT_LOG_LINES: &str = "1000";
 /// How long the Driver waits between 2 probes of a container that is not ready to create resources.
 const READY_INTERVAL: Duration = Duration::from_millis(250);
+/// The longest a start waits for Leases only the Docker engine still listens on, once their container is gone.
+///
+/// Colima forwards a published port from an `ssh` process that closes it after `docker stop` returned. Over 76
+/// closings under load (16 and 40 busy loops, 2026-12-12, Docker engine 29.5.2) the longest took 9.6 s and 2 took
+/// more than 5 s.
+const CLOSING_BOUND: Duration = Duration::from_secs(10);
+/// How long a start waits before it looks again at a port being closed.
+const CLOSING_INTERVAL: Duration = Duration::from_millis(200);
 /// How many characters of the output of a failed command an error shows, its end being where the cause is.
 const OUTPUT_TAIL: usize = 2000;
 
@@ -460,8 +468,8 @@ impl Composes {
         let port = spec.health.port;
         let began = Instant::now();
         let (docker, found) = start(&spec, &key, &self.ledger).await?;
-        let waited_out = match found {
-            Begun::Started(waited_out) => waited_out,
+        let (waited_out, closing) = match found {
+            Begun::Started { waited_out, closing } => (waited_out, closing),
             Begun::Adopted(adopted) => {
                 // Not adopted until it answers, so that a container Procly does not own is never stopped.
                 if wait_healthy(&spec.health, spec.health_timeout).await.is_err() {
@@ -488,10 +496,13 @@ impl Composes {
                 });
             }
         };
-        let health = match waited_out {
-            Some(end) => Err(end),
-            // The health timeout covers `docker compose up --wait` and the probes together.
-            None => wait_healthy(&spec.health, spec.health_timeout.saturating_sub(began.elapsed())).await,
+        let health = if let Some(end) = waited_out {
+            Err(end)
+        } else {
+            // The health timeout covers `docker compose up --wait` and the probes together, and not the wait for a port
+            // the Docker engine was still closing.
+            let spent = began.elapsed().saturating_sub(closing);
+            wait_healthy(&spec.health, spec.health_timeout.saturating_sub(spent)).await
         };
         if health.is_ok() {
             let created = match planned(plan).await {
@@ -1256,9 +1267,15 @@ async fn touch(leases: &Arc<Leases>, alive: &Alive) {
 /// How [`start`] found the container of a Compose service.
 #[derive(Debug)]
 enum Begun {
-    /// Procly started it, with the end of the wait when it was still not running, or not healthy by its own health
-    /// check, after the health timeout.
-    Started(Option<ServiceEnd>),
+    /// Procly started it.
+    Started {
+        /// The end of the wait when it was still not running, or not healthy by its own health check, after the
+        /// health timeout.
+        waited_out: Option<ServiceEnd>,
+        /// How long the start waited for ports the Docker engine was still closing, which the health timeout does not
+        /// cover.
+        closing: Duration,
+    },
     /// It already ran, started outside Procly, with the labels of the compose service and on its Leases.
     Adopted(ListedContainer),
 }
@@ -1319,15 +1336,16 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
         .container_name
         .clone()
         .unwrap_or_else(|| format!("{}-{}-1", docker.project, spec.compose));
-    match docker.occupants(&leased, name).await {
+    let (occupants, closing) = docker.settled_occupants(&leased, &name).await;
+    match occupants {
         Occupants::Service(found) => return Ok((docker, Begun::Adopted(found))),
-        Occupants::Conflicts(conflicts) if !conflicts.is_empty() => {
+        Occupants::Conflicts(conflicts) | Occupants::Closing(conflicts) if !conflicts.is_empty() => {
             return Err(ComposeError::Conflict {
                 service: spec.name.clone(),
                 conflicts,
             });
         }
-        Occupants::Conflicts(_) => {}
+        Occupants::Conflicts(_) | Occupants::Closing(_) => {}
     }
     // Recorded before it is created, so that a container that never became healthy, which is stopped and kept, is
     // still found by `gc`.
@@ -1349,7 +1367,7 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
         }
         Err(_) => Some(health_timeout(spec.health_timeout)),
     };
-    Ok((docker, Begun::Started(waited_out)))
+    Ok((docker, Begun::Started { waited_out, closing }))
 }
 
 /// The compose files `docker compose` reads in a project directory when `COMPOSE_FILE` names none: the first of these,
@@ -1409,6 +1427,8 @@ enum Occupants {
     Service(ListedContainer),
     /// What holds a Lease or the container name, empty when nothing does.
     Conflicts(Vec<Conflict>),
+    /// Every conflict is a Lease only the Docker engine still listens on, which a port being closed looks like.
+    Closing(Vec<Conflict>),
 }
 
 /// Runs the command Seed of a resource on the host, at the root of the Worktree, as a Job. It reads the resource in
@@ -1592,6 +1612,46 @@ impl Docker {
         }
     }
 
+    /// [`Docker::occupants`], looked at again while all that is held is Leases only the Docker engine still listens
+    /// on, for [`CLOSING_BOUND`] at most, with how long that wait lasted. Zero when the first look did not ask for one.
+    async fn settled_occupants(&self, leased: &[u16], name: &str) -> (Occupants, Duration) {
+        let mut since: Option<Instant> = None;
+        let mut ports = BTreeSet::new();
+        let occupants = loop {
+            let found = self.occupants(leased, name.to_owned()).await;
+            let Occupants::Closing(conflicts) = &found else {
+                break found;
+            };
+            ports.extend(conflicts.iter().filter_map(|conflict| match conflict.held {
+                Held::Port { port } => Some(port),
+                _ => None,
+            }));
+            let since = *since.get_or_insert_with(Instant::now);
+            let left = CLOSING_BOUND.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                break found;
+            }
+            tokio::time::sleep(CLOSING_INTERVAL.min(left)).await;
+        };
+        let Some(since) = since else {
+            return (occupants, Duration::ZERO);
+        };
+        let waited = since.elapsed();
+        let list: Vec<String> = ports.iter().map(u16::to_string).collect();
+        let outcome = if matches!(occupants, Occupants::Closing(_)) {
+            "it still answers"
+        } else {
+            "the wait is over"
+        };
+        eprintln!(
+            "waited {:.1}s for port {} that only the Docker engine listened on before starting service {}, {outcome}",
+            waited.as_secs_f64(),
+            list.join(" and "),
+            self.service
+        );
+        (occupants, waited)
+    }
+
     /// What holds the ports `leased` or the container name `name`, the container of the service included.
     ///
     /// The container of the service is the running one whose compose project and service labels are the expected ones
@@ -1639,8 +1699,12 @@ impl Docker {
                     stop: Some(format!("docker rm --force {name}")),
                 });
             }
+            // A held container name is never a port being closed.
+            let mut closing = conflicts.is_empty();
             for port in leased {
-                if let Some((occupant, stop)) = foreign::occupant(port, Some(&env)) {
+                if let Some(holding) = foreign::holding(port, Some(&env)) {
+                    closing &= holding == Holding::EngineOnly;
+                    let (occupant, stop) = holding.into_occupant(port);
                     conflicts.push(Conflict {
                         held: Held::Port { port },
                         occupant,
@@ -1648,7 +1712,11 @@ impl Docker {
                     });
                 }
             }
-            Occupants::Conflicts(conflicts)
+            if closing && !conflicts.is_empty() {
+                Occupants::Closing(conflicts)
+            } else {
+                Occupants::Conflicts(conflicts)
+            }
         })
         .await;
         // A lookup that could not run finds nothing, and `docker compose up` reports what it runs into.
