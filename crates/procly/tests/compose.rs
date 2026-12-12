@@ -3,15 +3,18 @@
 
 mod common;
 
-use std::net::TcpStream;
+use std::io::{BufRead as _, BufReader};
+use std::net::{Ipv6Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use common::{
-    Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_succeeded,
+    DEADLINE, Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_succeeded,
     require_docker, stderr, stdout, test_server, wait_until_host_port_answers, wait_until_host_port_closes,
 };
 
@@ -1576,4 +1579,328 @@ fn docker_up_judges_the_declared_port_of_a_compose_service_only_when_it_starts_i
     );
     let aaa_runs = fixture.procly.procly_in(&fixture.main, &["up", "aaa"]);
     assert!(stdout(&aaa_runs).starts_with("aaa reused"), "{}", stdout(&aaa_runs));
+}
+
+/// The name under which Procly takes a process for one of the Docker engine, which forwards ports through `ssh` with
+/// Lima.
+const ENGINE: &str = "ssh";
+/// A name Procly takes for no process of the Docker engine.
+const NOT_ENGINE: &str = "procly-holder";
+/// Longer than any test lasts.
+const NEVER: Duration = Duration::from_mins(10);
+
+/// A test server listening on a port under the process name a test gives it, which closes the port a set time after
+/// its first connection, the one of the Daemon when it looks at what holds the port. Killed when the test ends.
+struct Holder {
+    child: std::process::Child,
+    connected: mpsc::Receiver<Instant>,
+}
+
+impl Holder {
+    /// Returns once it listens, which it says itself: a probe of the port would be its first connection.
+    fn start(name: &str, port: u16, close_after: Duration) -> Self {
+        let mut child = Command::new(test_server())
+            .arg0(name)
+            .args([
+                "--port",
+                &port.to_string(),
+                "--close",
+                &close_after.as_millis().to_string(),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the test server starts");
+        let lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+        let (listening, listens) = mpsc::channel();
+        let (connection, connected) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if line.starts_with("listening on") {
+                    let _ = listening.send(());
+                } else if line.starts_with("closing in") {
+                    let _ = connection.send(Instant::now());
+                }
+            }
+        });
+        let holder = Self { child, connected };
+        listens.recv_timeout(DEADLINE).expect("the test server listens");
+        holder
+    }
+
+    /// When the first connection reached it.
+    fn connected_at(&self) -> Instant {
+        self.connected
+            .recv_timeout(DEADLINE)
+            .expect("something connected to the port")
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A [`fixture`] whose service `db` has a second Lease, `http`, which it returns too.
+fn fixture_with_2_leases(extra: &str) -> (Fixture, u16) {
+    let fixture = fixture("");
+    let http = free_port();
+    let compose = compose_file(&fixture.project.name).replace(
+        "      - \"${DB_PORT:-1}:80\"\n",
+        "      - \"${DB_PORT:-1}:80\"\n      - \"${PORT_HTTP:-1}:81\"\n",
+    );
+    assert!(compose.contains("PORT_HTTP"), "the compose file publishes both ports");
+    std::fs::write(fixture.main.join("compose.yaml"), compose).expect("write the compose file");
+    std::fs::write(
+        fixture.main.join("procly.toml"),
+        format!(
+            "[services.db]\ncompose = \"db\"\nports = {{ db = {db}, http = {http} }}\nhealth = {{ port = \"db\" }}\n\
+             env = {{ DB_PORT = \"{{services.db.ports.db}}\" }}\n{extra}",
+            db = fixture.port,
+        ),
+    )
+    .expect("write the config");
+    (fixture, http)
+}
+
+/// What `up` says of a port of a Lease held by something it cannot name.
+fn unnamed_holder(port: u16) -> String {
+    format!(
+        "port {port} of its Lease is held by something Procly cannot name started outside Procly, find it with \
+         `lsof -nP -iTCP:{port} -sTCP:LISTEN`"
+    )
+}
+
+#[test]
+fn docker_up_waits_for_a_port_only_the_engine_still_listens_on_and_starts_the_service_once_it_closes() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let _forward = Holder::start(ENGINE, port, Duration::from_millis(1500));
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&output);
+    assert_eq!(stdout(&output), format!("db started db port {port}\n"));
+    assert!(fixture.project.is_running());
+    let log = fixture.procly.daemon_log();
+    let waited: Vec<&str> = log.lines().filter(|line| line.starts_with("waited ")).collect();
+    assert_eq!(waited.len(), 1, "{log}");
+    assert!(waited[0].contains(&format!("for port {port} ")), "{log}");
+}
+
+#[test]
+fn docker_up_reports_the_conflict_after_10_s_for_a_port_the_engine_never_closes() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let forward = Holder::start(ENGINE, port, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let waited = forward.connected_at().elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains(&unnamed_holder(port)), "{}", stderr(&output));
+    assert!(
+        (Duration::from_secs(10)..=Duration::from_secs(15)).contains(&waited),
+        "reported after {waited:?}"
+    );
+    assert!(fixture.project.container().is_empty(), "Procly created the container");
+}
+
+#[test]
+fn docker_up_waits_10_s_for_the_whole_start_whatever_the_number_of_leases_the_engine_holds() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, http) = fixture_with_2_leases("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let forward = Holder::start(ENGINE, port, NEVER);
+    let _other = Holder::start(ENGINE, http, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let waited = forward.connected_at().elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let error = stderr(&output);
+    assert!(error.contains(&unnamed_holder(port)), "{error}");
+    assert!(error.contains(&unnamed_holder(http)), "{error}");
+    assert!(
+        (Duration::from_secs(10)..=Duration::from_secs(15)).contains(&waited),
+        "reported after {waited:?}"
+    );
+    assert!(fixture.project.container().is_empty(), "Procly created the container");
+}
+
+#[test]
+fn docker_up_reports_at_once_a_lease_held_by_a_process_it_can_name() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let process = Holder::start(NOT_ENGINE, port, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let elapsed = process.connected_at().elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let held = format!(
+        "port {port} of its Lease is held by process {} {NOT_ENGINE} ",
+        process.pid()
+    );
+    assert!(stderr(&output).contains(&held), "{}", stderr(&output));
+    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+}
+
+#[test]
+fn docker_up_does_not_wait_for_the_engine_on_a_lease_when_another_is_held_by_a_named_process() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, http) = fixture_with_2_leases("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let forward = Holder::start(ENGINE, port, NEVER);
+    let process = Holder::start(NOT_ENGINE, http, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let elapsed = forward.connected_at().elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let error = stderr(&output);
+    let held = format!(
+        "port {http} of its Lease is held by process {} {NOT_ENGINE} ",
+        process.pid()
+    );
+    assert!(error.contains(&held), "{error}");
+    assert!(error.contains(&unnamed_holder(port)), "{error}");
+    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+}
+
+#[test]
+fn docker_up_names_a_process_that_takes_the_port_while_it_waits_without_waiting_longer() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let forward = Holder::start(ENGINE, port, NEVER);
+    let up = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .args(["up", "db"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the procly binary runs");
+    let connected = forward.connected_at();
+    // Past the first look, so that the process below is seen by a later one.
+    std::thread::sleep(Duration::from_secs(2));
+    // On the other loopback address, so that the port never stops answering while the process takes it.
+    let _process = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).expect("take the port on ::1");
+
+    let output = up.wait_with_output().expect("up ends");
+
+    let elapsed = connected.elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let held = format!("port {port} of its Lease is held by process {} ", std::process::id());
+    assert!(stderr(&output).contains(&held), "{}", stderr(&output));
+    assert!(elapsed < Duration::from_secs(9), "reported after {elapsed:?}");
+}
+
+#[test]
+fn docker_up_does_not_wait_for_the_engine_on_a_lease_when_the_container_name_is_held() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let foreign = Foreign::run(&format!("{}-db-1", fixture.project.name), None);
+    let forward = Holder::start(ENGINE, port, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let elapsed = forward.connected_at().elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let error = stderr(&output);
+    assert!(
+        error.contains(&format!("docker rm --force {}", foreign.name)),
+        "{error}"
+    );
+    assert!(error.contains(&unnamed_holder(port)), "{error}");
+    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+}
+
+#[test]
+fn docker_up_does_not_wait_for_the_engine_when_the_container_of_the_service_runs_on_other_ports() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    compose_up_outside_procly(&fixture, free_port());
+    let _forward = Holder::start(ENGINE, port, NEVER);
+    let started = Instant::now();
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    let elapsed = started.elapsed();
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let stop = format!("docker compose --project-name {} stop db", fixture.project.name);
+    assert!(stderr(&output).contains(&stop), "{}", stderr(&output));
+    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+}
+
+#[test]
+fn docker_up_leaves_the_wait_out_of_the_health_timeout() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("health = { timeout = \"7s\" }\n");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let _forward = Holder::start(ENGINE, port, Duration::from_secs(8));
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&output);
+    assert_eq!(stdout(&output), format!("db started db port {port}\n"));
+}
+
+#[test]
+fn doctor_reports_a_lease_only_the_engine_listens_on_without_waiting() {
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    let forward = Holder::start(ENGINE, port, NEVER);
+
+    let output = fixture.procly.procly_in(&fixture.main, &["doctor"]);
+
+    let elapsed = forward.connected_at().elapsed();
+    assert!(
+        stdout(&output).contains(&format!("port {port} of "))
+            && stdout(&output).contains("is held by something Procly cannot name"),
+        "{}\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
 }

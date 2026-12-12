@@ -8,6 +8,9 @@
 //! `--also <PORT>`, which may be repeated, listens on that port too, and before the main one, as a debugger or an HMR
 //! socket would. `--after <MS>` waits that many milliseconds once those are listened on, before the main port is.
 //!
+//! `--close <MS>` says `closing in <MS> ms` on stdout at the first connection to the main port, and exits that many
+//! milliseconds later, as a port forward that closes a while after what it forwarded to has stopped.
+//!
 //! `--then <PROGRAM> [ARGS]...`, which takes the rest of the command line, runs that program once the main port is
 //! listened on, as a child sharing its standard streams, keeps answering while it runs, and exits with its code, as a
 //! coding agent that listens and runs `procly` does.
@@ -22,6 +25,8 @@ struct Options {
     port: u16,
     also: Vec<u16>,
     after: Duration,
+    /// How long after its first connection the server exits.
+    close: Option<Duration>,
     /// The program to run once listening, and its arguments.
     then: Option<(String, Vec<String>)>,
 }
@@ -63,7 +68,15 @@ fn main() -> ExitCode {
         };
     }
 
+    let mut close = options.close;
     for stream in listener.incoming().flatten() {
+        if let Some(after) = close.take() {
+            println!("closing in {} ms", after.as_millis());
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                std::process::exit(0);
+            });
+        }
         if let Some(code) = answer(stream) {
             println!("exiting with {code}");
             return ExitCode::from(code);
@@ -87,14 +100,21 @@ fn listen(port: u16) -> Option<TcpListener> {
 }
 
 fn options() -> Result<Options, String> {
-    const USAGE: &str =
-        "usage: procly-test-server [--port <PORT>] [--also <PORT>]... [--after <MS>] [--then <PROGRAM> [ARGS]...]";
+    const USAGE: &str = "usage: procly-test-server [--port <PORT>] [--also <PORT>]... [--after <MS>] [--close <MS>] \
+                         [--then <PROGRAM> [ARGS]...]";
     let number = |flag: &str, value: Option<String>| -> Result<String, String> {
         value.ok_or_else(|| format!("{flag} needs a value, {USAGE}"))
+    };
+    let milliseconds = |flag: &str, value: Option<String>| -> Result<Duration, String> {
+        let ms = number(flag, value)?;
+        ms.parse()
+            .map(Duration::from_millis)
+            .map_err(|_| format!("invalid delay {ms:?}"))
     };
     let mut port = None;
     let mut also = Vec::new();
     let mut after = Duration::ZERO;
+    let mut close = None;
     let mut then = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -105,10 +125,8 @@ fn options() -> Result<Options, String> {
             }
             "--port" => port = Some(number("--port", args.next())?),
             "--also" => also.push(parse_port(&number("--also", args.next())?)?),
-            "--after" => {
-                let ms = number("--after", args.next())?;
-                after = Duration::from_millis(ms.parse().map_err(|_| format!("invalid delay {ms:?}"))?);
-            }
+            "--after" => after = milliseconds("--after", args.next())?,
+            "--close" => close = Some(milliseconds("--close", args.next())?),
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -120,6 +138,7 @@ fn options() -> Result<Options, String> {
         port: parse_port(&port)?,
         also,
         after,
+        close,
         then,
     })
 }

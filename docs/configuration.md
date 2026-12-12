@@ -261,6 +261,8 @@ procly: service db needs what runs outside Procly, which Procly never stops:
 
 A port held by a process `lsof` cannot see, such as one of another user, is reported with the `lsof` command that finds it. Procly never tells to kill the Docker engine, it names the container that publishes the port instead.
 
+The Docker engine may close a published port a while after its container stopped, as Colima does. Since v0.5.2, `procly up` and `procly restart` wait up to 10 s for such a port, one that only the engine still listens on, before they report a conflict. A tunnel of your own opened with `ssh -L` on that port is therefore reported after those 10 s, since Procly cannot tell it from the one of Colima.
+
 ## Logical resources and Drivers
 
 A Compose service that sets `driver` stays one container for every Worktree (Logical mode, ADR 0005), and each Worktree also gets its own Logical resources inside it, such as a Postgres database. The Driver creates them, `procly up` makes sure they exist, and the connection URL of each one reaches the Services as a Derived variable.
