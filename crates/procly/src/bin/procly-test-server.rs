@@ -8,8 +8,9 @@
 //! `--also <PORT>`, which may be repeated, listens on that port too, and before the main one, as a debugger or an HMR
 //! socket would. `--after <MS>` waits that many milliseconds once those are listened on, before the main port is.
 //!
-//! `--close <MS>` says `closing in <MS> ms` on stdout at the first connection to the main port, and exits that many
-//! milliseconds later, as a port forward that closes a while after what it forwarded to has stopped.
+//! `--close <MS>` says `closing in <MS> ms` on stdout at the first connection to the main port, closes that port that
+//! many milliseconds later and stays alive, as the process of a port forward that closes a while after what it
+//! forwarded to has stopped.
 //!
 //! `--then <PROGRAM> [ARGS]...`, which takes the rest of the command line, runs that program once the main port is
 //! listened on, as a child sharing its standard streams, keeps answering while it runs, and exits with its code, as a
@@ -18,7 +19,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the command line asks for.
 struct Options {
@@ -68,21 +69,44 @@ fn main() -> ExitCode {
         };
     }
 
-    let mut close = options.close;
+    if let Some(after) = options.close {
+        return close_after_first_connection(listener, after);
+    }
     for stream in listener.incoming().flatten() {
-        if let Some(after) = close.take() {
-            println!("closing in {} ms", after.as_millis());
-            std::thread::spawn(move || {
-                std::thread::sleep(after);
-                std::process::exit(0);
-            });
-        }
         if let Some(code) = answer(stream) {
             println!("exiting with {code}");
             return ExitCode::from(code);
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Answers on `listener` until `after` has passed since its first connection, then closes it and stays alive, as the
+/// process that forwards a port does.
+fn close_after_first_connection(listener: TcpListener, after: Duration) -> ExitCode {
+    if let Ok((first, _)) = listener.accept() {
+        println!("closing in {} ms", after.as_millis());
+        answer(first);
+    }
+    // Polled, so that the port keeps answering until it closes.
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("procly-test-server: cannot poll the port: {error}");
+        return ExitCode::from(2);
+    }
+    let started = Instant::now();
+    while started.elapsed() < after {
+        match listener.accept() {
+            // macOS gives the accepted stream the mode of its listener.
+            Ok((stream, _)) if stream.set_nonblocking(false).is_ok() => {
+                answer(stream);
+            }
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    drop(listener);
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Listens on `port`, saying so on stdout, or says on stderr why it cannot.
