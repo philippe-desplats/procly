@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::{
     Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_succeeded,
-    require_docker, stderr, stdout, test_server,
+    require_docker, stderr, stdout, test_server, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine`, which is small and carries a `nc` that serves many clients.
@@ -209,7 +209,7 @@ fn docker_the_container_stops_after_the_grace_period_once_no_worktree_needs_it_a
     // Stopped, never removed, and the data stays.
     assert_eq!(fixture.project.container(), container);
     assert!(fixture.project.volume_exists());
-    assert!(!listens(fixture.port));
+    wait_until_host_port_closes(fixture.port);
 }
 
 #[test]
@@ -1055,7 +1055,7 @@ fn docker_eject_stops_the_container_at_once_and_keeps_it_with_its_volume() {
         "{text}"
     );
     assert!(!fixture.project.is_running());
-    assert!(!listens(fixture.port));
+    wait_until_host_port_closes(fixture.port);
     // Stopped, never removed, and the data stays.
     assert_eq!(fixture.project.container(), container);
     assert!(fixture.project.volume_exists());

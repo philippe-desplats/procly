@@ -6,11 +6,12 @@
     reason = "each integration test binary compiles this module and uses a different part of it"
 )]
 
+use std::fs::TryLockError;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -357,11 +358,22 @@ pub fn free_port() -> u16 {
 
 /// Takes the lock of `port` among the test processes of the user, or `None` when another one holds it.
 ///
-/// The lock is an advisory lock on a file named after the port, in a directory every test run of the user shares
-/// whatever its `TMPDIR`. It is held until the test process exits, the system releases it even after a crash.
+/// The lock is on a file named after the port, in a directory every test run of the user shares whatever its `TMPDIR`.
+/// It is held until the test process exits.
 fn reserve(port: u16) -> Option<std::fs::File> {
-    let file = std::fs::File::create(reservations().join(port.to_string())).expect("create a test port reservation");
-    file.try_lock().ok().map(|()| file)
+    try_lock(&reservations().join(port.to_string()))
+}
+
+/// Takes an advisory lock on the file at `path`, or `None` when it is held already. The system releases it once the
+/// returned file is closed, at the latest when the process exits, even after a crash.
+fn try_lock(path: &Path) -> Option<std::fs::File> {
+    let file = std::fs::File::create(path).expect("create a test lock file");
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(TryLockError::WouldBlock) => None,
+        // A wait for a Docker turn has no deadline, so it must not retry a lock that can never be taken.
+        Err(TryLockError::Error(error)) => panic!("lock {}: {error}", path.display()),
+    }
 }
 
 /// The next of `slots` slots counted in the file `counter`, which every test run of the user shares, so that a slot
@@ -494,29 +506,44 @@ pub fn git_output(dir: &Path, args: &[&str]) -> String {
     stdout(&output)
 }
 
-/// How many Docker tests of one test binary run at once.
+/// How many Docker tests of the user run at once, across every test process: the test binaries of one run and those
+/// of the runs of other Worktrees.
 ///
 /// Each Compose project gets a network of its own, carved from the few address pools of the engine, and the engine
-/// refuses a network once they are spent. One Docker test per test thread spent them on a machine with many cores.
-const DOCKER_TESTS_AT_ONCE: usize = 4;
-
-/// The Docker tests of this test binary running now.
-static DOCKER_TESTS_RUNNING: Mutex<usize> = Mutex::new(0);
-static DOCKER_TEST_DONE: Condvar = Condvar::new();
+/// refuses a network once they are spent. The engine is shared by every test process, so a limit for each one added up
+/// as soon as 2 of them ran at once.
+pub const DOCKER_TESTS_AT_ONCE: usize = 4;
 
 /// The turn of a Docker test among the [`DOCKER_TESTS_AT_ONCE`] that may run at once, held until it is dropped.
+///
+/// It is an advisory lock on 1 of that many files, so the system also releases it when the test process exits, even
+/// after a crash.
 #[derive(Debug)]
-pub struct DockerTurn(());
+pub struct DockerTurn(std::fs::File);
 
-impl Drop for DockerTurn {
-    fn drop(&mut self) {
-        *DOCKER_TESTS_RUNNING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        DOCKER_TEST_DONE.notify_one();
-    }
+/// Takes a free turn of the Docker tests among those kept in `directory`, or `None` when all of them are held.
+pub fn try_docker_turn(directory: &Path) -> Option<DockerTurn> {
+    (0..DOCKER_TESTS_AT_ONCE)
+        .find_map(|turn| try_lock(&directory.join(format!("docker-turn-{turn}"))))
+        .map(DockerTurn)
+}
+
+/// Waits for the host port of a container Procly stopped to close, up to [`DOCKER_DEADLINE`].
+///
+/// The port may outlive its container: with Colima, the `ssh` process of Lima holds it and closes it only after the
+/// container stopped, longer after while the machine is busy.
+pub fn wait_until_host_port_closes(port: u16) {
+    eventually_within(
+        DOCKER_DEADLINE,
+        &format!("the host port {port} to close after its container stopped"),
+        || std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        String::new,
+    );
 }
 
 /// Whether `docker compose` v2 and a running Docker engine are available, printing why a Docker test is skipped
-/// otherwise. When they are, waits for the turn of the test and returns it.
+/// otherwise. When they are, waits for the turn of the test and returns it. The wait has no deadline, since a turn
+/// ends with the test that holds it.
 ///
 /// A Docker test starts with `let Some(_docker) = require_docker() else { return };`, so that its turn is dropped
 /// after everything else it holds, once its Daemon and Compose projects are gone.
@@ -532,12 +559,13 @@ pub fn require_docker() -> Option<DockerTurn> {
         eprintln!("skipped: docker compose v2 and a running Docker engine are required");
         return None;
     }
-    let mut running = DOCKER_TESTS_RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    while *running >= DOCKER_TESTS_AT_ONCE {
-        running = DOCKER_TEST_DONE.wait(running).unwrap_or_else(PoisonError::into_inner);
+    let directory = reservations();
+    loop {
+        if let Some(turn) = try_docker_turn(&directory) {
+            return Some(turn);
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    *running += 1;
-    Some(DockerTurn(()))
 }
 
 /// The one JSON document `output` holds on stdout, which must end with a newline and carry nothing else.
