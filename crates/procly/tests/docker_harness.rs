@@ -3,12 +3,16 @@
 
 mod common;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use common::{DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, try_docker_turn, wait_until_host_port_closes};
+use common::{
+    DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, try_docker_turn, wait_until_host_port_answers,
+    wait_until_host_port_closes,
+};
 
 /// Set for the test process that [`a_test_process_holds_its_docker_turns_until_it_is_killed`] starts: the directory
 /// whose turns it holds.
@@ -77,6 +81,43 @@ fn hold_every_docker_turn_when_asked() {
     let _turns = every_turn(directory);
     std::fs::write(directory.join(HELD), "").unwrap();
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+}
+
+/// Listens on `address`, a port nothing listens on yet, a moment after the call, and returns the listener to be kept.
+fn listen_later(address: SocketAddr) -> JoinHandle<TcpListener> {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        TcpListener::bind(address).expect("listen on the port again")
+    })
+}
+
+#[test]
+fn the_wait_for_a_host_port_to_answer_ends_once_a_listener_opened() {
+    let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(TcpStream::connect(address).is_err(), "{address} answers already");
+    let opening = listen_later(address);
+
+    wait_until_host_port_answers(address.port());
+
+    assert!(TcpStream::connect(address).is_ok(), "{address} does not answer");
+    drop(opening.join().unwrap());
+}
+
+#[test]
+fn the_wait_for_a_host_port_to_answer_ends_on_a_listener_of_the_ipv6_loopback_alone() {
+    // A host without IPv6 has nothing to listen on.
+    let Ok(listener) = TcpListener::bind("[::1]:0") else {
+        return;
+    };
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    assert!(TcpStream::connect(address).is_err(), "{address} answers already");
+    let opening = listen_later(address);
+
+    wait_until_host_port_answers(address.port());
+
+    assert!(TcpStream::connect(address).is_ok(), "{address} does not answer");
+    drop(opening.join().unwrap());
 }
 
 #[test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::{
     Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_succeeded,
-    require_docker, stderr, stdout, test_server, wait_until_host_port_closes,
+    require_docker, stderr, stdout, test_server, wait_until_host_port_answers, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine`, which is small and carries a `nc` that serves many clients.
@@ -661,7 +661,7 @@ fn a_service_that_is_both_a_process_and_a_compose_service_is_refused() {
 }
 
 /// Starts the service `db` of the project with plain `docker compose`, as an agent bypassing Procly would, publishing
-/// it on `port`.
+/// it on `port`. Returns once that port answers on the host.
 fn compose_up_outside_procly(fixture: &Fixture, port: u16) {
     let output = Command::new("docker")
         .args(["compose", "up", "--detach", "--wait", "db"])
@@ -670,6 +670,7 @@ fn compose_up_outside_procly(fixture: &Fixture, port: u16) {
         .output()
         .expect("docker runs");
     assert_success(&output);
+    wait_until_host_port_answers(port);
 }
 
 /// A container started with plain `docker run`, removed when the test ends, passed or failed.
@@ -678,7 +679,8 @@ struct Foreign {
 }
 
 impl Foreign {
-    /// Runs a container named `name` that does nothing, publishing `port` when given.
+    /// Runs a container named `name` that does nothing, publishing `port` when given, and then returns once that port
+    /// answers on the host.
     fn run(name: &str, port: Option<u16>) -> Self {
         let mut args = vec![
             "run".to_owned(),
@@ -692,7 +694,12 @@ impl Foreign {
         args.extend(["alpine".to_owned(), "sleep".to_owned(), "600".to_owned()]);
         let output = Command::new("docker").args(&args).output().expect("docker runs");
         assert_success(&output);
-        Self { name: name.to_owned() }
+        // Built before the wait, so that the container is removed when the wait fails.
+        let foreign = Self { name: name.to_owned() };
+        if let Some(port) = port {
+            wait_until_host_port_answers(port);
+        }
+        foreign
     }
 
     fn is_running(&self) -> bool {
