@@ -26,7 +26,7 @@ struct Options {
     port: u16,
     also: Vec<u16>,
     after: Duration,
-    /// How long after its first connection the server exits.
+    /// How long after its first connection the server closes its port, staying alive.
     close: Option<Duration>,
     /// The program to run once listening, and its arguments.
     then: Option<(String, Vec<String>)>,

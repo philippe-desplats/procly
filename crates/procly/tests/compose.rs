@@ -14,8 +14,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::{
-    DEADLINE, Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_succeeded,
-    require_docker, stderr, stdout, test_server, wait_until_host_port_answers, wait_until_host_port_closes,
+    DEADLINE, DOCKER_DEADLINE, Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add,
+    json_succeeded, require_docker, stderr, stdout, test_server, wait_until_host_port_answers,
+    wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine`, which is small and carries a `nc` that serves many clients.
@@ -1588,6 +1589,23 @@ const ENGINE: &str = "ssh";
 const NOT_ENGINE: &str = "procly-holder";
 /// Longer than any test lasts.
 const NEVER: Duration = Duration::from_mins(10);
+/// The bound of the wait for a port the Docker engine is closing.
+const WHOLE_WAIT: Duration = Duration::from_secs(10);
+/// The latest a start that spent the whole wait reports its conflict, the looks under way and the command included.
+const LATEST_AFTER_WHOLE_WAIT: Duration = Duration::from_secs(15);
+/// What a report that waited for no port comes within, short of [`WHOLE_WAIT`].
+const WITHOUT_WAITING: Duration = Duration::from_secs(8);
+
+fn assert_reported_without_waiting(elapsed: Duration) {
+    assert!(elapsed < WITHOUT_WAITING, "reported after {elapsed:?}");
+}
+
+fn assert_reported_after_the_whole_wait(waited: Duration) {
+    assert!(
+        (WHOLE_WAIT..=LATEST_AFTER_WHOLE_WAIT).contains(&waited),
+        "reported after {waited:?}"
+    );
+}
 
 /// A test server listening on a port under the process name a test gives it, which closes the port a set time after
 /// its first connection, the one of the Daemon when it looks at what holds the port. Killed when the test ends.
@@ -1630,7 +1648,7 @@ impl Holder {
     /// When the first connection reached it.
     fn connected_at(&self) -> Instant {
         self.connected
-            .recv_timeout(DEADLINE)
+            .recv_timeout(DOCKER_DEADLINE)
             .expect("something connected to the port")
     }
 
@@ -1647,7 +1665,7 @@ impl Drop for Holder {
 }
 
 /// A [`fixture`] whose service `db` has a second Lease, `http`, which it returns too.
-fn fixture_with_2_leases(extra: &str) -> (Fixture, u16) {
+fn fixture_with_2_leases() -> (Fixture, u16) {
     let fixture = fixture("");
     let http = free_port();
     let compose = compose_file(&fixture.project.name).replace(
@@ -1660,7 +1678,7 @@ fn fixture_with_2_leases(extra: &str) -> (Fixture, u16) {
         fixture.main.join("procly.toml"),
         format!(
             "[services.db]\ncompose = \"db\"\nports = {{ db = {db}, http = {http} }}\nhealth = {{ port = \"db\" }}\n\
-             env = {{ DB_PORT = \"{{services.db.ports.db}}\" }}\n{extra}",
+             env = {{ DB_PORT = \"{{services.db.ports.db}}\" }}\n",
             db = fixture.port,
         ),
     )
@@ -1712,10 +1730,7 @@ fn docker_up_reports_the_conflict_after_10_s_for_a_port_the_engine_never_closes(
     let waited = forward.connected_at().elapsed();
     assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
     assert!(stderr(&output).contains(&unnamed_holder(port)), "{}", stderr(&output));
-    assert!(
-        (Duration::from_secs(10)..=Duration::from_secs(15)).contains(&waited),
-        "reported after {waited:?}"
-    );
+    assert_reported_after_the_whole_wait(waited);
     assert!(fixture.project.container().is_empty(), "Procly created the container");
 }
 
@@ -1724,7 +1739,7 @@ fn docker_up_waits_10_s_for_the_whole_start_whatever_the_number_of_leases_the_en
     let Some(_docker) = require_docker() else {
         return;
     };
-    let (fixture, http) = fixture_with_2_leases("");
+    let (fixture, http) = fixture_with_2_leases();
     let port = fixture.port;
     assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
     let forward = Holder::start(ENGINE, port, NEVER);
@@ -1737,10 +1752,7 @@ fn docker_up_waits_10_s_for_the_whole_start_whatever_the_number_of_leases_the_en
     let error = stderr(&output);
     assert!(error.contains(&unnamed_holder(port)), "{error}");
     assert!(error.contains(&unnamed_holder(http)), "{error}");
-    assert!(
-        (Duration::from_secs(10)..=Duration::from_secs(15)).contains(&waited),
-        "reported after {waited:?}"
-    );
+    assert_reported_after_the_whole_wait(waited);
     assert!(fixture.project.container().is_empty(), "Procly created the container");
 }
 
@@ -1763,7 +1775,7 @@ fn docker_up_reports_at_once_a_lease_held_by_a_process_it_can_name() {
         process.pid()
     );
     assert!(stderr(&output).contains(&held), "{}", stderr(&output));
-    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+    assert_reported_without_waiting(elapsed);
 }
 
 #[test]
@@ -1771,7 +1783,7 @@ fn docker_up_does_not_wait_for_the_engine_on_a_lease_when_another_is_held_by_a_n
     let Some(_docker) = require_docker() else {
         return;
     };
-    let (fixture, http) = fixture_with_2_leases("");
+    let (fixture, http) = fixture_with_2_leases();
     let port = fixture.port;
     assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
     let forward = Holder::start(ENGINE, port, NEVER);
@@ -1788,7 +1800,7 @@ fn docker_up_does_not_wait_for_the_engine_on_a_lease_when_another_is_held_by_a_n
     );
     assert!(error.contains(&held), "{error}");
     assert!(error.contains(&unnamed_holder(port)), "{error}");
-    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+    assert_reported_without_waiting(elapsed);
 }
 
 #[test]
@@ -1845,7 +1857,7 @@ fn docker_up_does_not_wait_for_the_engine_on_a_lease_when_the_container_name_is_
         "{error}"
     );
     assert!(error.contains(&unnamed_holder(port)), "{error}");
-    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+    assert_reported_without_waiting(elapsed);
 }
 
 #[test]
@@ -1866,7 +1878,7 @@ fn docker_up_does_not_wait_for_the_engine_when_the_container_of_the_service_runs
     assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
     let stop = format!("docker compose --project-name {} stop db", fixture.project.name);
     assert!(stderr(&output).contains(&stop), "{}", stderr(&output));
-    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+    assert_reported_without_waiting(elapsed);
 }
 
 /// A compose file whose service `db` answers HTTP 200, and only 1 s after its container started.
@@ -1922,5 +1934,5 @@ fn doctor_reports_a_lease_only_the_engine_listens_on_without_waiting() {
         stdout(&output),
         stderr(&output)
     );
-    assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
+    assert_reported_without_waiting(elapsed);
 }
