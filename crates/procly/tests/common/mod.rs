@@ -18,7 +18,6 @@ use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use tempfile::TempDir;
-use tokio::net::TcpSocket;
 
 pub mod port_holders;
 
@@ -337,23 +336,32 @@ pub fn test_server() -> PathBuf {
 /// checked it, and the Lease went to the Range. See [`reserve`].
 ///
 /// The Daemon checks a port by binding the wildcard addresses without `SO_REUSEADDR`, so a port still in `TIME_WAIT`
-/// is skipped.
+/// is skipped. The same bind is made here by a process of its own, see [`port_is_free`].
 pub fn free_port() -> u16 {
-    static RESERVED: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
-    loop {
+    let ports = std::iter::repeat_with(|| {
         let slot = next_slot("next-port", 10_000);
-        let port = 10_000 + u16::try_from(slot).expect("10000 slots fit in a port");
+        10_000 + u16::try_from(slot).expect("10000 slots fit in a port")
+    });
+    first_free_port(&test_server(), ports).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The first of `ports` that no other test process reserved and that `helper` finds free, reserved for this process.
+/// Fails at once when `helper` cannot check a port, rather than taking it as held and going on for ever.
+pub fn first_free_port(helper: &Path, ports: impl IntoIterator<Item = u16>) -> Result<u16, String> {
+    static RESERVED: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    for port in ports {
         if let Some(reservation) = reserve(port)
-            && accepted_by_the_daemon(port)
+            && port_is_free(helper, port)?
         {
             RESERVED
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(reservation);
             port_holders::handed_out(port);
-            return port;
+            return Ok(port);
         }
     }
+    Err("none of the ports is free".to_owned())
 }
 
 /// Takes the lock of `port` among the test processes of the user, or `None` when another one holds it.
@@ -409,19 +417,26 @@ fn reservations() -> PathBuf {
     directory
 }
 
-/// Whether the bind the Daemon checks a Lease with succeeds on `port`, IPv4 and IPv6.
-fn accepted_by_the_daemon(port: u16) -> bool {
-    let v4 = TcpSocket::new_v4().and_then(|socket| socket.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))));
-    if v4.is_err() {
-        return false;
-    }
-    match TcpSocket::new_v6().and_then(|socket| socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))) {
-        Ok(()) => true,
-        // A host without IPv6 has nothing listening on it.
-        Err(error) => matches!(
-            error.raw_os_error(),
-            Some(nix::libc::EAFNOSUPPORT | nix::libc::EADDRNOTAVAIL)
-        ),
+/// How long the check of a port may take, generous for the first run of a freshly built helper on a loaded machine.
+const PORT_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// What the `--check` mode of the test server exits with, see `procly-test-server.rs`.
+const PORT_FREE: i32 = 10;
+const PORT_TAKEN: i32 = 11;
+
+/// Whether the bind the Daemon checks a Lease with succeeds on `port`, asked to `helper`, or why it could not be asked.
+///
+/// The test process opens no socket for it. A process that another test thread starts while a socket of this one is
+/// open gets a copy of it, for its whole life on macOS and until its `exec` elsewhere, and the Daemon then finds the
+/// port taken. The helper has one thread and starts nothing, so nobody inherits its socket.
+pub fn port_is_free(helper: &Path, port: u16) -> Result<bool, String> {
+    let mut command = Command::new(helper);
+    command.args(["--check", &port.to_string()]);
+    let failed = |reason: String| format!("cannot check port {port}: {} {reason}", helper.display());
+    match port_holders::run_bounded(&mut command, PORT_CHECK_TIMEOUT) {
+        Ok((status, _)) if status.code() == Some(PORT_FREE) => Ok(true),
+        Ok((status, _)) if status.code() == Some(PORT_TAKEN) => Ok(false),
+        Ok((status, output)) => Err(failed(format!("ended with {status}: {}", output.trim()))),
+        Err(reason) => Err(failed(reason.to_string())),
     }
 }
 

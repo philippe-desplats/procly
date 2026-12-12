@@ -15,11 +15,23 @@
 //! `--then <PROGRAM> [ARGS]...`, which takes the rest of the command line, runs that program once the main port is
 //! listened on, as a child sharing its standard streams, keeps answering while it runs, and exits with its code, as a
 //! coding agent that listens and runs `procly` does.
+//!
+//! 2 other modes take the whole command line. `--check <PORT>` serves nothing: it binds `<PORT>` the way the Daemon
+//! checks a port before it grants a Lease, and exits with `10` when the port is free and `11` when it is taken. Any
+//! other exit code means the check did not run. The harness asks a process of its own, which has one thread and starts
+//! nothing, so that no process of another test can inherit the socket. `--hold <PORT>` binds `<PORT>` (`0` takes any)
+//! on `0.0.0.0` without listening, says `holding <PORT>` on stdout and stays alive.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
+
+use tokio::net::TcpSocket;
+
+/// The exit codes of `--check`, which no crash, usage error or other program such as `true` or `false` gives.
+const FREE: u8 = 10;
+const TAKEN: u8 = 11;
 
 /// What the command line asks for.
 struct Options {
@@ -33,6 +45,12 @@ struct Options {
 }
 
 fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--check") => return check(args.next()),
+        Some("--hold") => return hold(args.next()),
+        _ => {}
+    }
     let options = match options() {
         Ok(options) => options,
         Err(message) => {
@@ -79,6 +97,70 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Says by its exit code whether the Daemon would find `port` free.
+fn check(port: Option<String>) -> ExitCode {
+    let port = match port.ok_or_else(|| "--check needs a port".to_owned()) {
+        Ok(port) => parse_port(&port),
+        Err(message) => Err(message),
+    };
+    match port.and_then(|port| is_free(port).map_err(|error| format!("cannot create a socket: {error}"))) {
+        Ok(true) => ExitCode::from(FREE),
+        Ok(false) => ExitCode::from(TAKEN),
+        Err(message) => {
+            // On stdout, which is what the harness reads.
+            println!("procly-test-server: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The bind of `is_free` in the Daemon, IPv4 then IPv6 on the wildcard addresses and without `SO_REUSEADDR`, each
+/// socket closed before the next. A socket that cannot be created says nothing about the port, so it is an error.
+fn is_free(port: u16) -> std::io::Result<bool> {
+    if TcpSocket::new_v4()?
+        .bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+        .is_err()
+    {
+        return Ok(false);
+    }
+    match TcpSocket::new_v6().and_then(|socket| socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))) {
+        Ok(()) => Ok(true),
+        // A host without IPv6 has nothing listening on it.
+        Err(error) => Ok(matches!(
+            error.raw_os_error(),
+            Some(nix::libc::EAFNOSUPPORT | nix::libc::EADDRNOTAVAIL)
+        ) || error.kind() == std::io::ErrorKind::Unsupported),
+    }
+}
+
+/// Binds `port` without listening, says which port it got and holds it until the process is stopped.
+fn hold(port: Option<String>) -> ExitCode {
+    let held = port
+        .ok_or_else(|| "--hold needs a port".to_owned())
+        .and_then(|port| parse_port(&port))
+        .and_then(|port| bound(port).map_err(|error| format!("cannot bind port {port}: {error}")));
+    match held {
+        Ok((_socket, port)) => {
+            println!("holding {port}");
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(message) => {
+            eprintln!("procly-test-server: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// A socket bound to `port` on `0.0.0.0`, and the port it got.
+fn bound(port: u16) -> std::io::Result<(TcpSocket, u16)> {
+    let socket = TcpSocket::new_v4()?;
+    socket.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = socket.local_addr()?.port();
+    Ok((socket, port))
 }
 
 /// Answers on `listener` until `after` has passed since its first connection, then closes it and stays alive, as the
