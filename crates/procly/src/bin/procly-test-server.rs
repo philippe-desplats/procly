@@ -8,6 +8,10 @@
 //! `--also <PORT>`, which may be repeated, listens on that port too, and before the main one, as a debugger or an HMR
 //! socket would. `--after <MS>` waits that many milliseconds once those are listened on, before the main port is.
 //!
+//! `--close <MS>` says `closing in <MS> ms` on stdout at the first connection to the main port, closes that port that
+//! many milliseconds later and stays alive, as the process of a port forward that closes a while after what it
+//! forwarded to has stopped.
+//!
 //! `--then <PROGRAM> [ARGS]...`, which takes the rest of the command line, runs that program once the main port is
 //! listened on, as a child sharing its standard streams, keeps answering while it runs, and exits with its code, as a
 //! coding agent that listens and runs `procly` does.
@@ -15,13 +19,15 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the command line asks for.
 struct Options {
     port: u16,
     also: Vec<u16>,
     after: Duration,
+    /// How long after its first connection the server closes its port, staying alive.
+    close: Option<Duration>,
     /// The program to run once listening, and its arguments.
     then: Option<(String, Vec<String>)>,
 }
@@ -63,6 +69,9 @@ fn main() -> ExitCode {
         };
     }
 
+    if let Some(after) = options.close {
+        return close_after_first_connection(listener, after);
+    }
     for stream in listener.incoming().flatten() {
         if let Some(code) = answer(stream) {
             println!("exiting with {code}");
@@ -70,6 +79,34 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Answers on `listener` until `after` has passed since its first connection, then closes it and stays alive, as the
+/// process that forwards a port does.
+fn close_after_first_connection(listener: TcpListener, after: Duration) -> ExitCode {
+    if let Ok((first, _)) = listener.accept() {
+        println!("closing in {} ms", after.as_millis());
+        answer(first);
+    }
+    // Polled, so that the port keeps answering until it closes.
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("procly-test-server: cannot poll the port: {error}");
+        return ExitCode::from(2);
+    }
+    let started = Instant::now();
+    while started.elapsed() < after {
+        match listener.accept() {
+            // macOS gives the accepted stream the mode of its listener.
+            Ok((stream, _)) if stream.set_nonblocking(false).is_ok() => {
+                answer(stream);
+            }
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    drop(listener);
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Listens on `port`, saying so on stdout, or says on stderr why it cannot.
@@ -87,14 +124,21 @@ fn listen(port: u16) -> Option<TcpListener> {
 }
 
 fn options() -> Result<Options, String> {
-    const USAGE: &str =
-        "usage: procly-test-server [--port <PORT>] [--also <PORT>]... [--after <MS>] [--then <PROGRAM> [ARGS]...]";
+    const USAGE: &str = "usage: procly-test-server [--port <PORT>] [--also <PORT>]... [--after <MS>] [--close <MS>] \
+                         [--then <PROGRAM> [ARGS]...]";
     let number = |flag: &str, value: Option<String>| -> Result<String, String> {
         value.ok_or_else(|| format!("{flag} needs a value, {USAGE}"))
+    };
+    let milliseconds = |flag: &str, value: Option<String>| -> Result<Duration, String> {
+        let ms = number(flag, value)?;
+        ms.parse()
+            .map(Duration::from_millis)
+            .map_err(|_| format!("invalid delay {ms:?}"))
     };
     let mut port = None;
     let mut also = Vec::new();
     let mut after = Duration::ZERO;
+    let mut close = None;
     let mut then = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -105,10 +149,8 @@ fn options() -> Result<Options, String> {
             }
             "--port" => port = Some(number("--port", args.next())?),
             "--also" => also.push(parse_port(&number("--also", args.next())?)?),
-            "--after" => {
-                let ms = number("--after", args.next())?;
-                after = Duration::from_millis(ms.parse().map_err(|_| format!("invalid delay {ms:?}"))?);
-            }
+            "--after" => after = milliseconds("--after", args.next())?,
+            "--close" => close = Some(milliseconds("--close", args.next())?),
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -120,6 +162,7 @@ fn options() -> Result<Options, String> {
         port: parse_port(&port)?,
         also,
         after,
+        close,
         then,
     })
 }

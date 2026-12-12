@@ -96,39 +96,89 @@ pub(super) fn containers(args: &[&str], env: Option<&[(String, String)]>) -> Opt
     )
 }
 
-/// What holds `port`, with the command that stops it, `None` when nothing answers on it. Blocking.
+/// What holds a port that answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// A container or a process Procly names, with the command that stops it.
+    Named { occupant: Occupant, stop: String },
+    /// Only processes of the Docker engine listen, as they do for a while on a published port whose container has
+    /// stopped.
+    EngineOnly,
+    /// Something answers and `lsof` sees no listener, such as a process of another user.
+    Unseen,
+    /// Something answers and `lsof` could not tell what listens: it could not run, or ran past its time limit.
+    Unread,
+}
+
+impl Holding {
+    /// Whether the port may be one being closed, so that looking again can find it free: only the Docker engine
+    /// listens on it, or `lsof` could not tell.
+    pub(super) fn may_be_closing(&self) -> bool {
+        matches!(self, Self::EngineOnly | Self::Unread)
+    }
+
+    /// The occupant of `port` with the command that stops it, as Procly reports it.
+    pub(super) fn into_occupant(self, port: u16) -> (Occupant, Option<String>) {
+        match self {
+            Self::Named { occupant, stop } => (occupant, Some(stop)),
+            Self::EngineOnly | Self::Unseen | Self::Unread => (
+                Occupant::Unknown {
+                    find: format!("lsof -nP -iTCP:{port} -sTCP:LISTEN"),
+                },
+                None,
+            ),
+        }
+    }
+}
+
+/// What holds `port`, with the command that stops it, `None` when nothing holds it. Blocking.
+///
+/// Docker runs in `env` when given, as for [`containers`].
+pub(super) fn occupant(port: u16, env: Option<&[(String, String)]>) -> Option<(Occupant, Option<String>)> {
+    Some(holding(port, env)?.into_occupant(port))
+}
+
+/// What holds `port`, `None` when nothing answers on it, or when it stopped answering while `lsof` saw no listener or
+/// could not tell. Blocking.
 ///
 /// A container publishing the port is named before any process, since the process `lsof` finds for it is the
 /// Docker engine, which must keep running.
 /// Docker runs in `env` when given, as for [`containers`].
-pub(super) fn occupant(port: u16, env: Option<&[(String, String)]>) -> Option<(Occupant, Option<String>)> {
+pub(super) fn holding(port: u16, env: Option<&[(String, String)]>) -> Option<Holding> {
     if !answers(port) {
         return None;
     }
     let filter = format!("publish={port}");
     if let Some(container) = containers(&["--filter", &filter], env).and_then(|found| found.into_iter().next()) {
-        let stop = format!("docker stop {}", container.name);
-        return Some((container.occupant(), Some(stop)));
+        return Some(Holding::Named {
+            stop: format!("docker stop {}", container.name),
+            occupant: container.occupant(),
+        });
     }
-    let process = listeners::listeners(Some(port))
-        .unwrap_or_default()
-        .into_iter()
-        .find(|listener| !is_engine(&listener.command));
-    Some(match process {
-        Some(process) => (
-            Occupant::Process {
-                pid: process.pid,
-                command: process.command,
+    of_listeners(listeners::listeners(Some(port)), || answers(port))
+}
+
+/// What holds a port that answered, from the `listeners` `lsof` found on it, `None` when `lsof` could not tell. With
+/// none found or none told, `still_answers` tells a port that closed since from one that is still held.
+fn of_listeners(listeners: Option<Vec<listeners::Listener>>, still_answers: impl FnOnce() -> bool) -> Option<Holding> {
+    let Some(listeners) = listeners else {
+        return still_answers().then_some(Holding::Unread);
+    };
+    if listeners.is_empty() {
+        return still_answers().then_some(Holding::Unseen);
+    }
+    Some(
+        match listeners.into_iter().find(|listener| !is_engine(&listener.command)) {
+            Some(process) => Holding::Named {
+                stop: format!("kill {}", process.pid),
+                occupant: Occupant::Process {
+                    pid: process.pid,
+                    command: process.command,
+                },
             },
-            Some(format!("kill {}", process.pid)),
-        ),
-        None => (
-            Occupant::Unknown {
-                find: format!("lsof -nP -iTCP:{port} -sTCP:LISTEN"),
-            },
-            None,
-        ),
-    })
+            None => Holding::EngineOnly,
+        },
+    )
 }
 
 /// Whether a running container of the compose service `service` whose project lives in `main`, the directory of its
@@ -454,6 +504,59 @@ mod tests {
                     ports: vec![3003],
                 }],
             ]
+        );
+    }
+
+    fn named(command: &str) -> listeners::Listener {
+        listeners::Listener {
+            command: command.to_owned(),
+            ..listener(10, 3000)
+        }
+    }
+
+    #[test]
+    fn a_port_with_no_listener_that_still_answers_is_held_by_something_unseen_and_is_not_closing() {
+        let holding = of_listeners(Some(Vec::new()), || true);
+        assert_eq!(holding, Some(Holding::Unseen));
+        assert!(!holding.unwrap().may_be_closing());
+    }
+
+    #[test]
+    fn a_port_with_no_listener_that_no_longer_answers_is_held_by_nothing() {
+        assert_eq!(of_listeners(Some(Vec::new()), || false), None);
+    }
+
+    #[test]
+    fn a_port_lsof_could_not_read_that_still_answers_may_be_closing() {
+        let holding = of_listeners(None, || true);
+        assert_eq!(holding, Some(Holding::Unread));
+        assert!(holding.unwrap().may_be_closing());
+    }
+
+    #[test]
+    fn a_port_lsof_could_not_read_that_no_longer_answers_is_held_by_nothing() {
+        assert_eq!(of_listeners(None, || false), None);
+    }
+
+    #[test]
+    fn a_port_only_processes_of_the_engine_listen_on_is_told_apart_and_may_be_closing() {
+        let listeners = vec![named("ssh"), named("com.docker.backend")];
+        let holding = of_listeners(Some(listeners), || true);
+        assert_eq!(holding, Some(Holding::EngineOnly));
+        assert!(holding.unwrap().may_be_closing());
+    }
+
+    #[test]
+    fn a_process_that_is_not_of_the_engine_is_named_among_those_that_are() {
+        assert_eq!(
+            of_listeners(Some(vec![named("ssh"), named("node")]), || true),
+            Some(Holding::Named {
+                occupant: Occupant::Process {
+                    pid: 10,
+                    command: "node".to_owned(),
+                },
+                stop: "kill 10".to_owned(),
+            })
         );
     }
 
