@@ -660,12 +660,12 @@ fn a_service_that_is_both_a_process_and_a_compose_service_is_refused() {
     assert!(stderr(&output).contains("exactly one of `run`"), "{}", stderr(&output));
 }
 
-/// Starts the service `db` of the project with plain `docker compose`, as an agent bypassing Procly would, publishing
-/// it on `port`. Returns once that port answers on the host.
+/// Starts the service `db` of the project with plain `docker compose`, run from the directory of the compose file, as
+/// an agent bypassing Procly would, publishing it on `port`. Returns once that port answers on the host.
 fn compose_up_outside_procly(fixture: &Fixture, port: u16) {
     let output = Command::new("docker")
         .args(["compose", "up", "--detach", "--wait", "db"])
-        .current_dir(&fixture.main)
+        .current_dir(&fixture.project.dir)
         .env("DB_PORT", port.to_string())
         .output()
         .expect("docker runs");
@@ -1500,14 +1500,7 @@ fn docker_a_container_of_the_declared_compose_file_started_outside_procly_is_ado
     };
     let fixture = subdirectory_fixture();
     let port = fixture.port;
-    // As a developer starts it, from the directory of the compose file.
-    let output = Command::new("docker")
-        .args(["compose", "up", "--detach", "--wait", "db"])
-        .current_dir(&fixture.project.dir)
-        .env("DB_PORT", port.to_string())
-        .output()
-        .expect("docker runs");
-    assert_success(&output);
+    compose_up_outside_procly(&fixture, port);
     let container = fixture.project.container();
 
     let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
