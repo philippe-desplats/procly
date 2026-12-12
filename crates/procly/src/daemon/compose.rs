@@ -49,11 +49,14 @@ const LOG_LINES: &str = "20";
 const RECENT_LOG_LINES: &str = "1000";
 /// How long the Driver waits between 2 probes of a container that is not ready to create resources.
 const READY_INTERVAL: Duration = Duration::from_millis(250);
-/// The longest a start waits for Leases only the Docker engine still listens on, once their container is gone.
+/// How long a start keeps looking again at Leases only the Docker engine still listens on, once their container is
+/// gone, or that `lsof` could not tell about. The last look starts as it runs out, none after it, and ends on its own,
+/// so the wait is longer by that look, which can take seconds when `lsof` runs out of time.
 ///
 /// Colima forwards a published port from an `ssh` process that closes it after `docker stop` returned. Over 76
 /// closings under load (16 and 40 busy loops, 2026-12-12, Docker engine 29.5.2) the longest took 9.6 s and 2 took
-/// more than 5 s.
+/// more than 5 s. A later run saw 1 closing of 10.9 s in 88 under 16 busy loops, so the bound covers nearly all of
+/// them, not all.
 const CLOSING_BOUND: Duration = Duration::from_secs(10);
 /// How long a start waits before it looks again at a port being closed.
 const CLOSING_INTERVAL: Duration = Duration::from_millis(200);
@@ -1339,13 +1342,13 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
     let (occupants, closing) = docker.settled_occupants(&leased, &name).await;
     match occupants {
         Occupants::Service(found) => return Ok((docker, Begun::Adopted(found))),
-        Occupants::Conflicts(conflicts) | Occupants::Closing(conflicts) if !conflicts.is_empty() => {
+        Occupants::Conflicts(conflicts) if !conflicts.is_empty() => {
             return Err(ComposeError::Conflict {
                 service: spec.name.clone(),
                 conflicts,
             });
         }
-        Occupants::Conflicts(_) | Occupants::Closing(_) => {}
+        Occupants::Conflicts(_) => {}
     }
     // Recorded before it is created, so that a container that never became healthy, which is stopped and kept, is
     // still found by `gc`.
@@ -1427,8 +1430,49 @@ enum Occupants {
     Service(ListedContainer),
     /// What holds a Lease or the container name, empty when nothing does.
     Conflicts(Vec<Conflict>),
-    /// Every conflict is a Lease only the Docker engine still listens on, which a port being closed looks like.
+}
+
+/// What one look at what holds what the container of a Compose service needs found.
+#[derive(Debug)]
+enum Look {
+    /// Looking again would not change what it found.
+    Settled(Occupants),
+    /// Every conflict is a Lease whose port may be one being closed: only the Docker engine still listens on it, or
+    /// `lsof` could not tell. Never empty.
     Closing(Vec<Conflict>),
+}
+
+/// What a look found, from the conflict on the container name in `conflicts`, empty when it is free, and what holds
+/// each Lease that is held.
+fn look(mut conflicts: Vec<Conflict>, holdings: impl IntoIterator<Item = (u16, Holding)>) -> Look {
+    // A held container name is never a port being closed.
+    let mut closing = conflicts.is_empty();
+    for (port, holding) in holdings {
+        closing &= holding.may_be_closing();
+        let (occupant, stop) = holding.into_occupant(port);
+        conflicts.push(Conflict {
+            held: Held::Port { port },
+            occupant,
+            stop,
+        });
+    }
+    if closing && !conflicts.is_empty() {
+        Look::Closing(conflicts)
+    } else {
+        Look::Settled(Occupants::Conflicts(conflicts))
+    }
+}
+
+/// Says in the Daemon log that the start of `service` waited for `ports`, and whether it `spent` the whole bound,
+/// which leaves them held.
+fn log_wait(service: &str, ports: &BTreeSet<u16>, waited: Duration, spent: bool) {
+    let list: Vec<String> = ports.iter().map(u16::to_string).collect();
+    let outcome = if spent { "it still answers" } else { "the wait is over" };
+    eprintln!(
+        "waited {:.1}s for port {} to close, at the start of service {service}, {outcome}",
+        waited.as_secs_f64(),
+        list.join(" and ")
+    );
 }
 
 /// Runs the command Seed of a resource on the host, at the root of the Worktree, as a Job. It reads the resource in
@@ -1612,15 +1656,16 @@ impl Docker {
         }
     }
 
-    /// [`Docker::occupants`], looked at again while all that is held is Leases only the Docker engine still listens
-    /// on, for [`CLOSING_BOUND`] at most, with how long that wait lasted. Zero when the first look did not ask for one.
+    /// What [`Docker::occupants`] finds, looked at again while every conflict is a Lease whose port may be one being
+    /// closed, until [`CLOSING_BOUND`] has passed, with how long that wait lasted. Zero when the first look did not ask
+    /// for one.
     async fn settled_occupants(&self, leased: &[u16], name: &str) -> (Occupants, Duration) {
         let mut since: Option<Instant> = None;
         let mut ports = BTreeSet::new();
-        let occupants = loop {
-            let found = self.occupants(leased, name.to_owned()).await;
-            let Occupants::Closing(conflicts) = &found else {
-                break found;
+        let (occupants, spent) = loop {
+            let conflicts = match self.occupants(leased, name.to_owned()).await {
+                Look::Settled(occupants) => break (occupants, false),
+                Look::Closing(conflicts) => conflicts,
             };
             ports.extend(conflicts.iter().filter_map(|conflict| match conflict.held {
                 Held::Port { port } => Some(port),
@@ -1629,7 +1674,7 @@ impl Docker {
             let since = *since.get_or_insert_with(Instant::now);
             let left = CLOSING_BOUND.saturating_sub(since.elapsed());
             if left.is_zero() {
-                break found;
+                break (Occupants::Conflicts(conflicts), true);
             }
             tokio::time::sleep(CLOSING_INTERVAL.min(left)).await;
         };
@@ -1637,18 +1682,7 @@ impl Docker {
             return (occupants, Duration::ZERO);
         };
         let waited = since.elapsed();
-        let list: Vec<String> = ports.iter().map(u16::to_string).collect();
-        let outcome = if matches!(occupants, Occupants::Closing(_)) {
-            "it still answers"
-        } else {
-            "the wait is over"
-        };
-        eprintln!(
-            "waited {:.1}s for port {} that only the Docker engine listened on before starting service {}, {outcome}",
-            waited.as_secs_f64(),
-            list.join(" and "),
-            self.service
-        );
+        log_wait(&self.service, &ports, waited, spent);
         (occupants, waited)
     }
 
@@ -1657,7 +1691,7 @@ impl Docker {
     /// The container of the service is the running one whose compose project and service labels are the expected ones
     /// exactly, `docker compose run` ones aside. On its Leases it is adopted, elsewhere it is a conflict: adopting it
     /// would move the Leases, and starting the service would recreate it.
-    async fn occupants(&self, leased: &[u16], name: String) -> Occupants {
+    async fn occupants(&self, leased: &[u16], name: String) -> Look {
         let (project, compose, env, leased) = (
             self.project.clone(),
             self.compose.clone(),
@@ -1675,16 +1709,16 @@ impl Docker {
                 .find(|container| container.running && container.is_service(&project, &compose));
             if let Some(found) = of_service {
                 if leased.iter().all(|port| found.ports.contains(port)) {
-                    return Occupants::Service(found);
+                    return Look::Settled(Occupants::Service(found));
                 }
-                return Occupants::Conflicts(vec![Conflict {
+                return Look::Settled(Occupants::Conflicts(vec![Conflict {
                     held: Held::Service {
                         ports: found.ports.clone(),
                         leased,
                     },
                     occupant: found.occupant(),
                     stop: Some(format!("docker compose --project-name {project} stop {compose}")),
-                }]);
+                }]));
             }
             let mut conflicts = Vec::new();
             let by_name = format!("name=^{name}$");
@@ -1699,28 +1733,14 @@ impl Docker {
                     stop: Some(format!("docker rm --force {name}")),
                 });
             }
-            // A held container name is never a port being closed.
-            let mut closing = conflicts.is_empty();
-            for port in leased {
-                if let Some(holding) = foreign::holding(port, Some(&env)) {
-                    closing &= holding == Holding::EngineOnly;
-                    let (occupant, stop) = holding.into_occupant(port);
-                    conflicts.push(Conflict {
-                        held: Held::Port { port },
-                        occupant,
-                        stop,
-                    });
-                }
-            }
-            if closing && !conflicts.is_empty() {
-                Occupants::Closing(conflicts)
-            } else {
-                Occupants::Conflicts(conflicts)
-            }
+            let holdings = leased
+                .into_iter()
+                .filter_map(|port| Some((port, foreign::holding(port, Some(&env))?)));
+            look(conflicts, holdings)
         })
         .await;
         // A lookup that could not run finds nothing, and `docker compose up` reports what it runs into.
-        found.unwrap_or_else(|_| Occupants::Conflicts(Vec::new()))
+        found.unwrap_or_else(|_| Look::Settled(Occupants::Conflicts(Vec::new())))
     }
 
     /// The recent logs of the container.
@@ -2101,6 +2121,43 @@ fn trimmed_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether the look at one Lease held as `holding` asks for another one.
+    fn looks_again(conflicts: Vec<Conflict>, holding: Holding) -> bool {
+        matches!(look(conflicts, [(24000, holding)]), Look::Closing(_))
+    }
+
+    #[test]
+    fn a_look_is_taken_again_only_while_every_conflict_is_a_port_that_may_be_closing() {
+        assert!(looks_again(Vec::new(), Holding::EngineOnly));
+        assert!(looks_again(Vec::new(), Holding::Unread));
+        assert!(!looks_again(Vec::new(), Holding::Unseen));
+        let named = Holding::Named {
+            occupant: crate::protocol::Occupant::Process {
+                pid: 10,
+                command: "node".to_owned(),
+            },
+            stop: "kill 10".to_owned(),
+        };
+        let held = look(Vec::new(), [(24000, Holding::Unread), (24001, named)]);
+        assert!(matches!(held, Look::Settled(Occupants::Conflicts(conflicts)) if conflicts.len() == 2));
+
+        let name = Conflict {
+            held: Held::ContainerName {
+                name: "app-db-1".to_owned(),
+            },
+            occupant: crate::protocol::Occupant::Container {
+                name: "app-db-1".to_owned(),
+                project: None,
+                service: None,
+            },
+            stop: None,
+        };
+        assert!(!looks_again(vec![name], Holding::EngineOnly));
+
+        let free = look(Vec::new(), []);
+        assert!(matches!(free, Look::Settled(Occupants::Conflicts(conflicts)) if conflicts.is_empty()));
+    }
 
     #[test]
     fn a_missing_compose_plugin_is_read_from_the_first_line_that_says_something() {
