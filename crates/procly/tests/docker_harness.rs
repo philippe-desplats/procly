@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, free_port, try_docker_turn, wait_until_host_port_closes};
+use common::{DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, try_docker_turn, wait_until_host_port_closes};
 
 /// Set for the test process that [`a_test_process_holds_its_docker_turns_until_it_is_killed`] starts: the directory
 /// whose turns it holds.
@@ -81,8 +81,8 @@ fn hold_every_docker_turn_when_asked() {
 
 #[test]
 fn the_wait_for_a_host_port_ends_once_it_closed() {
-    let port = free_port();
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     let closing = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
         drop(listener);
