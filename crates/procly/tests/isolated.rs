@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
     Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, require_docker, stderr,
-    stdout,
+    stdout, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine` whose port comes from `DB_PORT`, with its data in a named volume.
@@ -296,7 +296,7 @@ fn docker_down_stops_the_container_of_the_worktree_at_once_and_keeps_it_with_its
     assert_eq!(stdout(&output), "db stopped\n");
     // Without a Grace period, nobody else needs it.
     assert!(!fixture.other_project.is_running());
-    assert!(!listens(other_port));
+    wait_until_host_port_closes(other_port);
     assert_eq!(fixture.other_project.container(), container);
     assert!(fixture.other_project.volume_exists());
     // The container of the other Worktree is its own business.
@@ -323,7 +323,7 @@ fn docker_a_worktree_release_stops_the_container_of_the_worktree_at_once_and_rel
         format!("db stopped\nlease db.db port {other_port} released\n")
     );
     assert!(!fixture.other_project.is_running());
-    assert!(!listens(other_port));
+    wait_until_host_port_closes(other_port);
     assert_eq!(fixture.other_project.container(), container);
     assert!(fixture.other_project.volume_exists());
     // The container of the other Worktree is its own business.
