@@ -12,7 +12,7 @@ _Avoid_: project, repo root
 
 **Worktree**:
 One checkout of a Repository on disk, the unit of isolation for services, leases and logical resources.
-_Avoid_: checkout, workspace, branch
+_Avoid_: checkout, workspace, branch, work tree
 
 **Main worktree**:
 The first worktree of a Repository, which keeps the ports and resource names declared in the config.
