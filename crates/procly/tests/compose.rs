@@ -1869,20 +1869,40 @@ fn docker_up_does_not_wait_for_the_engine_when_the_container_of_the_service_runs
     assert!(elapsed < Duration::from_secs(8), "reported after {elapsed:?}");
 }
 
+/// A compose file whose service `db` answers HTTP 200, and only 1 s after its container started.
+fn slow_http_compose_file(project: &str) -> String {
+    format!(
+        "name: {project}\nservices:\n  db:\n    image: alpine\n    init: true\n    command:\n      - sh\n      - -c\n      - |\n        \
+         printf '%s\\n' 'while read -r line && [ \"$${{#line}}\" -gt 1 ]; do :; done' \
+         'printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n\"' > /answer\n        \
+         sleep 1\n        exec nc -lk -p 80 -e sh /answer\n    ports:\n      - \"${{DB_PORT:-1}}:80\"\n"
+    )
+}
+
 #[test]
 fn docker_up_leaves_the_wait_out_of_the_health_timeout() {
     let Some(_docker) = require_docker() else {
         return;
     };
-    let fixture = fixture("health = { timeout = \"7s\" }\n");
+    // Shorter than the wait the start goes through. The service answers only after its start, so a health timeout
+    // the wait had spent leaves no time for it, while `docker compose up --wait` and this delay fit in it.
+    let fixture = fixture("health = { path = \"/\", timeout = \"8s\" }\n");
+    std::fs::write(
+        fixture.main.join("compose.yaml"),
+        slow_http_compose_file(&fixture.project.name),
+    )
+    .expect("write the compose file");
     let port = fixture.port;
     assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
-    let _forward = Holder::start(ENGINE, port, Duration::from_secs(8));
+    let _forward = Holder::start(ENGINE, port, Duration::from_millis(8500));
 
     let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
 
     assert_success(&output);
-    assert_eq!(stdout(&output), format!("db started db port {port}\n"));
+    assert_eq!(
+        stdout(&output),
+        format!("db started http://localhost:{port} port {port}\n")
+    );
 }
 
 #[test]
