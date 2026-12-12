@@ -105,7 +105,9 @@ fn check(port: Option<String>) -> ExitCode {
         Ok(port) => parse_port(&port),
         Err(message) => Err(message),
     };
-    match port.and_then(|port| is_free(port).map_err(|error| format!("cannot create a socket: {error}"))) {
+    match port
+        .and_then(|port| is_free(TcpSocket::new_v4(), port).map_err(|error| format!("cannot create a socket: {error}")))
+    {
         Ok(true) => ExitCode::from(FREE),
         Ok(false) => ExitCode::from(TAKEN),
         Err(message) => {
@@ -117,12 +119,10 @@ fn check(port: Option<String>) -> ExitCode {
 }
 
 /// The bind of `is_free` in the Daemon, IPv4 then IPv6 on the wildcard addresses and without `SO_REUSEADDR`, each
-/// socket closed before the next. A socket that cannot be created says nothing about the port, so it is an error.
-fn is_free(port: u16) -> std::io::Result<bool> {
-    if TcpSocket::new_v4()?
-        .bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
-        .is_err()
-    {
+/// socket closed before the next. A socket that cannot be created says nothing about the port, so it is an error: the
+/// caller passes the IPv4 one as it was made, which lets a test pass a failure.
+fn is_free(v4: std::io::Result<TcpSocket>, port: u16) -> std::io::Result<bool> {
+    if v4?.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).is_err() {
         return Ok(false);
     }
     match TcpSocket::new_v6().and_then(|socket| socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))) {
@@ -294,4 +294,18 @@ fn host(reader: &mut impl BufRead) -> Option<String> {
         line.clear();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_that_cannot_be_created_is_an_error_not_a_taken_port() {
+        let failed = Err(std::io::Error::other("no descriptor left"));
+
+        let error = is_free(failed, 1).expect_err("nothing was checked");
+
+        assert_eq!(error.to_string(), "no descriptor left");
+    }
 }
