@@ -1362,7 +1362,7 @@ mod tests {
     }
 
     #[test]
-    fn telling_that_a_port_does_not_answer_is_part_of_the_wait_bound_by_what_is_left_of_it_and_asked_once() {
+    fn telling_that_a_port_does_not_answer_is_part_of_the_wait_and_bound_by_what_is_left_of_it() {
         let (main, ports) = (
             topology("/src/app", true),
             port_configs(&[("a", 3000), ("b", 3001), ("c", 3002), ("d", 3003)]),
@@ -1433,10 +1433,10 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_port_is_asked_of_the_container_of_the_service_once_the_wait_is_over_and_only_once() {
+    fn a_silent_port_is_connected_to_once_then_asked_of_the_container_of_the_service_once_the_wait_is_over() {
         let (main, ports) = (topology("/src/app", true), port_configs(&[("db", 5432)]));
         let (declared, running, budget) = (BTreeSet::from([5432]), BTreeSet::new, WaitBudget::default());
-        let (looks, asked) = (Cell::new(0), Cell::new(0));
+        let (looks, connections, asked) = (Cell::new(0), Cell::new(0), Cell::new(0));
         let holds = |_| {
             asked.set(asked.get() + 1);
             true
@@ -1445,14 +1445,18 @@ mod tests {
             looks.set(looks.get() + 1);
             false
         };
+        let answers = |_, _| {
+            connections.set(connections.get() + 1);
+            false
+        };
         let request = LeaseRequest {
             claimed: Some(Claimed(&holds)),
             ..waiting(&request(&main, &ports, &declared, &running), &budget)
         };
-        let granted = grant_settled(&mut Table::new(), &request, is_free, |_, _| false).unwrap();
+        let granted = grant_settled(&mut Table::new(), &request, is_free, answers).unwrap();
         assert_eq!(granted["db"], 5432);
         assert!(looks.get() > 1, "the port was looked at once");
-        assert_eq!(asked.get(), 1);
+        assert_eq!((connections.get(), asked.get()), (1, 1));
     }
 
     #[test]

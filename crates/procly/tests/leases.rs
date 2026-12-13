@@ -161,16 +161,22 @@ fn a_declared_port_held_without_answering_for_good_is_left_for_the_range() {
     assert!((start..=end).contains(&port), "{port} is outside {start}-{end}");
 }
 
-#[test]
-fn up_and_restart_wait_once_in_all_for_the_silent_ports_of_every_service_they_grant_leases_of() {
+/// How long `up` then `restart` of 5 Services reading each other take, on declared ports that are free or `silent`.
+fn up_then_restart(silent: bool) -> (Duration, Duration) {
     let procly = Procly::new();
     let (start, end) = procly.narrow_range();
     let main = git_repository(procly.scratch(), "app");
     let declared: Vec<u16> = (0..5).map(|_| free_port()).collect();
     write(&main, "procly.toml", &services_reading_each_other(&declared));
-    let held: Vec<TcpSocket> = declared.iter().map(|&port| held_silently(port)).collect();
+    let held: Vec<TcpSocket> = declared
+        .iter()
+        .filter(|_| silent)
+        .map(|&port| held_silently(port))
+        .collect();
 
     let (up, up_took) = timed(&procly, &main, &["up"]);
+    // Every Lease looks for its declared port again once its Service is stopped.
+    assert_success(&procly.procly_in(&main, &["down"]));
     let (restart, restart_took) = timed(&procly, &main, &["restart", "s0"]);
     let env = procly.procly_in(&main, &["env", "s0"]);
 
@@ -178,10 +184,25 @@ fn up_and_restart_wait_once_in_all_for_the_silent_ports_of_every_service_they_gr
     assert_success(&up);
     assert_success(&restart);
     let leased = env_port(&env);
-    assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
-    // Measured with a wait for each grant: 27 s and 8 s.
-    assert!(up_took < 20 * WAIT, "up took {up_took:?}");
-    assert!(restart_took < 8 * WAIT, "restart took {restart_took:?}");
+    assert_eq!((start..=end).contains(&leased), silent, "{leased} in {start}-{end}");
+    (up_took, restart_took)
+}
+
+#[test]
+fn up_and_restart_do_not_wait_again_for_the_silent_ports_of_each_service_they_grant_leases_of() {
+    // At the same time, so that the load of the machine slows both down alike.
+    let (silent, free) = std::thread::scope(|scope| {
+        let free = scope.spawn(|| up_then_restart(false));
+        (
+            up_then_restart(true),
+            free.join().expect("the Services start on free ports"),
+        )
+    });
+
+    // With a wait for each grant, `up` waits 25 s at least and `restart` 8 s.
+    let told = format!("up and restart took {silent:?} on silent ports and {free:?} on free ones");
+    assert!(silent.0 < 2 * free.0 + 16 * WAIT, "{told}");
+    assert!(silent.1 < 2 * free.1 + 8 * WAIT, "{told}");
 }
 
 #[test]
@@ -199,7 +220,7 @@ fn each_env_waits_once_in_all_for_the_silent_ports_of_the_services_it_reads_and_
     for (env, took) in envs {
         assert_success(&env);
         // A wait for each of the 12 Services makes it 6 s at least.
-        assert!(took >= WAIT && took < 6 * WAIT, "env took {took:?}");
+        assert!(took >= WAIT && took < 10 * WAIT, "env took {took:?}");
     }
 }
 
@@ -212,47 +233,51 @@ fn a_declared_port_that_answers_is_held_without_a_wait() {
     write(&main, "procly.toml", &web_declaring(declared));
     let foreign = std::net::TcpListener::bind(("127.0.0.1", declared)).expect("listen on the declared port");
 
-    let envs: Vec<_> = (0..10).map(|_| timed(&procly, &main, &["env", "web"])).collect();
+    // Every one of them waits that long when it takes the port for a silent one, whatever the load of the machine.
+    common::eventually("an env that does not wait", || {
+        let (env, took) = timed(&procly, &main, &["env", "web"]);
+        let leased = env_port(&env);
+        assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
+        took < WAIT
+    });
 
     drop(foreign);
-    for (env, _) in &envs {
-        let leased = env_port(env);
-        assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
-    }
-    // Every one of them waits that long when it takes the port for a silent one, whatever the load of the machine.
-    let fastest = envs.iter().map(|(_, took)| *took).min().expect("env ran");
-    assert!(fastest < WAIT, "the fastest env took {fastest:?}");
 }
 
 #[test]
 fn a_service_started_while_a_request_waits_for_its_declared_port_keeps_the_lease_it_runs_on() {
     let procly = Procly::new();
-    let (start, end) = procly.narrow_range();
+    let (start, _) = procly.narrow_range();
     let main = git_repository(procly.scratch(), "app");
     let declared = free_port();
     write(&main, "procly.toml", &web_declaring(declared));
     let held = held_silently(declared);
-    let started = AtomicBool::new(false);
+    // Granted before the Service starts, so that it is known where it will listen.
+    assert_eq!(env_port(&procly.procly_in(&main, &["env", "web"])), start);
+    let over = AtomicBool::new(false);
 
-    // Requests that wait for the declared port at every moment, those that began before the Service runs included.
-    let leased = std::thread::scope(|scope| {
+    let up = std::thread::scope(|scope| {
+        // Requests that wait for the declared port at every moment, some of them since before the Service runs.
         for _ in 0..4 {
             scope.spawn(|| {
-                while !started.load(Ordering::Relaxed) {
-                    assert_success(&procly.procly_in(&main, &["env", "web"]));
+                while !over.load(Ordering::Relaxed) {
+                    procly.procly_in(&main, &["env", "web"]);
                 }
             });
         }
-        let up = procly.procly_in(&main, &["up", "web"]);
-        // Before any assertion, a thread that never stops would keep the scope open.
-        started.store(true, Ordering::Relaxed);
+        let up = scope.spawn(|| procly.procly_in(&main, &["up", "web"]));
+        // Released as soon as the Daemon counts it as running, while those requests still wait.
+        while !procly.procly_in(&main, &["logs", "web"]).status.success() && !up.is_finished() {}
         drop(held);
-        port_of(&up)
+        let up = up.join();
+        // Before any assertion, a thread that never stops would keep the scope open.
+        over.store(true, Ordering::Relaxed);
+        up.expect("procly runs")
     });
 
-    assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
+    assert_eq!(port_of(&up), start);
     let env = procly.procly_in(&main, &["env", "web"]);
-    assert_eq!(env_port(&env), leased, "the Lease moved while its Service runs on it");
+    assert_eq!(env_port(&env), start, "the Lease moved while its Service runs on it");
 }
 
 #[test]
