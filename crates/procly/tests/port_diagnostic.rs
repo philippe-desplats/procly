@@ -1,16 +1,21 @@
-//! The failure messages of the harness name what held a port a test declared.
+//! `free_port()` hands out no port that is held, and the failure messages of the harness name what held a port a
+//! test declared.
 
 mod common;
 
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use common::port_holders::{Candidate, Lookup, diagnose_with};
-use common::{Procly, assert_success, free_port, git_repository, http_get, stdout, test_server};
+use common::{
+    Procly, assert_success, first_free_port, free_port, git_repository, http_get, port_is_free, stdout, test_server,
+    unreserved_port,
+};
 
-/// A test server started outside any Daemon, listening on a port until it is stopped or the guard is dropped.
+/// A test server started outside any Daemon, holding a port until it is stopped or the guard is dropped.
 struct Holder(Child);
 
 impl Holder {
@@ -22,6 +27,28 @@ impl Holder {
             .expect("start the holder");
         let holder = Self(child);
         assert_eq!(http_get(port, "/"), "ok\n");
+        holder
+    }
+
+    /// A holder of `port`, bound and not listening, as a process that inherited a socket holds it. It neither listens
+    /// nor connects, so no connection on the port is left in `TIME_WAIT` once it is stopped.
+    fn without_listening(port: u16) -> Self {
+        let mut child = Command::new(test_server())
+            .args(["--hold", &port.to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start the holder");
+        let said = child.stdout.take().expect("stdout was piped");
+        let holder = Self(child);
+        let mut line = String::new();
+        BufReader::new(said)
+            .read_line(&mut line)
+            .expect("read the port of the holder");
+        assert_eq!(
+            line.trim(),
+            format!("holding {port}"),
+            "the holder does not hold the port"
+        );
         holder
     }
 
@@ -194,7 +221,148 @@ fn lookup(program: &str, args: &[&str], timeout: Duration) -> Lookup {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         }],
         timeout,
+        ..Lookup::default()
     }
+}
+
+#[test]
+fn a_port_held_by_a_socket_that_does_not_listen_is_not_handed_out() {
+    let port = unreserved_port();
+    let mut holder = Holder::without_listening(port);
+
+    assert_eq!(
+        first_free_port(&test_server(), [port]),
+        Err("none of the ports is free".to_owned())
+    );
+
+    holder.stop();
+    assert_eq!(first_free_port(&test_server(), [port]), Ok(port));
+}
+
+#[test]
+fn a_port_held_on_a_loopback_address_of_either_family_is_not_free() {
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let listener = std::net::TcpListener::bind(address).expect("bind a loopback address");
+        let port = listener.local_addr().expect("the listener has an address").port();
+
+        assert_eq!(port_is_free(&test_server(), port), Ok(false), "{address}");
+    }
+}
+
+#[test]
+fn a_helper_that_fails_to_start_is_an_error_that_says_so_not_a_held_port() {
+    let error = first_free_port(Path::new("/nonexistent/helper"), 1..=100).expect_err("nothing can check a port");
+
+    assert!(error.contains("/nonexistent/helper was not found"), "{error}");
+}
+
+#[test]
+fn a_helper_that_ends_any_other_way_is_an_error_not_a_free_or_a_held_port() {
+    for (helper, ports) in [("true", 101..=200), ("false", 201..=300)] {
+        let error = first_free_port(Path::new(helper), ports).expect_err("the helper checks nothing");
+
+        assert!(error.contains(&format!("{helper} ended with exit status: ")), "{error}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_diagnostic_names_a_holder_that_does_not_listen() {
+    let port = unreserved_port();
+    let holder = Holder::without_listening(port);
+
+    let message = common::port_holders::diagnose(port);
+
+    assert!(
+        message.contains(&format!("pid {} holds *:{port} and does not listen", holder.pid())),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("procly-test-server --hold {port}")),
+        "{message}"
+    );
+}
+
+/// `lsof` on Linux does not list by port a socket that is bound and does not listen, so there is nobody to name.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_diagnostic_of_a_holder_linux_does_not_list_says_the_port_is_still_held() {
+    let port = unreserved_port();
+    let _holder = Holder::without_listening(port);
+
+    let message = common::port_holders::diagnose(port);
+
+    assert!(message.contains("but it still cannot be bound"), "{message}");
+    assert!(!message.contains("pid "), "{message}");
+}
+
+#[test]
+fn a_port_still_held_that_nobody_can_be_named_for_is_said_to_be_so() {
+    let port = unreserved_port();
+    let _holder = Holder::without_listening(port);
+
+    // A lookup that lists nothing, as `lsof` does on Linux.
+    let message = diagnose_with(port, &lookup("true", &[], Duration::from_secs(10)));
+
+    assert!(message.contains("nothing listens on it any more"), "{message}");
+    assert!(
+        message.contains(
+            "but it still cannot be bound: a process holds it without listening, or a connection is in TIME_WAIT"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("pid "), "{message}");
+}
+
+#[test]
+fn a_port_that_can_be_bound_again_is_not_said_to_be_held() {
+    let port = unreserved_port();
+    let mut holder = Holder::without_listening(port);
+    holder.stop();
+
+    let message = diagnose_with(port, &lookup("true", &[], Duration::from_secs(10)));
+
+    assert!(message.contains("nothing listens on it any more"), "{message}");
+    assert!(!message.contains("cannot be bound"), "{message}");
+}
+
+#[test]
+fn a_port_check_that_cannot_run_is_reported_in_the_diagnostic() {
+    let message = diagnose_with(
+        12_345,
+        &Lookup {
+            port_check: PathBuf::from("/nonexistent/helper"),
+            ..lookup("true", &[], Duration::from_secs(10))
+        },
+    );
+
+    assert!(
+        message.contains(
+            "whether it can be bound could not be checked: cannot check port 12345: /nonexistent/helper was not found"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_diagnostic_names_once_each_process_holding_the_port_and_none_connected_to_it() {
+    // What `lsof` lists for a port: a client of it, a process holding a connection it accepted, and its listener
+    // which holds one too. No process has these ids.
+    let listing = "p4000001\ncclient\nf3\nn127.0.0.1:50000->127.0.0.1:12345\nTST=ESTABLISHED\n\
+                   p4000002\ncaccepted\nf4\nn127.0.0.1:12345->127.0.0.1:50000\nTST=CLOSE_WAIT\n\
+                   p4000003\ncserver\nf5\nn127.0.0.1:12345->127.0.0.1:50001\nTST=ESTABLISHED\n\
+                   f6\nn*:12345\nTST=LISTEN\n";
+    let script = format!("printf '%s' '{listing}'");
+
+    let message = diagnose_with(12_345, &lookup("sh", &["-c", &script, "sh"], Duration::from_secs(10)));
+
+    assert!(!message.contains("pid 4000001"), "{message}");
+    assert!(
+        message.contains("pid 4000002 holds 127.0.0.1:12345->127.0.0.1:50000 and does not listen: accepted"),
+        "{message}"
+    );
+    assert!(message.contains("pid 4000003 listens on *:12345: server"), "{message}");
+    assert_eq!(message.matches("pid 4000003").count(), 1, "{message}");
 }
 
 #[test]
