@@ -39,8 +39,8 @@ export function worktreeWhere(worktree: WorktreeStatus) {
 }
 
 /**
- * A Service with its state, port and start time. The inspector explains it and holds its Stop and Restart. `worktree`
- * is given where the row names the Worktree it runs in, the Overview.
+ * A Service with its state, port and start time, which one that never ran has not. The inspector explains it and holds
+ * its Stop and Restart. `worktree` is given where the row names the Worktree it runs in, the Overview.
  */
 export function ServiceRow({
   service,
@@ -70,7 +70,7 @@ export function ServiceRow({
       state={serviceWord(service, failed)}
       name={service.service}
       {...(worktree === undefined ? {} : worktreeWhere(worktree))}
-      moment={formatMoment(service.started_at, at)}
+      {...(service.state === "stopped" ? {} : { moment: formatMoment(service.started_at, at) })}
       ports={service.port === null ? [] : [service.port]}
     />
   );

@@ -566,6 +566,12 @@ describe("the Worktree screen", () => {
     });
     expect(row?.querySelector(".word")).toHaveClass("tone-ended");
     expect(row?.querySelector(".tone-fail")).toBeNull();
+    // It has no start to tell, where a Service that ended still tells its own.
+    expect(row).not.toHaveTextContent(/\d{2}:\d{2}:\d{2}/);
+    const ended = within(center)
+      .getAllByRole("listitem")
+      .find((item) => partsOf(item).name === "old");
+    expect(ended).toHaveTextContent(/\d{2}:\d{2}:\d{2}/);
 
     const panel = within(pick(center, "worker"));
     expect(panel.getByText("Declared, never started.")).toBeInTheDocument();
