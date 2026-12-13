@@ -14,7 +14,7 @@ use super::atomic_file::{self, Mode};
 use super::foreign;
 use super::health::HealthCheck;
 use super::index::{IndexError, IndexRequest};
-use super::lease::{Claimed, LeaseError, LeaseRequest, PinnedBranch};
+use super::lease::{Claimed, LeaseError, LeaseRequest, PinnedBranch, Running, WaitBudget};
 use super::managed::{ManagedBlocks, ManagedError, Outcome};
 use super::mismatch::PortPlan;
 use super::resource::{LogicalResource, ResourceKey};
@@ -74,6 +74,8 @@ pub(super) struct DeclaredService<'a> {
     pub(super) config: &'a Config,
     pub(super) name: &'a str,
     pub(super) declared: &'a ServiceConfig,
+    /// What is left to wait of the request, for the ports its grants prefer.
+    pub(super) budget: &'a WaitBudget,
 }
 
 /// Whether the Leases of a Service may move when its environment is worked out.
@@ -144,13 +146,23 @@ pub(super) fn injected(service: &DeclaredService<'_>, leasing: Leasing) -> Resul
         config,
         name,
         declared,
+        budget,
     } = *service;
     let health_port_name = check(name, declared)?;
     let derived = Derived::from_config(&config.services)?;
     let branch = pinned_branch(topology, config)?;
 
-    let mut table = grant_referenced(registry, topology, config, branch, &derived)?;
-    let leases = grant(registry, topology, config, branch, name, &declared.ports, leasing)?;
+    let mut table = grant_referenced(registry, topology, config, branch, &derived, budget)?;
+    let leases = grant(
+        registry,
+        topology,
+        config,
+        branch,
+        name,
+        &declared.ports,
+        leasing,
+        budget,
+    )?;
     table.insert(name.to_owned(), leases.clone());
     let health_port = health_port_name.map(|port_name| {
         *leases
@@ -158,7 +170,7 @@ pub(super) fn injected(service: &DeclaredService<'_>, leasing: Leasing) -> Resul
             .expect("a Lease is granted for every Port name, the health one included")
     });
 
-    let resources = referenced_resources(registry, topology, config, &derived, &table)?;
+    let resources = referenced_resources(registry, topology, config, &derived, &table, budget)?;
     let facts = facts(topology, &table, &resources);
     let mut variables = ports::environment(&leases, health_port);
     variables.extend(derived.render(name, &facts)?);
@@ -200,11 +212,12 @@ pub(super) fn injected_group(
         topology,
         config,
         name,
+        budget,
         ..
     } = *group;
     let derived = Derived::from_config(&config.services)?;
     let branch = pinned_branch(topology, config)?;
-    let mut table = grant_referenced(registry, topology, config, branch, &derived)?;
+    let mut table = grant_referenced(registry, topology, config, branch, &derived, budget)?;
     let mut variables = Vec::new();
     let mut lease_ports = Vec::new();
     let mut checks = Vec::new();
@@ -215,7 +228,16 @@ pub(super) fn injected_group(
             .get(service)
             .expect("the configuration was validated, so a covered Service is declared");
         let health_port_name = check(service, declared)?;
-        let leases = grant(registry, topology, config, branch, service, &declared.ports, leasing)?;
+        let leases = grant(
+            registry,
+            topology,
+            config,
+            branch,
+            service,
+            &declared.ports,
+            leasing,
+            budget,
+        )?;
         for (port_name, port) in &leases {
             variables.push((ports::covered_variable(service, port_name), port.to_string()));
             lease_ports.push(*port);
@@ -225,7 +247,7 @@ pub(super) fn injected_group(
         plans.extend(port_plan(service, declared, health_port_name, &leases));
         table.insert(service.clone(), leases);
     }
-    let resources = referenced_resources(registry, topology, config, &derived, &table)?;
+    let resources = referenced_resources(registry, topology, config, &derived, &table, budget)?;
     let facts = facts(topology, &table, &resources);
     for service in covers {
         for variable in derived.render(service, &facts)? {
@@ -254,6 +276,7 @@ pub(super) fn mirror(
     topology: &Topology,
     config: &Config,
     gitignore: bool,
+    budget: &WaitBudget,
 ) -> Result<(), EnvironmentError> {
     // One writer at a time, from the rendering to the writing, so that the last one to write also rendered last.
     let _mirroring = registry
@@ -261,8 +284,15 @@ pub(super) fn mirror(
         .lock()
         .expect("the mirroring mutex is never poisoned, no code panics while holding it");
     let derived = Derived::from_config(&config.services)?;
-    let table = grant_referenced(registry, topology, config, pinned_branch(topology, config)?, &derived)?;
-    let resources = referenced_resources(registry, topology, config, &derived, &table)?;
+    let table = grant_referenced(
+        registry,
+        topology,
+        config,
+        pinned_branch(topology, config)?,
+        &derived,
+        budget,
+    )?;
+    let resources = referenced_resources(registry, topology, config, &derived, &table, budget)?;
     let variables = derived.render_all(&facts(topology, &table, &resources))?;
     // Excluded first, so that the Env file is never visible to git, not even for a moment.
     exclude(registry, topology, gitignore)?;
@@ -296,6 +326,7 @@ fn referenced_resources(
     config: &Config,
     derived: &Derived,
     leases: &BTreeMap<String, BTreeMap<String, u16>>,
+    budget: &WaitBudget,
 ) -> Result<BTreeMap<String, BTreeMap<String, Resource>>, EnvironmentError> {
     let mut table = BTreeMap::new();
     for service in derived.resource_services() {
@@ -312,6 +343,7 @@ fn referenced_resources(
             config,
             name: service,
             declared,
+            budget,
         };
         if let Some((_, resources)) = logical_resources(&referenced, service_leases)? {
             table.insert(service.to_owned(), resources);
@@ -338,6 +370,7 @@ pub(super) fn logical_resources(
         config,
         name,
         declared,
+        ..
     } = *service;
     let Some(driver) = &declared.driver else {
         return Ok(None);
@@ -458,6 +491,7 @@ fn grant_referenced(
     config: &Config,
     branch: Option<&str>,
     derived: &Derived,
+    budget: &WaitBudget,
 ) -> Result<BTreeMap<String, BTreeMap<String, u16>>, EnvironmentError> {
     let mut table = BTreeMap::new();
     for service in derived.referenced() {
@@ -475,6 +509,7 @@ fn grant_referenced(
                 service,
                 &declared.ports,
                 Leasing::AsGranted,
+                budget,
             )?,
         );
     }
@@ -484,6 +519,10 @@ fn grant_referenced(
 /// Grants the Leases of the Service `service`. The container of a Compose service is shared by every Worktree unless
 /// it is Isolated, so it holds the Leases of the Main worktree, whichever Worktree asks. An Isolated container belongs
 /// to its Worktree, and holds the Leases of that Worktree as a Process service would.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the facts of one Lease request, each one read where it is made"
+)]
 fn grant(
     registry: &Registry,
     topology: &Topology,
@@ -492,6 +531,7 @@ fn grant(
     service: &str,
     ports: &BTreeMap<String, PortConfig>,
     leasing: Leasing,
+    budget: &WaitBudget,
 ) -> Result<BTreeMap<String, u16>, EnvironmentError> {
     let granted = with_lease_request(
         registry,
@@ -502,6 +542,7 @@ fn grant(
         ports,
         leasing,
         &[],
+        budget,
         |request| registry.leases.grant(request),
     )??;
     // The grant drops the Leases that expired, and their Portless aliases go with them, unless a call of `portless`
@@ -532,6 +573,8 @@ pub(super) fn granted(
         &declared.ports,
         Leasing::AsGranted,
         &[],
+        // Nothing is granted, so nothing waits.
+        &WaitBudget::default(),
         |request| registry.leases.granted(request),
     )??)
 }
@@ -546,6 +589,7 @@ pub(super) fn rehearse_start(
     config: &Config,
     services: &[String],
     stopping: &[String],
+    budget: &WaitBudget,
     then: impl Fn(&str, &ServiceConfig) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let branch = pinned_branch(topology, config)?;
@@ -568,6 +612,7 @@ pub(super) fn rehearse_start(
                 &covered.ports,
                 Leasing::Starting,
                 stopping,
+                budget,
                 |request| rehearsal.grant(request),
             )??;
         }
@@ -591,6 +636,7 @@ fn with_lease_request<T>(
     ports: &BTreeMap<String, PortConfig>,
     leasing: Leasing,
     stopping: &[String],
+    budget: &WaitBudget,
     use_request: impl FnOnce(&LeaseRequest<'_>) -> T,
 ) -> Result<T, EnvironmentError> {
     let shared;
@@ -620,10 +666,13 @@ fn with_lease_request<T>(
     };
     let held_by_container =
         |port: u16| compose.is_some_and(|compose| foreign::published_by_service(port, &project_dir, compose));
-    let mut running = registry.running();
-    for name in stopping {
-        running.remove(&(topology.worktree.path.clone(), name.clone()));
-    }
+    let running = || {
+        let mut running = registry.running();
+        for name in stopping {
+            running.remove(&(topology.worktree.path.clone(), name.clone()));
+        }
+        running
+    };
     Ok(use_request(&LeaseRequest {
         topology,
         service,
@@ -633,9 +682,10 @@ fn with_lease_request<T>(
         declarations: &declarations(config),
         pinned,
         expiry: config.settings.lease_expiry,
-        running: &running,
+        running: Running(&running),
         keep: leasing == Leasing::AsGranted,
         claimed: compose.map(|_| Claimed(&held_by_container)),
+        budget,
     }))
 }
 

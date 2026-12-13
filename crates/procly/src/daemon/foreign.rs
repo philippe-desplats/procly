@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::listeners;
 use super::process_group;
@@ -338,12 +338,23 @@ pub(super) fn listening_from(directory: &Path, owned: &Owned) -> Vec<listeners::
 /// Whether something accepts connections on `port` of the loopback, IPv4 or IPv6. Unlike a bind, a connection
 /// left in `TIME_WAIT` by a process that has ended does not count.
 pub(super) fn answers(port: u16) -> bool {
+    answers_within(port, 2 * CONNECT_TIMEOUT)
+}
+
+/// [`answers`], told within `bound` at most. On macOS a socket bound to the port that does not listen leaves the
+/// connection without an answer, rather than refusing it, so telling takes [`CONNECT_TIMEOUT`] there.
+pub(super) fn answers_within(port: u16, bound: Duration) -> bool {
+    let until = Instant::now() + bound;
     [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ]
     .iter()
-    .any(|address| TcpStream::connect_timeout(address, CONNECT_TIMEOUT).is_ok())
+    .any(|address| {
+        let left = until.saturating_duration_since(Instant::now()).min(CONNECT_TIMEOUT);
+        // A connection cannot be given no time at all.
+        !left.is_zero() && TcpStream::connect_timeout(address, left).is_ok()
+    })
 }
 
 /// Whether the command name is one of the Docker engine, which forwards the ports containers publish.
