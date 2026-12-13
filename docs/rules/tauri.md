@@ -30,6 +30,10 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
   - ADR 0009: these are the only 2 verbs the app reaches through the CLI. The checks of the installation must still report a Daemon that does not run, and stopping a Daemon of another protocol version cannot go through a socket it would refuse.
   - Example: the `restart_daemon` command runs `procly daemon stop --json`, then calls `connect_or_start`, and only after the developer confirmed that every running Service stops.
 
+- **ALWAYS** pass `--no-shell-env` to the `procly doctor` the app runs, and give the same treatment to any new check that looks for a tool on the `PATH`.
+  - ADR 0014: an app opened from the Dock only has the `PATH` of launchd, so a tool missing from it is not missing from the machine, and the fix would have the developer install it twice. With the flag such a check passes or is `skipped`, it never fails.
+  - Example: `docker` from Homebrew is in `/opt/homebrew/bin`, which the app does not see, and `docker_compose` is `skipped` with `procly doctor` in a terminal as the way to check it.
+
 - **NEVER** send `Request::Up` from the app, start a Service again only through `Request::Restart`, and only when its `ServiceStatus` says `restartable`.
   - ADR 0014: a Service runs with the environment of the request that started it, and an app opened from the Dock only has the `PATH` of launchd. `Restart` replays the environment the Daemon holds from the last `up`, so the app never gives an environment of its own to start anything.
   - Without a held environment, a re-attached Service or a Daemon that restarted, the inspector offers the command to copy instead, `(cd <path> && procly restart <service>)`. A Service a Group covers is restarted from the row of its Group.

@@ -65,6 +65,16 @@ $ procly up db
 procly: docker compose v2 is required by service db: docker found no compose plugin in the environment of this command, with HOME=/tmp/sandbox and DOCKER_CONFIG=unset, the plugin is usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)
 ```
 
+## In the desktop app
+
+The desktop app shows the same checks, but opened from the Dock or the Finder it does not have the environment of your shell: its `PATH` is the one of launchd, without `/opt/homebrew/bin` for one. A Compose service runs `docker` in the environment of the `procly up` that asked for it, so a tool the app does not find may well be there for your shell. In the app, `docker_compose` and `portless` therefore pass when the app finds the tool, and are `skipped` instead of `failed` otherwise, with no fix:
+
+```console
+skipped docker_compose: only the environment of your shell tells whether docker compose runs there, run `procly doctor` in a terminal to check it
+```
+
+Run `procly doctor` in a terminal, from the Worktree for `portless`, to know whether the tool is missing.
+
 ## Handing the problems to your coding agent
 
 `procly doctor --agent <cli>` hands the problems to your own coding agent instead of leaving you to run the commands. Doctor builds a prompt that lists each failed check with its message and its commands, says that a command may only diagnose its problem, in which case the agent explains what it found, and runs the agent from the current directory with that prompt, the same way [`procly eject --agent`](eject.md#the-prompt) does. The agent runs in its non-interactive mode, so it applies your own permission settings. Doctor still runs no command of its own. A `warning` or a `skipped` check is not in the prompt.
