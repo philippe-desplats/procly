@@ -57,7 +57,10 @@ struct Placement {
 }
 
 /// Runs every check from the directory `cwd`. A later check is appended to the list in [`run`].
-pub(crate) fn run(state: &StateDir, cwd: &Path) -> Report {
+///
+/// `shell_env` is whether this command has the environment of a shell, which the desktop app has not. An `up` runs in
+/// the one of a shell (ADR 0014), so without it a check that looks for a tool on the `PATH` can pass but never fails.
+pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
     let placement = place(cwd);
     let worktree = placement.worktree.as_deref();
     let answer = client::send_if_running(state, &Request::Doctor);
@@ -66,19 +69,35 @@ pub(crate) fn run(state: &StateDir, cwd: &Path) -> Report {
         _ => None,
     };
     let (daemon_check, daemon_checks) = daemon_checks(state, answer);
+    let needs_shell = |check: Check, tool: &str| if shell_env { check } else { unless_failed(check, tool) };
     let mut checks = vec![
-        docker_compose(),
+        needs_shell(docker_compose(), "docker compose"),
         daemon_check,
         session_unit(state),
         daemon::doctor::state_documents(state),
         configuration(worktree, &placement.unplaced),
         compose_file(worktree, &placement.unplaced),
         daemon::doctor::guard(state, worktree, &placement.unplaced),
-        portless(worktree, &placement.unplaced),
+        needs_shell(portless(worktree, &placement.unplaced), "portless"),
         daemon::doctor::worktrunk_hooks(state, worktree, &placement.unplaced),
     ];
     checks.extend(daemon_checks);
     Report { checks, daemon_version }
+}
+
+/// `check`, or a skipped one when it failed for want of `tool` in an environment that is not the one of a shell, where
+/// not finding it proves nothing.
+fn unless_failed(check: Check, tool: &str) -> Check {
+    if check.status != CheckStatus::Failed {
+        return check;
+    }
+    Check::skipped(
+        &check.name,
+        format!(
+            "only the environment of your shell tells whether {tool} runs there, run `procly doctor` in a terminal to \
+             check it"
+        ),
+    )
 }
 
 fn place(cwd: &Path) -> Placement {

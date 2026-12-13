@@ -311,6 +311,10 @@ enum Command {
         /// the prompt is in the document unless it was handed to the agent.
         #[arg(long, value_enum)]
         agent: Option<AgentCli>,
+        /// The caller has not the environment of a shell, as the desktop app: a check that depends on that environment
+        /// can pass, and is skipped instead of failing.
+        #[arg(long, hide = true)]
+        no_shell_env: bool,
         #[command(flatten)]
         json: JsonFlag,
     },
@@ -611,7 +615,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             json,
         } => eject(&state, repository, agent, json.json),
         Command::Gc { apply, json } => gc(&state, apply, json.json),
-        Command::Doctor { agent, json } => doctor(&state, agent, json.json),
+        Command::Doctor {
+            agent,
+            no_shell_env,
+            json,
+        } => doctor(&state, agent, !no_shell_env, json.json),
         Command::Init { .. } => unreachable!("init is answered before the state directory is resolved"),
         Command::Guard => unreachable!("the Guard is answered before the state directory is resolved"),
         Command::Mcp => unreachable!("the MCP server is served before the state directory is resolved"),
@@ -1303,10 +1311,10 @@ fn gc(state: &StateDir, apply: bool, json: bool) -> anyhow::Result<ExitCode> {
 
 /// Runs `doctor`, printing each check with the command that fixes its problem, and exiting with 7 when some check
 /// found one. `--agent` hands the problems and their commands to the coding agent, which is the only way a command
-/// is ever run.
-fn doctor(state: &StateDir, agent: Option<AgentCli>, json: bool) -> anyhow::Result<ExitCode> {
+/// is ever run. `shell_env` is whether this command has the environment of a shell.
+fn doctor(state: &StateDir, agent: Option<AgentCli>, shell_env: bool, json: bool) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
-    let report = doctor::run(state, &cwd);
+    let report = doctor::run(state, &cwd, shell_env);
     let prompt = doctor::prompt(&report);
     let handed_to = agent.filter(|_| prompt.is_some());
     // The document comes before the agent runs, so that it exists even when the agent fails.

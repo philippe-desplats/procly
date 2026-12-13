@@ -7,9 +7,10 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -107,6 +108,22 @@ impl Setup {
             .env_remove("DOCKER_CONFIG")
             .env("PATH", path);
         command
+    }
+
+    /// A `PATH` with the fake tools and the few real ones `doctor` and the fakes run, so that a tool a test removed is
+    /// found nowhere else, even where a real one sits next to `git`.
+    fn bare_path(&self) -> OsString {
+        let tools = self.procly.scratch().join("tools");
+        std::fs::create_dir_all(&tools).expect("create the directory of the real tools");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for tool in ["git", "dirname", "basename", "cat"] {
+            let real = std::env::split_paths(&path)
+                .map(|dir| dir.join(tool))
+                .find(|file| file.exists())
+                .unwrap_or_else(|| panic!("{tool} is on the PATH"));
+            symlink(real, tools.join(tool)).expect("link the real tool");
+        }
+        std::env::join_paths([&self.bin, &tools]).expect("join the PATH")
     }
 
     /// `procly doctor --json` in the Repository.
@@ -478,6 +495,85 @@ fn docker_compose_v1_is_a_problem() {
 
     assert_eq!(status(&document, "docker_compose"), "failed");
     assert!(message(&document, "docker_compose").contains("found docker compose 1.29.2"));
+}
+
+/// Asserts that the check `name` could not be made without the environment of a shell: it is skipped with no fix, and
+/// is neither a problem nor in the prompt.
+fn assert_needs_a_shell(output: &Output, name: &str) {
+    let document = json_succeeded(output);
+    assert_eq!(document["result"], json!("healthy"));
+    assert_eq!(document["prompt"], Value::Null);
+    assert_eq!(status(&document, name), "skipped");
+    assert!(
+        message(&document, name).contains("run `procly doctor` in a terminal"),
+        "{}",
+        message(&document, name)
+    );
+    assert_eq!(check(&document, name)["fix"], Value::Null);
+}
+
+#[test]
+fn without_a_shell_env_a_docker_that_is_not_on_the_path_is_skipped() {
+    let setup = Setup::healthy();
+    std::fs::remove_file(setup.bin.join("docker")).expect("remove the fake docker");
+
+    let output = setup
+        .command(&setup.main_worktree)
+        .env("PATH", setup.bare_path())
+        .args(["doctor", "--json", "--no-shell-env"])
+        .output()
+        .expect("the procly binary runs");
+
+    assert_needs_a_shell(&output, "docker_compose");
+}
+
+#[test]
+fn without_a_shell_env_a_docker_compose_that_does_not_fit_is_skipped() {
+    let setup = Setup::healthy();
+    let doctor = || setup.run(&setup.main_worktree, &["doctor", "--json", "--no-shell-env"]);
+
+    write(&setup.bin, "compose-version", "1.29.2\n");
+    assert_needs_a_shell(&doctor(), "docker_compose");
+
+    write(&setup.bin, "compose-error", "unknown flag: --short\n");
+    assert_needs_a_shell(&doctor(), "docker_compose");
+}
+
+#[test]
+fn without_a_shell_env_the_checks_that_pass_still_pass() {
+    let setup = Setup::healthy();
+
+    let document = json_succeeded(&setup.run(&setup.main_worktree, &["doctor", "--json", "--no-shell-env"]));
+
+    assert_eq!(message(&document, "docker_compose"), "docker compose 2.29.1");
+    for name in ["docker_compose", "portless"] {
+        assert_eq!(status(&document, name), "passed");
+    }
+}
+
+#[test]
+fn without_a_shell_env_a_portless_that_is_not_on_the_path_is_skipped() {
+    let setup = Setup::healthy();
+    std::fs::remove_file(setup.bin.join("portless")).expect("remove the fake portless");
+
+    let output = setup
+        .command(&setup.main_worktree)
+        .env("PATH", setup.bare_path())
+        .args(["doctor", "--json", "--no-shell-env"])
+        .output()
+        .expect("the procly binary runs");
+
+    assert_needs_a_shell(&output, "portless");
+}
+
+#[test]
+fn without_a_shell_env_the_other_checks_still_find_their_problems() {
+    let setup = Setup::healthy();
+    write(&setup.main_worktree, "procly.toml", "[services.web\n");
+
+    let document = problems(&setup.run(&setup.main_worktree, &["doctor", "--json", "--no-shell-env"]));
+
+    assert_eq!(status(&document, "configuration"), "failed");
 }
 
 /// A Daemon of another version, standing on the socket of `state_dir`: it answers the request of `doctor` with

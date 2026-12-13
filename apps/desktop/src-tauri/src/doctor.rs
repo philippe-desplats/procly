@@ -21,7 +21,7 @@ const EXIT_PROBLEMS: i32 = 7;
 const NO_WORKTREE: &str = "/";
 
 impl DaemonClient {
-    /// Runs `procly doctor --json` of the embedded `procly` against the Daemon of the state directory the app reads,
+    /// Runs `procly doctor --json --no-shell-env` of the embedded `procly` against the Daemon of the state directory the app reads,
     /// from `cwd` or from no Worktree, and returns the document it prints. It never starts a Daemon.
     ///
     /// # Errors
@@ -49,7 +49,9 @@ fn run(state: &StateDir, procly: &Path, cwd: &Path) -> Result<Value, CommandErro
         });
     }
     let output = Command::new(procly)
-        .args(["doctor", "--json"])
+        // Opened from the Dock, the app has the `PATH` of launchd and not the one of a shell, so a tool missing from it
+        // is no problem of the machine (ADR 0014).
+        .args(["doctor", "--json", "--no-shell-env"])
         // The Daemon the app reads, whatever the environment the app was opened with resolves to.
         .env(STATE_DIR_ENV, state.path())
         .current_dir(cwd)
@@ -164,7 +166,10 @@ mod tests {
         assert_eq!(document["result"], "healthy");
         let state = scene.state.path().display().to_string();
         let worktree = scene.worktree().display().to_string();
-        assert_eq!(scene.recorded(), [format!("doctor --json {state} {worktree}")]);
+        assert_eq!(
+            scene.recorded(),
+            [format!("doctor --json --no-shell-env {state} {worktree}")]
+        );
     }
 
     #[test]
