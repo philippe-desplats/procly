@@ -7,7 +7,7 @@ use std::fs::Permissions;
 use std::io::{self, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -55,6 +55,16 @@ fn telling_program(bin: &Path, name: &str, then: &str) {
     std::fs::set_permissions(&program, Permissions::from_mode(0o755)).expect("make the stand-in program executable");
 }
 
+/// A process the test started, stopped when the test ends, before its end included.
+struct Started(Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// The first of `paths` that exists, the program a stand-in passes its call to.
 fn real(paths: [&'static str; 2]) -> &'static str {
     paths
@@ -96,12 +106,14 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
         command.output().expect("the procly binary runs")
     };
     // Listens from the Worktree, so that `up` looks up whose process it is.
-    let mut foreign = Command::new(test_server())
-        .env("PORT", foreign_port.to_string())
-        .current_dir(&main)
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("the Foreign process starts");
+    let foreign = Started(
+        Command::new(test_server())
+            .env("PORT", foreign_port.to_string())
+            .current_dir(&main)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the Foreign process starts"),
+    );
     common::eventually("the Foreign process to listen", || {
         std::net::TcpStream::connect(("127.0.0.1", foreign_port)).is_ok()
     });
@@ -123,8 +135,7 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
     let job = run(&["wait", &job]);
     // Looks up who asked, for the log.
     assert_success(&run(&["down", "db"]));
-    foreign.kill().expect("the Foreign process still runs");
-    foreign.wait().expect("the Foreign process is reaped");
+    drop(foreign);
     let while_it_runs = end.try_recv();
     // As a crash would end it: the Service and the writer of its output outlive it, and nothing else does.
     running.kill().expect("the Daemon still runs");
