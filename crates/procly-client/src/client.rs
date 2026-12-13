@@ -1,8 +1,10 @@
 //! The client side of the Daemon socket: a connection carries one request, then the stream of responses to it.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::Shutdown;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,6 +18,24 @@ use crate::state_dir::{StateDir, StateDirError};
 
 /// How long [`connect_or_start`] waits for a Daemon it just started to accept connections.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The variables a Daemon started on demand keeps of the command that starts it, see [`daemon_environment`].
+/// `SSH_AUTH_SOCK` is for a Docker engine reached over SSH.
+const DAEMON_VARIABLES: [&str; 9] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "TZ",
+    "SSH_AUTH_SOCK",
+];
+
+/// How the other variables it keeps start: those of Procly itself, where its directories are, the language of
+/// messages, and what the `docker` and the `portless` it runs read.
+const DAEMON_VARIABLE_PREFIXES: [&str; 6] = ["PROCLY_", "XDG_", "LC_", "DOCKER_", "COMPOSE_", "PORTLESS_"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -253,6 +273,24 @@ impl Iterator for Responses {
     }
 }
 
+/// What a Daemon started on demand keeps of `variables`, the environment of the command that starts it.
+///
+/// The Daemon serves every session and outlives the one that happened to start it, so it must carry nothing of that
+/// session: some tools mark the processes of a session with a variable and kill whatever carries it when the session
+/// ends, as Orca does with `ORCA_PROVIDER_TREE`, and the Daemon then took every Service down with it (#304). What is
+/// kept is listed rather than what is removed, since each tool names its mark its own way. Services and Jobs lose
+/// nothing, they run in the environment their request carries.
+fn daemon_environment(
+    variables: impl Iterator<Item = (OsString, OsString)>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    variables.filter(|(name, _)| {
+        DAEMON_VARIABLES.iter().any(|kept| name == OsStr::new(kept))
+            || DAEMON_VARIABLE_PREFIXES
+                .iter()
+                .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()))
+    })
+}
+
 fn start_daemon(state: &StateDir, exe: &Path) -> Result<(), ClientError> {
     state.create()?;
     let open_error = |source| ClientError::OpenLog {
@@ -272,6 +310,8 @@ fn start_daemon(state: &StateDir, exe: &Path) -> Result<(), ClientError> {
     spawn::command(exe)
         .arg("daemon")
         .current_dir("/")
+        .env_clear()
+        .envs(daemon_environment(std::env::vars_os()))
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err)

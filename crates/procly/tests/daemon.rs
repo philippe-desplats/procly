@@ -1,9 +1,62 @@
 mod common;
 
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use common::{Procly, assert_success, stderr, stdout};
+
+/// The environment of the Daemon of `procly`, as the system tells it: one `NAME=value` after the other, separated by
+/// spaces.
+fn daemon_environment(procly: &Procly) -> String {
+    let pid = std::fs::read_to_string(procly.state_dir().join("daemon.pid")).expect("the daemon wrote its pid");
+    let pid = pid.trim();
+    if cfg!(target_os = "linux") {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).expect("read the environment of the daemon");
+        return format!(" {}", String::from_utf8_lossy(&environ).replace('\0', " "));
+    }
+    let output = Command::new("/bin/ps")
+        .args(["-Eww", "-o", "command=", "-p", pid])
+        .output()
+        .expect("ps runs");
+    assert_success(&output);
+    stdout(&output)
+}
+
+#[test]
+fn a_daemon_keeps_only_what_it_uses_of_the_environment_of_the_command_that_starts_it() {
+    let procly = Procly::new();
+
+    let output = procly
+        .command()
+        .env("ORCA_PROVIDER_TREE", "0123456789abcdef")
+        .env("SOME_SESSION_TOKEN", "secret")
+        .env("DOCKER_CONFIG", "/p/docker-config")
+        .env("PORTLESS_PORT", "1355")
+        .args(["run", "echo \"$ORCA_PROVIDER_TREE $SOME_SESSION_TOKEN\""])
+        .output()
+        .expect("the procly binary runs");
+    assert_success(&output);
+
+    let environment = daemon_environment(&procly);
+    for kept in [
+        " DOCKER_CONFIG=/p/docker-config ",
+        " PORTLESS_PORT=1355 ",
+        " PATH=",
+        " HOME=",
+        " PROCLY_STATE_DIR=",
+    ] {
+        assert!(environment.contains(kept), "the daemon lost{kept}: {environment}");
+    }
+    for dropped in ["ORCA_PROVIDER_TREE", "SOME_SESSION_TOKEN"] {
+        assert!(
+            !environment.contains(dropped),
+            "the daemon holds {dropped}: {environment}"
+        );
+    }
+    // What the command asked for still runs in the whole environment of that command.
+    let job = common::started(&output).0;
+    assert_eq!(stdout(&procly.procly(&["wait", &job])), "0123456789abcdef secret\n");
+}
 
 #[test]
 fn the_first_command_starts_the_daemon_on_a_socket_only_the_user_can_reach() {
