@@ -31,6 +31,11 @@ How Procly starts, watches and stops the processes it supervises. The API refere
   - A copy of each descriptor still lives in the child for the few milliseconds from its fork to its exec. A port that cannot be bound while nothing answers on it is therefore looked at again when it is the preferred port of a Lease, for 500 ms at most in all for 1 request. What is left of that wait is the `WaitBudget` (`daemon/lease.rs`) of the `Scope` of the request, handed to each grant: never make another one for a grant, the waits would add up under the locks every Repository shares. A lookup likewise bounds the read of its pipe as well as the run of its command (`listeners::bounded_output`).
   - Example: `spawn::command("ps").args(["-A", "-o", "pid=,ppid="]).output()`. `rg -n 'Command::new|with_new' crates/procly/src/daemon` finds nothing outside the unit tests.
 
+- **NEVER** let the Daemon read a variable of its own environment, or run a program that needs one, without adding it to `DAEMON_VARIABLES` or `DAEMON_VARIABLE_PREFIXES` in `crates/procly-client/src/client.rs`.
+  - A Daemon started on demand keeps only those of the command that starts it. The rest belongs to the session of that command, and a mark left there by the tool that runs the session gets the Daemon killed with it, and every Service with the Daemon (#304).
+  - What a Service, a Job or `docker compose` needs comes with the request instead, never from the Daemon.
+  - Example: `portless` runs in the environment of the Daemon, so `PORTLESS_` is one of the prefixes.
+
 - **ALWAYS** pass the Lease ports and the Derived variables through the child's environment, never by writing a file the repository owns.
   - ADR 0007: the repository's `.env` stays untouched, and the git-excluded Env file is a mirror for tools Procly does not launch.
   - Example: `c.env("PORT", lease.port.to_string()).env("API_URL", derived.render("api_url")?)`.
