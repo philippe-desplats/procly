@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::port_holders::{Candidate, Lookup, diagnose_with};
 use common::{
     Procly, assert_success, first_free_port, free_port, git_repository, http_get, port_is_free, stdout, test_server,
+    unreserved_port,
 };
 
 /// A test server started outside any Daemon, holding a port until it is stopped or the guard is dropped.
@@ -29,10 +30,11 @@ impl Holder {
         holder
     }
 
-    /// A holder of a port the system chose, bound and not listening, as a process that inherited a socket holds it.
-    fn without_listening() -> (Self, u16) {
+    /// A holder of `port`, bound and not listening, as a process that inherited a socket holds it. It neither listens
+    /// nor connects, so no connection on the port is left in `TIME_WAIT` once it is stopped.
+    fn without_listening(port: u16) -> Self {
         let mut child = Command::new(test_server())
-            .args(["--hold", "0"])
+            .args(["--hold", &port.to_string()])
             .stdout(Stdio::piped())
             .spawn()
             .expect("start the holder");
@@ -42,8 +44,12 @@ impl Holder {
         BufReader::new(said)
             .read_line(&mut line)
             .expect("read the port of the holder");
-        let port = line.trim().strip_prefix("holding ").and_then(|port| port.parse().ok());
-        (holder, port.unwrap_or_else(|| panic!("the holder said {line:?}")))
+        assert_eq!(
+            line.trim(),
+            format!("holding {port}"),
+            "the holder does not hold the port"
+        );
+        holder
     }
 
     fn pid(&self) -> u32 {
@@ -221,7 +227,8 @@ fn lookup(program: &str, args: &[&str], timeout: Duration) -> Lookup {
 
 #[test]
 fn a_port_held_by_a_socket_that_does_not_listen_is_not_handed_out() {
-    let (mut holder, port) = Holder::without_listening();
+    let port = unreserved_port();
+    let mut holder = Holder::without_listening(port);
 
     assert_eq!(
         first_free_port(&test_server(), [port]),
@@ -261,7 +268,8 @@ fn a_helper_that_ends_any_other_way_is_an_error_not_a_free_or_a_held_port() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_diagnostic_names_a_holder_that_does_not_listen() {
-    let (holder, port) = Holder::without_listening();
+    let port = unreserved_port();
+    let holder = Holder::without_listening(port);
 
     let message = common::port_holders::diagnose(port);
 
@@ -269,14 +277,18 @@ fn the_diagnostic_names_a_holder_that_does_not_listen() {
         message.contains(&format!("pid {} holds *:{port} and does not listen", holder.pid())),
         "{message}"
     );
-    assert!(message.contains("procly-test-server --hold 0"), "{message}");
+    assert!(
+        message.contains(&format!("procly-test-server --hold {port}")),
+        "{message}"
+    );
 }
 
 /// `lsof` on Linux does not list by port a socket that is bound and does not listen, so there is nobody to name.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_diagnostic_of_a_holder_linux_does_not_list_says_the_port_is_still_held() {
-    let (_holder, port) = Holder::without_listening();
+    let port = unreserved_port();
+    let _holder = Holder::without_listening(port);
 
     let message = common::port_holders::diagnose(port);
 
@@ -286,7 +298,8 @@ fn the_diagnostic_of_a_holder_linux_does_not_list_says_the_port_is_still_held() 
 
 #[test]
 fn a_port_still_held_that_nobody_can_be_named_for_is_said_to_be_so() {
-    let (_holder, port) = Holder::without_listening();
+    let port = unreserved_port();
+    let _holder = Holder::without_listening(port);
 
     // A lookup that lists nothing, as `lsof` does on Linux.
     let message = diagnose_with(port, &lookup("true", &[], Duration::from_secs(10)));
@@ -303,7 +316,8 @@ fn a_port_still_held_that_nobody_can_be_named_for_is_said_to_be_so() {
 
 #[test]
 fn a_port_that_can_be_bound_again_is_not_said_to_be_held() {
-    let (mut holder, port) = Holder::without_listening();
+    let port = unreserved_port();
+    let mut holder = Holder::without_listening(port);
     holder.stop();
 
     let message = diagnose_with(port, &lookup("true", &[], Duration::from_secs(10)));

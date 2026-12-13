@@ -338,11 +338,26 @@ pub fn test_server() -> PathBuf {
 /// The Daemon checks a port by binding the wildcard addresses without `SO_REUSEADDR`, so a port still in `TIME_WAIT`
 /// is skipped. The same bind is made here by a process of its own, see [`port_is_free`].
 pub fn free_port() -> u16 {
-    let ports = std::iter::repeat_with(|| {
+    first_free_port(&test_server(), ports_in_turn()).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The ports of [`free_port`], 10000 to 19999, in turn. They are below the ephemeral ports, so no connection takes one
+/// as its source port.
+fn ports_in_turn() -> impl Iterator<Item = u16> {
+    std::iter::repeat_with(|| {
         let slot = next_slot("next-port", 10_000);
         10_000 + u16::try_from(slot).expect("10000 slots fit in a port")
-    });
-    first_free_port(&test_server(), ports).unwrap_or_else(|error| panic!("{error}"))
+    })
+}
+
+/// A port of [`free_port`] that is free now and that this test process does not keep reserved: for a test that holds
+/// it, releases it and asks [`first_free_port`] for it, which refuses a port this process reserved. No other test
+/// draws it before all the others were, and a port with a connection left in `TIME_WAIT` is not drawn.
+pub fn unreserved_port() -> u16 {
+    let helper = test_server();
+    ports_in_turn()
+        .find(|&port| reserve(port).is_some() && port_is_free(&helper, port).unwrap_or_else(|error| panic!("{error}")))
+        .expect("the ports never run out")
 }
 
 /// The first of `ports` that no other test process reserved and that `helper` finds free, reserved for this process.
