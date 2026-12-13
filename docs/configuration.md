@@ -528,7 +528,7 @@ There are 2 ways out. Either copy the bundled Driver to `.procly/drivers/redis.t
 
 Each Port name of a Service gets a Lease in each Worktree, a port that stays the same across restarts of the Service and of the Daemon:
 
-- The Main worktree gets the declared port, unless another Lease or a Foreign process holds it.
+- The Main worktree gets the declared port, unless another Lease or a Foreign process holds it. A declared port that cannot be bound while nothing answers on it, such as one released a moment ago, is looked at again for up to 500 ms before it counts as held, and so is the explicit port of a Pinned branch. A port that answers counts as held at once.
 - Any other Worktree, and the Main worktree when its declared port is taken, gets the first port of the Pool of the Port name that no Lease holds and that nothing listens on, checked with a real `bind`. A Pool is a short list of ports registered once with third parties, such as OAuth or WebAuthn callbacks, so that they keep working in secondary Worktrees.
 - Without a Pool, or once every port of the Pool is taken, it gets the first port of `settings.port_range` that no Lease holds, that the configuration does not declare, Pools included, and that nothing listens on.
 

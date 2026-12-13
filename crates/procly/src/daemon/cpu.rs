@@ -1,9 +1,9 @@
 //! The CPU time used by the process groups of a Service, read with `ps` which macOS and Linux both ship.
 
 use super::process_group::Pid;
+use crate::spawn;
 use std::collections::BTreeSet;
 use std::io;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ pub(super) fn groups_cpu(groups: &BTreeSet<Pid>, age: Duration) -> io::Result<Cp
     let listing = match last.as_ref() {
         Some((taken, listing)) if taken.elapsed() < age => Arc::clone(listing),
         _ => {
-            let output = Command::new("ps").args(["-A", "-o", "pgid=,time="]).output()?;
+            let output = spawn::command("ps").args(["-A", "-o", "pgid=,time="]).output()?;
             if !output.status.success() {
                 return Err(io::Error::other(format!("ps exited with {}", output.status)));
             }

@@ -78,7 +78,7 @@ pub(super) fn identity(pid: Pid) -> Option<Identity> {
 /// See the Linux version above.
 #[cfg(not(target_os = "linux"))]
 pub(super) fn identity(pid: Pid) -> Option<Identity> {
-    let output = std::process::Command::new("ps")
+    let output = crate::spawn::command("ps")
         .args(["-o", "pgid=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
         .env("TZ", "UTC")

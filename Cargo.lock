@@ -3296,6 +3296,7 @@ dependencies = [
 name = "procly-client"
 version = "0.5.1"
 dependencies = [
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "tempfile",
