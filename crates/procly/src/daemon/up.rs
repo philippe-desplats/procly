@@ -12,7 +12,7 @@ use super::compose::{ComposeError, ComposeSpec, Isolated, PlannedResource, Publi
 use super::environment::{self, DeclaredService, Leasing};
 use super::health::HealthCheck;
 use super::held::Admission;
-use super::lease::Scope as LeaseScope;
+use super::lease::{Scope as LeaseScope, WaitBudget};
 use super::mismatch::Expectation;
 use super::portless::{self, Wanted};
 use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start};
@@ -33,11 +33,13 @@ const ALIAS_FAILED: &str = "the Portless alias could not be made";
 /// init` gives a Mailpit.
 const SCHEMES: [&str; 5] = ["amqp", "http", "https", "redis", "smtp"];
 
-/// The Worktree a request is about and its configuration, read once for the whole request.
+/// The Worktree a request is about and its configuration, read once for the whole request, and what the request may
+/// still wait for the ports its Leases prefer. Every clone of it is the same request, and shares that.
 #[derive(Debug, Clone)]
 pub(super) struct Scope {
     topology: Topology,
     config: Arc<Config>,
+    budget: Arc<WaitBudget>,
 }
 
 impl Scope {
@@ -45,7 +47,16 @@ impl Scope {
     pub(super) fn of(cwd: &Path) -> anyhow::Result<Self> {
         let topology = topology_of(cwd)?;
         let config = Arc::new(read_config(&topology.worktree.path)?);
-        Ok(Self { topology, config })
+        Ok(Self::new(topology, config))
+    }
+
+    /// The Worktree of `topology` for a request that has not waited for any port yet.
+    fn new(topology: Topology, config: Arc<Config>) -> Self {
+        Self {
+            topology,
+            config,
+            budget: Arc::default(),
+        }
     }
 
     pub(super) fn config(&self) -> &Config {
@@ -69,6 +80,7 @@ impl Scope {
             config: &self.config,
             name,
             declared: self.declared(name)?,
+            budget: &self.budget,
         })
     }
 
@@ -90,6 +102,7 @@ impl Scope {
             &self.config,
             order,
             stopping,
+            &self.budget,
             |name, declared| {
                 if let Some(covers) = &declared.covers
                     && (stopping.iter().any(|stopped| stopped == name) || !registry.services.runs(worktree, name))
@@ -615,9 +628,17 @@ fn start_service(
     // Its ports only: `Services::start` judges a Group over the Services it covers, under the start mutex.
     if declared.compose.is_none() {
         let only = [name.to_owned()];
-        environment::rehearse_start(registry, &scope.topology, &scope.config, &only, &[], |_, _| Ok(()))?;
+        environment::rehearse_start(
+            registry,
+            &scope.topology,
+            &scope.config,
+            &only,
+            &[],
+            &scope.budget,
+            |_, _| Ok(()),
+        )?;
     }
-    environment::mirror(registry, &scope.topology, &scope.config, gitignore)?;
+    environment::mirror(registry, &scope.topology, &scope.config, gitignore, &scope.budget)?;
     // The Services the Service covers when it is a Group, or the Group covering it.
     let relation = match declared.kind(name)? {
         ServiceKind::Compose { .. } => {
@@ -1206,6 +1227,7 @@ fn lease_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::topology::Worktree;
 
     fn declared(text: &str) -> ServiceConfig {
         toml::from_str(text).unwrap()
@@ -1231,6 +1253,25 @@ mod tests {
             ports: leases(&[("http", 24000), ("smtp", 24001)]),
             urls: urls(&[("http", "http://localhost:24000"), ("smtp", "smtp://localhost:24001")]),
         }
+    }
+
+    #[test]
+    fn every_clone_of_a_scope_shares_what_its_request_may_wait_and_2_scopes_never_do() {
+        let request = || {
+            let topology = Topology {
+                git_common_dir: PathBuf::from("/src/app/.git"),
+                worktree: Worktree {
+                    path: PathBuf::from("/src/app"),
+                    slug: "app".to_owned(),
+                    main: true,
+                },
+            };
+            Scope::new(topology, Arc::new(toml::from_str("").unwrap()))
+        };
+        let scope = request();
+
+        assert!(Arc::ptr_eq(&scope.budget, &scope.clone().budget));
+        assert!(!Arc::ptr_eq(&scope.budget, &request().budget));
     }
 
     #[test]

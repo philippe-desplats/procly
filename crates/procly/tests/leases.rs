@@ -2,7 +2,9 @@ mod common;
 
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::time::Duration;
+use std::process::Output;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use common::{Procly, assert_success, free_port, git, git_repository, stdout, test_server};
 use tokio::net::TcpSocket;
@@ -21,7 +23,7 @@ fn web_declaring(port: u16) -> String {
 }
 
 /// The port of the health check `procly up` printed, at the end of the first Lease of its line.
-fn port_of(output: &std::process::Output) -> u16 {
+fn port_of(output: &Output) -> u16 {
     assert_success(output);
     let line = stdout(output);
     line.trim_end()
@@ -84,6 +86,64 @@ fn a_port_held_by_a_foreign_process_is_skipped() {
     drop(foreign);
 }
 
+/// Holds `port` on every address without listening on it, as a process holds a socket it inherited: nothing can bind the
+/// port and nothing answers on it.
+fn held_silently(port: u16) -> TcpSocket {
+    let mut held = None;
+    // A process another test is starting may hold a copy of the socket `free_port` looked at the port with.
+    common::eventually("the port to be bound and never listened on", || {
+        let socket = TcpSocket::new_v4().expect("open a socket");
+        held = socket
+            .bind((Ipv4Addr::UNSPECIFIED, port).into())
+            .is_ok()
+            .then_some(socket);
+        held.is_some()
+    });
+    held.expect("the port was just bound")
+}
+
+/// How long a request waits at most, in all, for the ports it prefers that are held without answering.
+const WAIT: Duration = Duration::from_millis(500);
+
+/// The output of `procly args` in `dir`, and how long it took.
+fn timed(procly: &Procly, dir: &Path, args: &[&str]) -> (Output, Duration) {
+    let began = Instant::now();
+    let output = procly.procly_in(dir, args);
+    (output, began.elapsed())
+}
+
+/// The value of `PORT` in what `procly env` printed.
+fn env_port(output: &Output) -> u16 {
+    assert_success(output);
+    let text = stdout(output);
+    text.lines()
+        .find_map(|line| line.strip_prefix("export PORT='")?.strip_suffix('\'')?.parse().ok())
+        .unwrap_or_else(|| panic!("no PORT in {text}"))
+}
+
+/// `count` Services `s0`, `s1` and so on, each on its declared port of `declared` and reading the Lease of every other
+/// one in its Derived variables.
+fn services_reading_each_other(declared: &[u16]) -> String {
+    let peers = |of: usize| -> Vec<String> {
+        (0..declared.len())
+            .filter(|peer| *peer != of)
+            .map(|peer| format!("{{services.s{peer}.ports.http}}"))
+            .collect()
+    };
+    let services: Vec<String> = declared
+        .iter()
+        .enumerate()
+        .map(|(n, port)| {
+            format!(
+                "[services.s{n}]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {port} }}\nenv = {{ PEERS_{n} = \"{}\" }}\n",
+                test_server().display(),
+                peers(n).join(" ")
+            )
+        })
+        .collect();
+    services.join("\n")
+}
+
 // A port released in time is the unit test `a_declared_port_released_without_ever_answering_is_the_lease` of `lease.rs`:
 // from here, nothing tells when the Daemon first looks at the port.
 #[test]
@@ -93,14 +153,106 @@ fn a_declared_port_held_without_answering_for_good_is_left_for_the_range() {
     let main = git_repository(procly.scratch(), "app");
     let declared = free_port();
     write(&main, "procly.toml", &web_declaring(declared));
-    let held = TcpSocket::new_v4().expect("open a socket");
-    held.bind((Ipv4Addr::UNSPECIFIED, declared).into())
-        .expect("bind the declared port and never listen on it");
+    let held = held_silently(declared);
 
     let port = port_of(&procly.procly_in(&main, &["up", "web"]));
 
     drop(held);
     assert!((start..=end).contains(&port), "{port} is outside {start}-{end}");
+}
+
+#[test]
+fn up_and_restart_wait_once_in_all_for_the_silent_ports_of_every_service_they_grant_leases_of() {
+    let procly = Procly::new();
+    let (start, end) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared: Vec<u16> = (0..5).map(|_| free_port()).collect();
+    write(&main, "procly.toml", &services_reading_each_other(&declared));
+    let held: Vec<TcpSocket> = declared.iter().map(|&port| held_silently(port)).collect();
+
+    let (up, up_took) = timed(&procly, &main, &["up"]);
+    let (restart, restart_took) = timed(&procly, &main, &["restart", "s0"]);
+    let env = procly.procly_in(&main, &["env", "s0"]);
+
+    drop(held);
+    assert_success(&up);
+    assert_success(&restart);
+    let leased = env_port(&env);
+    assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
+    // Measured with a wait for each grant: 27 s and 8 s.
+    assert!(up_took < 20 * WAIT, "up took {up_took:?}");
+    assert!(restart_took < 8 * WAIT, "restart took {restart_took:?}");
+}
+
+#[test]
+fn each_env_waits_once_in_all_for_the_silent_ports_of_the_services_it_reads_and_shares_its_wait_with_no_other() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared: Vec<u16> = (0..12).map(|_| free_port()).collect();
+    write(&main, "procly.toml", &services_reading_each_other(&declared));
+    let held: Vec<TcpSocket> = declared.iter().map(|&port| held_silently(port)).collect();
+
+    let envs = [(); 2].map(|()| timed(&procly, &main, &["env", "s0"]));
+
+    drop(held);
+    for (env, took) in envs {
+        assert_success(&env);
+        // A wait for each of the 12 Services makes it 6 s at least.
+        assert!(took >= WAIT && took < 6 * WAIT, "env took {took:?}");
+    }
+}
+
+#[test]
+fn a_declared_port_that_answers_is_held_without_a_wait() {
+    let procly = Procly::new();
+    let (start, end) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = free_port();
+    write(&main, "procly.toml", &web_declaring(declared));
+    let foreign = std::net::TcpListener::bind(("127.0.0.1", declared)).expect("listen on the declared port");
+
+    let envs: Vec<_> = (0..10).map(|_| timed(&procly, &main, &["env", "web"])).collect();
+
+    drop(foreign);
+    for (env, _) in &envs {
+        let leased = env_port(env);
+        assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
+    }
+    // Every one of them waits that long when it takes the port for a silent one, whatever the load of the machine.
+    let fastest = envs.iter().map(|(_, took)| *took).min().expect("env ran");
+    assert!(fastest < WAIT, "the fastest env took {fastest:?}");
+}
+
+#[test]
+fn a_service_started_while_a_request_waits_for_its_declared_port_keeps_the_lease_it_runs_on() {
+    let procly = Procly::new();
+    let (start, end) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = free_port();
+    write(&main, "procly.toml", &web_declaring(declared));
+    let held = held_silently(declared);
+    let started = AtomicBool::new(false);
+
+    // Requests that wait for the declared port at every moment, those that began before the Service runs included.
+    let leased = std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !started.load(Ordering::Relaxed) {
+                    assert_success(&procly.procly_in(&main, &["env", "web"]));
+                }
+            });
+        }
+        let up = procly.procly_in(&main, &["up", "web"]);
+        // Before any assertion, a thread that never stops would keep the scope open.
+        started.store(true, Ordering::Relaxed);
+        drop(held);
+        port_of(&up)
+    });
+
+    assert!((start..=end).contains(&leased), "{leased} is outside {start}-{end}");
+    let env = procly.procly_in(&main, &["env", "web"]);
+    assert_eq!(env_port(&env), leased, "the Lease moved while its Service runs on it");
 }
 
 #[test]
