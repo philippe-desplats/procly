@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use common::port_holders::{Candidate, Lookup, diagnose_with};
 use common::{
-    Procly, assert_success, first_free_port, free_port, git_repository, http_get, port_is_free, stdout, test_server,
-    unreserved_port,
+    Procly, assert_success, eventually, first_free_port, free_port, git_repository, http_get, port_is_free, stdout,
+    test_server, unreserved_port,
 };
 
 /// A test server started outside any Daemon, holding a port until it is stopped or the guard is dropped.
@@ -236,7 +236,19 @@ fn a_port_held_by_a_socket_that_does_not_listen_is_not_handed_out() {
     );
 
     holder.stop();
-    assert_eq!(first_free_port(&test_server(), [port]), Ok(port));
+    // Waited for, not looked at once. The first look locked the lock file of the port and closed it, and a process
+    // another test thread was starting keeps a copy of that file from its fork to its exec, so the lock holds for an
+    // instant after the close. A single look was red in 2 of 40 runs at load 23 to 39: the lock refused both times,
+    // never the bind, and it was free again within 1 ms. `free_port()` only takes the next port.
+    eventually("the released port to be handed out", || {
+        match first_free_port(&test_server(), [port]) {
+            Err(error) if error == "none of the ports is free" => false,
+            handed_out => {
+                assert_eq!(handed_out, Ok(port));
+                true
+            }
+        }
+    });
 }
 
 #[test]

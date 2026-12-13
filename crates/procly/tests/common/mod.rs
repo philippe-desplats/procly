@@ -353,6 +353,9 @@ fn ports_in_turn() -> impl Iterator<Item = u16> {
 /// A port of [`free_port`] that is free now and that this test process does not keep reserved: for a test that holds
 /// it, releases it and asks [`first_free_port`] for it, which refuses a port this process reserved. No other test
 /// draws it before all the others were, and a port with a connection left in `TIME_WAIT` is not drawn.
+///
+/// A lock on the port, closed here or by an earlier look, can hold for an instant more in a process that another test
+/// thread is starting. A test that expects the port to be handed out waits for it.
 pub fn unreserved_port() -> u16 {
     let helper = test_server();
     ports_in_turn()
