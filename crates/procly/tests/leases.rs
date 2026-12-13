@@ -1,10 +1,11 @@
 mod common;
 
+use std::net::Ipv4Addr;
 use std::path::Path;
-
 use std::time::Duration;
 
 use common::{Procly, assert_success, free_port, git, git_repository, stdout, test_server};
+use tokio::net::TcpSocket;
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -81,6 +82,25 @@ fn a_port_held_by_a_foreign_process_is_skipped() {
 
     assert_ne!(port, start);
     drop(foreign);
+}
+
+// A port released in time is the unit test `a_declared_port_released_without_ever_answering_is_the_lease` of `lease.rs`:
+// from here, nothing tells when the Daemon first looks at the port.
+#[test]
+fn a_declared_port_held_without_answering_for_good_is_left_for_the_range() {
+    let procly = Procly::new();
+    let (start, end) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = free_port();
+    write(&main, "procly.toml", &web_declaring(declared));
+    let held = TcpSocket::new_v4().expect("open a socket");
+    held.bind((Ipv4Addr::UNSPECIFIED, declared).into())
+        .expect("bind the declared port and never listen on it");
+
+    let port = port_of(&procly.procly_in(&main, &["up", "web"]));
+
+    drop(held);
+    assert!((start..=end).contains(&port), "{port} is outside {start}-{end}");
 }
 
 #[test]

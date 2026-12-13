@@ -11,14 +11,14 @@ use std::ffi::OsStr;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
+use nix::libc;
+
 /// The first descriptor after stdin, stdout and stderr.
 const FIRST: libc::c_int = 3;
 
 /// The descriptors looked at when the system cannot tell which ones are open. High enough for any process that starts
 /// another through [`command`], and never the limit of open files, which can be a billion.
 const FALLBACK_BOUND: libc::c_int = 65_536;
-
-use nix::libc;
 
 /// A command whose process holds its stdin, its stdout and its stderr once it runs, and no other descriptor of this
 /// process.

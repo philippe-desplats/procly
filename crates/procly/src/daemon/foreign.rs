@@ -337,7 +337,7 @@ pub(super) fn listening_from(directory: &Path, owned: &Owned) -> Vec<listeners::
 
 /// Whether something accepts connections on `port` of the loopback, IPv4 or IPv6. Unlike a bind, a connection
 /// left in `TIME_WAIT` by a process that has ended does not count.
-fn answers(port: u16) -> bool {
+pub(super) fn answers(port: u16) -> bool {
     [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
