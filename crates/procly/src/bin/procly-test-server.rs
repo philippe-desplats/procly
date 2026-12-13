@@ -105,9 +105,9 @@ fn check(port: Option<String>) -> ExitCode {
         Ok(port) => parse_port(&port),
         Err(message) => Err(message),
     };
-    match port
-        .and_then(|port| is_free(TcpSocket::new_v4(), port).map_err(|error| format!("cannot create a socket: {error}")))
-    {
+    match port.and_then(|port| {
+        is_free(port, TcpSocket::new_v4, TcpSocket::new_v6).map_err(|error| format!("cannot create a socket: {error}"))
+    }) {
         Ok(true) => ExitCode::from(FREE),
         Ok(false) => ExitCode::from(TAKEN),
         Err(message) => {
@@ -119,20 +119,32 @@ fn check(port: Option<String>) -> ExitCode {
 }
 
 /// The bind of `is_free` in the Daemon, IPv4 then IPv6 on the wildcard addresses and without `SO_REUSEADDR`, each
-/// socket closed before the next. A socket that cannot be created says nothing about the port, so it is an error: the
-/// caller passes the IPv4 one as it was made, which lets a test pass a failure.
-fn is_free(v4: std::io::Result<TcpSocket>, port: u16) -> std::io::Result<bool> {
-    if v4?.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).is_err() {
+/// socket closed before the next. A failed bind says the port is taken. A socket that cannot be created says nothing
+/// about the port, so it is an error. On the IPv6 side, a failure that says the host has no IPv6 leaves the port free,
+/// see [`means_no_ipv6`]. The caller says how each socket is made, which lets a test make either one fail.
+fn is_free(
+    port: u16,
+    new_v4: fn() -> std::io::Result<TcpSocket>,
+    new_v6: fn() -> std::io::Result<TcpSocket>,
+) -> std::io::Result<bool> {
+    if new_v4()?.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).is_err() {
         return Ok(false);
     }
-    match TcpSocket::new_v6().and_then(|socket| socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))) {
-        Ok(()) => Ok(true),
-        // A host without IPv6 has nothing listening on it.
-        Err(error) => Ok(matches!(
-            error.raw_os_error(),
-            Some(nix::libc::EAFNOSUPPORT | nix::libc::EADDRNOTAVAIL)
-        ) || error.kind() == std::io::ErrorKind::Unsupported),
-    }
+    let socket = match new_v6() {
+        Ok(socket) => socket,
+        Err(error) if means_no_ipv6(&error) => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let bound = socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)));
+    Ok(bound.err().is_none_or(|error| means_no_ipv6(&error)))
+}
+
+/// Whether `error` says that the host has no IPv6, so that nothing listens on a port there.
+fn means_no_ipv6(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(nix::libc::EAFNOSUPPORT | nix::libc::EADDRNOTAVAIL)
+    ) || error.kind() == std::io::ErrorKind::Unsupported
 }
 
 /// Binds `port` without listening, says which port it got and holds it until the process is stopped.
@@ -301,11 +313,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_socket_that_cannot_be_created_is_an_error_not_a_taken_port() {
-        let failed = Err(std::io::Error::other("no descriptor left"));
+    fn an_ipv4_socket_that_cannot_be_created_is_an_error_not_a_taken_port() {
+        let no_descriptor_left = || Err(std::io::Error::from_raw_os_error(nix::libc::EMFILE));
 
-        let error = is_free(failed, 1).expect_err("nothing was checked");
+        let error = is_free(0, no_descriptor_left, TcpSocket::new_v6).expect_err("nothing was checked");
 
-        assert_eq!(error.to_string(), "no descriptor left");
+        assert_eq!(error.raw_os_error(), Some(nix::libc::EMFILE));
+    }
+
+    #[test]
+    fn an_ipv6_socket_that_cannot_be_created_is_an_error_not_a_taken_port() {
+        let no_descriptor_left = || Err(std::io::Error::from_raw_os_error(nix::libc::EMFILE));
+
+        let error = is_free(0, TcpSocket::new_v4, no_descriptor_left).expect_err("IPv6 was not checked");
+
+        assert_eq!(error.raw_os_error(), Some(nix::libc::EMFILE));
+    }
+
+    #[test]
+    fn a_host_without_ipv6_leaves_the_port_free() {
+        let without_ipv6: [fn() -> std::io::Result<TcpSocket>; 3] = [
+            || Err(std::io::Error::from_raw_os_error(nix::libc::EAFNOSUPPORT)),
+            || Err(std::io::Error::from_raw_os_error(nix::libc::EADDRNOTAVAIL)),
+            || Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        ];
+
+        for new_v6 in without_ipv6 {
+            assert!(is_free(0, TcpSocket::new_v4, new_v6).expect("IPv6 is not there to check"));
+        }
     }
 }
