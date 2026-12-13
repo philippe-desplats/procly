@@ -146,7 +146,8 @@ impl Registry {
 
 impl Registry {
     /// The Worktree root and the name of every running Service, a container included under the Main worktree whose
-    /// Leases it holds. Their Leases are in use and never expire.
+    /// Leases it holds. Their Leases are in use and never expire. A grant reads it under the lock of the Leases, so no
+    /// lock taken here may be held by something that asks for the Leases.
     fn running(&self) -> BTreeSet<(PathBuf, String)> {
         let mut running = self.services.running();
         running.extend(self.composes.running());

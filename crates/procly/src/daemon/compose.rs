@@ -37,6 +37,7 @@ use crate::derived::Resource;
 use crate::driver::{self, Driver, DriverError};
 use crate::duration;
 use crate::protocol::{Conflict, ContainerStatus, Held, JobEnd, Released, ServiceEnd, StartOutcome};
+use crate::spawn;
 use crate::topology::Topology;
 
 /// Where to install `docker compose` v2, named in the error of a machine that lacks it.
@@ -1959,7 +1960,7 @@ impl Docker {
             (Path::new("/"), None)
         };
         let file = file.map(|file| [OsStr::new("--file"), file.as_os_str()]);
-        Command::new("docker")
+        Command::from(spawn::command("docker"))
             .arg("compose")
             .args(file.iter().flatten())
             .args(args)

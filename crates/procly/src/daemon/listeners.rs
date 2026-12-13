@@ -2,13 +2,18 @@
 //! listening on TCP, to name what holds a port or runs in a Worktree.
 
 use super::process_group::Pid;
+use crate::spawn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 /// Where `lsof` lives on macOS and on Linux, tried after the `PATH` of the Daemon, which may lack `/usr/sbin`.
 const LSOF: [&str; 3] = ["lsof", "/usr/sbin/lsof", "/usr/bin/lsof"];
@@ -107,7 +112,7 @@ fn first_arguments(pids: &[i32]) -> BTreeMap<i32, String> {
         return BTreeMap::new();
     }
     let pids: Vec<String> = pids.iter().map(i32::to_string).collect();
-    let mut command = Command::new("ps");
+    let mut command = spawn::command("ps");
     // `-ww` so that the column is never cut at the width of a terminal.
     command
         .args(["-ww", "-o", "pid=,comm=", "-p", &pids.join(",")])
@@ -245,7 +250,7 @@ fn unescape_lsof_name(escaped: &[u8]) -> Vec<u8> {
 /// Runs `lsof` with `args`. `None` when it cannot run or fails, `lsof` exiting with 1 when no file matches.
 fn lsof(args: &[&str]) -> Option<Output> {
     for lsof in LSOF {
-        let mut command = Command::new(lsof);
+        let mut command = spawn::command(lsof);
         command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
         match bounded_output(&mut command) {
             // Not at this place, try the next one.
@@ -259,34 +264,56 @@ fn lsof(args: &[&str]) -> Option<Output> {
 }
 
 /// Runs `command` and returns what it printed on stdout, `Ok(None)` when it ran past [`LOOKUP_TIMEOUT`] and was
-/// killed, and the error when it could not start. Its stderr is the caller's to redirect. Blocking.
+/// killed, or when another process still held its stdout by then, and the error when it could not start. Its stderr is
+/// the caller's to redirect. Blocking.
 pub(super) fn bounded_output(command: &mut Command) -> io::Result<Option<Output>> {
     let mut child = command.stdout(Stdio::piped()).spawn()?;
-    let mut stdout = child.stdout.take().expect("stdout is piped above");
-    // Read on the side, so that a command printing more than the pipe holds never blocks before it exits.
-    let reader = std::thread::spawn(move || {
-        let mut printed = Vec::new();
-        let _ = stdout.read_to_end(&mut printed);
-        printed
-    });
+    let stdout = child.stdout.take().expect("stdout is piped above");
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOKUP_POLL),
-            _ => {
-                // Started here, so it is ours to kill.
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(None);
+    // Read before its end is waited for, so that a command printing more than the pipe holds never blocks.
+    if let Some(stdout) = read_until(stdout, deadline) {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return Ok(Some(Output {
+                        status,
+                        stdout,
+                        stderr: Vec::new(),
+                    }));
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOKUP_POLL),
+                _ => break,
             }
         }
-    };
-    Ok(reader.join().ok().map(|stdout| Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    }))
+    }
+    // Started here, so it is ours to kill.
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(None)
+}
+
+/// What `pipe` carries until its end, `None` when the end has not come by `deadline`. The end only comes once every
+/// process that holds the other side is gone, which a child of the command that printed can put off for ever. Closing
+/// `pipe` on return, whatever the outcome, leaves nothing behind that waits for it.
+fn read_until(mut pipe: ChildStdout, deadline: Instant) -> Option<Vec<u8>> {
+    let mut printed = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let left = PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX);
+        match poll(&mut [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)], left) {
+            Ok(0) | Err(Errno::EINTR) => continue,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        // Never blocks, the pipe has something to read or is at its end.
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Some(printed),
+            Ok(read) => printed.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The processes of `lsof -F pgcn` output, one `p` field opening each, sorted by pid.
@@ -336,6 +363,73 @@ fn ports(output: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_leaves_a_child_holding_its_stdout_counts_as_one_that_ran_past_its_bound() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pid = dir.path().join("pid");
+        let mut command = spawn::command("sh");
+        command
+            .arg("-c")
+            .arg(format!("sleep 30 & echo $! > '{}'; echo printed", pid.display()));
+        let began = Instant::now();
+
+        let output = bounded_output(&mut command).expect("sh starts");
+
+        let took = began.elapsed();
+        // Started here, so it is ours to stop.
+        let holder = std::fs::read_to_string(&pid).expect("the child told its pid");
+        let holder = Pid::from_raw(holder.trim().parse().expect("a pid"));
+        let held = nix::sys::signal::kill(holder, nix::sys::signal::Signal::SIGKILL);
+        assert_eq!(held, Ok(()), "the child ended before the lookup, so it held nothing");
+        assert!(output.is_none(), "{output:?}");
+        assert!(took >= LOOKUP_TIMEOUT, "gave up after {took:?}");
+        assert!(took < LOOKUP_TIMEOUT * 3, "{took:?}");
+    }
+
+    #[test]
+    fn a_command_that_runs_past_its_bound_is_stopped() {
+        stopped_at_the_bound("exec sleep 30");
+    }
+
+    #[test]
+    fn a_command_that_closes_its_stdout_and_runs_past_its_bound_is_stopped() {
+        stopped_at_the_bound("exec sleep 30 >&-");
+    }
+
+    /// Checks that a shell running `script`, which never ends in time, is stopped by the lookup and reaped.
+    fn stopped_at_the_bound(script: &str) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pid = dir.path().join("pid");
+        let mut command = spawn::command("sh");
+        command
+            .arg("-c")
+            .arg(format!("echo $$ > '{}'; {script}", pid.display()));
+
+        let output = bounded_output(&mut command).expect("sh starts");
+
+        let stopped = std::fs::read_to_string(&pid).expect("the command told its pid");
+        let stopped = Pid::from_raw(stopped.trim().parse().expect("a pid"));
+        assert!(output.is_none(), "{output:?}");
+        assert_eq!(
+            nix::sys::signal::kill(stopped, None),
+            Err(nix::errno::Errno::ESRCH),
+            "the command still runs, or was never reaped"
+        );
+    }
+
+    #[test]
+    fn a_command_that_prints_more_than_a_pipe_holds_is_read_whole_with_its_status() {
+        let mut command = spawn::command("sh");
+        command.args(["-c", "head -c 300000 /dev/zero; exit 7"]);
+
+        let output = bounded_output(&mut command)
+            .expect("sh starts")
+            .expect("it ends in time");
+
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.status.code(), Some(7));
+    }
 
     #[test]
     fn reads_the_port_of_every_listening_address_once() {

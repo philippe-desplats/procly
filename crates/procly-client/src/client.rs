@@ -5,12 +5,13 @@ use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Serialize, Serializer};
 
 use crate::protocol::{self, DecodeError, Request, Response};
+use crate::spawn;
 use crate::state_dir::{StateDir, StateDirError};
 
 /// How long [`connect_or_start`] waits for a Daemon it just started to accept connections.
@@ -265,10 +266,10 @@ fn start_daemon(state: &StateDir, exe: &Path) -> Result<(), ClientError> {
         .map_err(open_error)?;
     let log_err = log.try_clone().map_err(open_error)?;
 
-    // The Daemon must not inherit the stdout and stderr of the caller: it outlives it, and whoever reads the output of
-    // the caller until end of file would hang on it. It detaches into its own session, and init reaps it once the
-    // caller has exited, which is why the child handle is not waited for.
-    Command::new(exe)
+    // The Daemon must not inherit the stdout and stderr of the caller, nor any other descriptor the caller was left: it
+    // outlives the caller, and whoever reads one of them until end of file would hang on it. It detaches into its own
+    // session, and init reaps it once the caller has exited, which is why the child handle is not waited for.
+    spawn::command(exe)
         .arg("daemon")
         .current_dir("/")
         .stdin(Stdio::null())

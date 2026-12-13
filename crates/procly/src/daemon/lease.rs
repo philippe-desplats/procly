@@ -1,12 +1,13 @@
 //! Leases: the port each Port name of each Service gets in each Worktree, or for each Pinned branch (ADR 0006).
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpSocket;
@@ -25,6 +26,13 @@ use crate::topology::Topology;
 ///
 /// Version 2 binds the Lease of a Pinned branch to `branch` instead of `worktree`, and records `last_used_ms`.
 const DOCUMENT_VERSION: u32 = 2;
+
+/// How long 1 request waits at most, all its grants together, for the ports they prefer when those cannot be bound and
+/// nothing answers on them. A process that is being started holds a copy of every socket of the Daemon until it runs its
+/// program, the socket a port was last looked at with included, which takes a few milliseconds.
+const SETTLE: Duration = Duration::from_millis(500);
+/// How long after one look such a port is looked at again.
+const SETTLE_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LeaseError {
@@ -256,8 +264,8 @@ pub(crate) struct LeaseRequest<'a> {
     pub(crate) pinned: Option<PinnedBranch<'a>>,
     /// How long a Lease no Service used is kept, Pinned branches aside.
     pub(crate) expiry: Duration,
-    /// The Worktree root and the name of every running Service, whose Leases are in use and never expire.
-    pub(crate) running: &'a BTreeSet<(PathBuf, String)>,
+    /// The Services that run, whose Leases are in use and never expire.
+    pub(crate) running: Running<'a>,
     /// Keeps a Lease already granted as it is, even where a freed preferred port would take it back. For a request
     /// that does not start the Service, as the Service may run on that Lease right now. A Lease of the Main worktree
     /// follows its declaration instead whenever its Service does not run, whatever the request.
@@ -265,6 +273,49 @@ pub(crate) struct LeaseRequest<'a> {
     /// For a Compose service, whether a preferred port that is not free is held by its own container started outside
     /// Procly, so that the Lease is the port Adoption then finds the container on.
     pub(crate) claimed: Option<Claimed<'a>>,
+    /// What is left to wait of the request the Leases are granted for.
+    pub(crate) budget: &'a WaitBudget,
+}
+
+/// How long the grants of 1 request may still wait, in all, for a port they prefer that cannot be bound and that
+/// nothing answers on: [`SETTLE`] when the request begins. It counts the time spent waiting and no other, so that the
+/// health check of a Service leaves it whole for the Services started after it.
+#[derive(Debug)]
+pub(crate) struct WaitBudget(Mutex<Duration>);
+
+impl Default for WaitBudget {
+    fn default() -> Self {
+        Self(Mutex::new(SETTLE))
+    }
+}
+
+impl WaitBudget {
+    fn left(&self) -> Duration {
+        *self.lock()
+    }
+
+    fn spend(&self, waited: Duration) {
+        let mut left = self.lock();
+        *left = left.saturating_sub(waited);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Duration> {
+        self.0
+            .lock()
+            .expect("the mutex of a wait budget is never poisoned, no code panics while holding it")
+    }
+}
+
+/// Reads the Worktree root and the name of every running Service. Read again at each look at the ports, under the lock
+/// of the Leases, so that a Service started during a wait keeps the Lease it runs on. It must therefore never ask for
+/// the Leases itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Running<'a>(pub(crate) &'a dyn Fn() -> BTreeSet<(PathBuf, String)>);
+
+impl fmt::Debug for Running<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Running(..)")
+    }
 }
 
 /// Tells whether the container of the Service itself holds a port. Asked about the preferred port only, since each
@@ -307,7 +358,7 @@ impl Leases {
     /// than keep the old port.
     pub(crate) fn grant(&self, request: &LeaseRequest<'_>) -> Result<BTreeMap<String, u16>, LeaseError> {
         // Named once the table is let go of, since asking Docker and `lsof` takes a while.
-        name_holder(self.grant_unnamed(request))
+        name_holder(self.grant_looking(request, is_free, foreign::answers_within))
     }
 
     /// A copy of the Leases to grant on without storing anything, so that a request about to stop or start several
@@ -330,25 +381,38 @@ impl Leases {
         })
     }
 
-    /// [`Leases::grant`], a process holding a declared port left unnamed.
-    fn grant_unnamed(&self, request: &LeaseRequest<'_>) -> Result<BTreeMap<String, u16>, LeaseError> {
+    /// [`Leases::grant`], a process holding a declared port left unnamed, where `is_free` tells whether nothing outside
+    /// Procly holds a port and `answers` whether something accepts connections on it, within a bound.
+    fn grant_looking(
+        &self,
+        request: &LeaseRequest<'_>,
+        is_free: impl Fn(u16) -> bool,
+        answers: impl Fn(u16, Duration) -> bool,
+    ) -> Result<BTreeMap<String, u16>, LeaseError> {
         let now = self.clock.since_epoch();
-        let mut table = self
-            .table
-            .lock()
-            .expect("the lease table mutex is never poisoned, no code panics while holding it");
-        let table = match &mut *table {
-            Some(table) => table,
-            None => table.insert(self.read(now)?),
-        };
-        // Granted on a copy, so that a Lease the document failed to store is not handed out.
-        let mut granted_table = table.clone();
-        expire(&mut granted_table, request, now);
-        let (granted, yielded) = grant_in(&mut granted_table, request, now, is_free)?;
-        if granted_table != *table {
-            self.write(&granted_table)?;
-            *table = granted_table;
-        }
+        let (granted, yielded) = settle(request.budget, |settling| {
+            // Held for 1 attempt, so that every other request reads the Leases between 2 of them.
+            let mut table = self
+                .table
+                .lock()
+                .expect("the lease table mutex is never poisoned, no code panics while holding it");
+            let table = match &mut *table {
+                Some(table) => table,
+                None => match self.read(now) {
+                    Ok(read) => table.insert(read),
+                    Err(error) => return Some(Err(error.into())),
+                },
+            };
+            // Granted on a copy, so that a Lease the document failed to store is not handed out.
+            let attempted = attempt(table, request, now, &is_free, &answers, settling)?;
+            Some(attempted.and_then(|attempted| {
+                if attempted.table != *table {
+                    self.write(&attempted.table)?;
+                    *table = attempted.table;
+                }
+                Ok((attempted.granted, attempted.yielded))
+            }))
+        })?;
         for Yielded { from, port, to } in yielded {
             eprintln!(
                 "lease {}.{} of {} yielded its port {port} to {}.{}, which declares it, as its service is stopped and \
@@ -602,15 +666,15 @@ impl Leases {
 }
 
 /// Drops the Leases of the Repository of `request` that no Service used for `request.expiry`, after marking the
-/// Leases of running Services as used at `now`. A Lease of a Pinned branch never expires.
+/// Leases of the Services of `running` as used at `now`. A Lease of a Pinned branch never expires.
 ///
 /// Leases of other Repositories are left to their own settings, they expire on the next request from them.
-fn expire(table: &mut Table, request: &LeaseRequest<'_>, now: Duration) {
+fn expire(table: &mut Table, request: &LeaseRequest<'_>, running: &BTreeSet<(PathBuf, String)>, now: Duration) {
     let repository = &request.topology.git_common_dir;
     for (key, granted) in table.iter_mut() {
         if let Scope::Worktree(worktree) = &key.scope
             && key.repository == *repository
-            && request.running.contains(&(worktree.clone(), key.service.clone()))
+            && running.contains(&(worktree.clone(), key.service.clone()))
         {
             granted.last_used = now;
         }
@@ -679,11 +743,126 @@ impl Rehearsal {
     /// What [`Leases::grant`] would grant for `request` after the grants rehearsed before it. Blocking: it binds the
     /// candidate ports to check that nothing else holds them.
     pub(crate) fn grant(&mut self, request: &LeaseRequest<'_>) -> Result<BTreeMap<String, u16>, LeaseError> {
-        expire(&mut self.table, request, self.now);
-        let freed = &self.freed;
-        let free = |port: u16| freed.contains(&port) || is_free(port);
-        name_holder(grant_in(&mut self.table, request, self.now, free).map(|(granted, _)| granted))
+        name_holder(self.grant_looking(request, is_free, foreign::answers_within))
     }
+
+    /// [`Rehearsal::grant`], a process holding a declared port left unnamed, looking at the ports as
+    /// [`Leases::grant_looking`] does. The Leases are left as they were on an error.
+    fn grant_looking(
+        &mut self,
+        request: &LeaseRequest<'_>,
+        is_free: impl Fn(u16) -> bool,
+        answers: impl Fn(u16, Duration) -> bool,
+    ) -> Result<BTreeMap<String, u16>, LeaseError> {
+        let is_free = |port: u16| self.freed.contains(&port) || is_free(port);
+        let attempted = settle(request.budget, |settling| {
+            attempt(&self.table, request, self.now, is_free, &answers, settling)
+        })?;
+        self.table = attempted.table;
+        Ok(attempted.granted)
+    }
+}
+
+/// The attempts at 1 grant, made again while a port it prefers is silent: it cannot be bound and nothing answers on it.
+/// It may be a connection left in `TIME_WAIT`, a socket bound without listening, or the copy of a socket the Daemon
+/// closed, for the instant a process it starts takes to run its program.
+#[derive(Debug)]
+struct Settling<'a> {
+    budget: &'a WaitBudget,
+    /// When this grant began to look at the first port it found silent, which it waits since.
+    since: Cell<Option<Instant>>,
+    /// The ports it found silent. Only a bind is tried on them after that: telling that nothing answers takes 200 ms on
+    /// macOS, under the lock of the Leases.
+    found_silent: RefCell<BTreeSet<u16>>,
+    /// Whether this attempt took a silent port for a free one, so that its outcome does not count.
+    silent: Cell<bool>,
+}
+
+impl Settling<'_> {
+    /// How long this grant has waited.
+    fn waited(&self) -> Duration {
+        self.since.get().map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// How long this grant may still wait.
+    fn left(&self) -> Duration {
+        self.budget.left().saturating_sub(self.waited())
+    }
+
+    /// Whether the preferred port `port` counts as free in this attempt. A silent one does as long as the attempt can be
+    /// made again, so that nothing further is looked up for it, such as the container that may hold it. Once the request
+    /// has no time left to wait, a port that cannot be bound is held, whether or not something answers on it.
+    fn is_free(&self, port: u16, is_free: impl Fn(u16) -> bool, answers: impl Fn(u16, Duration) -> bool) -> bool {
+        if is_free(port) {
+            return true;
+        }
+        let (began, left) = (Instant::now(), self.left());
+        if left.is_zero() {
+            return false;
+        }
+        let mut found_silent = self.found_silent.borrow_mut();
+        if !found_silent.contains(&port) {
+            if answers(port, left) {
+                return false;
+            }
+            found_silent.insert(port);
+        }
+        self.since.set(self.since.get().or(Some(began)));
+        self.silent.set(true);
+        true
+    }
+}
+
+/// Makes `attempt`, which returns `None` when it took a silent port for a free one, until its outcome counts, waiting
+/// between 2 attempts. What it waited is taken from `budget`. Blocking.
+fn settle<T>(budget: &WaitBudget, mut attempt: impl FnMut(&Settling<'_>) -> Option<T>) -> T {
+    let settling = Settling {
+        budget,
+        since: Cell::default(),
+        found_silent: RefCell::default(),
+        silent: Cell::default(),
+    };
+    loop {
+        if let Some(outcome) = attempt(&settling) {
+            budget.spend(settling.waited());
+            return outcome;
+        }
+        settling.silent.set(false);
+        std::thread::sleep(SETTLE_POLL.min(settling.left()));
+    }
+}
+
+/// What an attempt at a grant came to.
+struct Attempted {
+    /// The Leases with the grant made.
+    table: Table,
+    /// The Lease of each Port name of the request.
+    granted: BTreeMap<String, u16>,
+    yielded: Vec<Yielded>,
+}
+
+/// Attempts the grant of `request` on a copy of `table`, once the Leases that expired are dropped from it, with the
+/// Services that run now. `None` when it took a silent port for a free one, see [`Settling`].
+fn attempt(
+    table: &Table,
+    request: &LeaseRequest<'_>,
+    now: Duration,
+    is_free: impl Fn(u16) -> bool,
+    answers: impl Fn(u16, Duration) -> bool,
+    settling: &Settling<'_>,
+) -> Option<Result<Attempted, LeaseError>> {
+    let running = (request.running.0)();
+    let mut table = table.clone();
+    expire(&mut table, request, &running, now);
+    let preferred_is_free = |port| settling.is_free(port, &is_free, &answers);
+    let granted = grant_in(&mut table, request, &running, now, &is_free, preferred_is_free);
+    (!settling.silent.get()).then(|| {
+        granted.map(|(granted, yielded)| Attempted {
+            table,
+            granted,
+            yielded,
+        })
+    })
 }
 
 /// Names the process holding the declared port of a refused move, which a grant leaves unnamed. Blocking: it asks
@@ -715,14 +894,18 @@ fn scope_text(scope: &Scope) -> String {
 
 /// Whether the Lease `other`, granted `granted`, yields its port to the Lease `key` of `request`: in the Main worktree,
 /// the Lease of a stopped Service of the same Worktree that its own declaration no longer gives that port.
-fn yields(request: &LeaseRequest<'_>, key: &LeaseKey, other: &LeaseKey, granted: &Granted) -> bool {
+fn yields(
+    request: &LeaseRequest<'_>,
+    running: &BTreeSet<(PathBuf, String)>,
+    key: &LeaseKey,
+    other: &LeaseKey,
+    granted: &Granted,
+) -> bool {
     request.pinned.is_none()
         && request.topology.worktree.main
         && other.repository == key.repository
         && other.scope == key.scope
-        && !request
-            .running
-            .contains(&(request.topology.worktree.path.clone(), other.service.clone()))
+        && !running.contains(&(request.topology.worktree.path.clone(), other.service.clone()))
         && request
             .declarations
             .get(&(other.service.clone(), other.port_name.clone()))
@@ -731,18 +914,23 @@ fn yields(request: &LeaseRequest<'_>, key: &LeaseKey, other: &LeaseKey, granted:
 
 /// What holds the declared port the Lease `key` of `request` cannot move to: `holder`, the other Lease on it, unless
 /// that Lease yields it, or else a process, named later.
-fn holder_of(request: &LeaseRequest<'_>, key: &LeaseKey, holder: Option<(LeaseKey, Granted)>) -> Holder {
+fn holder_of(
+    request: &LeaseRequest<'_>,
+    running: &BTreeSet<(PathBuf, String)>,
+    key: &LeaseKey,
+    holder: Option<(LeaseKey, Granted)>,
+) -> Holder {
     let Some((other, granted)) = holder else {
         return Holder::Process(None);
     };
     // A Lease that would yield the port is not what keeps it, a process listening on it is.
-    if yields(request, key, &other, &granted) {
+    if yields(request, running, key, &other, &granted) {
         return Holder::Process(None);
     }
     Holder::Lease {
         here: other.repository == key.repository && other.scope == key.scope,
         running: matches!(&other.scope, Scope::Worktree(path)
-            if request.running.contains(&(path.clone(), other.service.clone()))),
+            if running.contains(&(path.clone(), other.service.clone()))),
         declares: request
             .declarations
             .get(&(other.service.clone(), other.port_name.clone()))
@@ -779,7 +967,9 @@ fn scope_of(request: &LeaseRequest<'_>) -> Scope {
 }
 
 /// Grants the Leases of `request` in `table`, dated `now`, where `is_free` tells whether nothing outside Procly
-/// holds a port, and returns them with the Leases that yielded their port.
+/// holds a port and `running` which Services run, and returns them with the Leases that yielded their port.
+/// `preferred_is_free` tells it for the preferred port alone, which is worth a wait where a port of the Pool or of the
+/// Range gives way to the next one.
 ///
 /// A Lease already granted is kept as it is, so the port stays the same across restarts. The preferred port, the
 /// explicit port of a Pinned branch or else the declared port in the Main worktree, is taken whenever no other
@@ -795,14 +985,16 @@ fn scope_of(request: &LeaseRequest<'_>) -> Scope {
 fn grant_in(
     table: &mut Table,
     request: &LeaseRequest<'_>,
+    running: &BTreeSet<(PathBuf, String)>,
     now: Duration,
     is_free: impl Fn(u16) -> bool,
+    preferred_is_free: impl Fn(u16) -> bool,
 ) -> Result<(BTreeMap<String, u16>, Vec<Yielded>), LeaseError> {
     let scope = scope_of(request);
     let worktree = &request.topology.worktree.path;
     // The Main worktree never takes branch-scoped Leases, so this is the Main worktree with Leases of its own.
     let follows_declaration = request.pinned.is_none() && request.topology.worktree.main;
-    let runs = |service: &str| request.running.contains(&(worktree.clone(), service.to_owned()));
+    let runs = |service: &str| running.contains(&(worktree.clone(), service.to_owned()));
     let mut granted = BTreeMap::new();
     let mut yielded = Vec::new();
     for (port_name, declared) in request.ports {
@@ -822,9 +1014,11 @@ fn grant_in(
         };
         let available = |port: u16| holder(port).is_none() && is_free(port);
         // Only the preferred port is taken from a Lease that yields it, the Pool and the Range skip every Lease.
-        let yielding = |port: u16| holder(port).is_none_or(|(other, granted)| yields(request, &key, &other, &granted));
-        let preferable =
-            |port: u16| yielding(port) && (is_free(port) || request.claimed.is_some_and(|claimed| (claimed.0)(port)));
+        let yielding =
+            |port: u16| holder(port).is_none_or(|(other, granted)| yields(request, running, &key, &other, &granted));
+        let preferable = |port: u16| {
+            yielding(port) && (preferred_is_free(port) || request.claimed.is_some_and(|claimed| (claimed.0)(port)))
+        };
         let explicit = request
             .pinned
             .and_then(|pinned| pinned.ports)
@@ -862,7 +1056,7 @@ fn grant_in(
                     declared: declared.port,
                     current,
                     worktree: worktree.clone(),
-                    holder: Box::new(holder_of(request, &key, holder(declared.port))),
+                    holder: Box::new(holder_of(request, running, &key, holder(declared.port))),
                 });
             }
             current
@@ -941,14 +1135,28 @@ mod tests {
     /// A configuration that declares no other Service than the one asking.
     static NO_DECLARATIONS: BTreeMap<(String, String), u16> = BTreeMap::new();
 
-    /// The Leases [`super::grant_in`] grants, without the Leases that yielded their port.
+    /// What is left of a request that has waited for its ports already.
+    static NO_WAIT: WaitBudget = WaitBudget(Mutex::new(Duration::ZERO));
+
+    /// What [`super::grant_in`] grants, and the Leases that yielded their port, where nothing waits for a port.
+    fn grant_yielding(
+        table: &mut Table,
+        request: &LeaseRequest<'_>,
+        now: Duration,
+        is_free: impl Fn(u16) -> bool,
+    ) -> Result<(BTreeMap<String, u16>, Vec<Yielded>), LeaseError> {
+        let running = (request.running.0)();
+        super::grant_in(table, request, &running, now, &is_free, &is_free)
+    }
+
+    /// [`grant_yielding`], without the Leases that yielded their port.
     fn grant_in(
         table: &mut Table,
         request: &LeaseRequest<'_>,
         now: Duration,
         is_free: impl Fn(u16) -> bool,
     ) -> Result<BTreeMap<String, u16>, LeaseError> {
-        super::grant_in(table, request, now, is_free).map(|(granted, _)| granted)
+        grant_yielding(table, request, now, is_free).map(|(granted, _)| granted)
     }
 
     /// A request of `web` in `topology`, for the declared ports `ports`, expiring after 30 days.
@@ -956,7 +1164,7 @@ mod tests {
         topology: &'a Topology,
         ports: &'a BTreeMap<String, PortConfig>,
         declared: &'a BTreeSet<u16>,
-        running: &'a BTreeSet<(PathBuf, String)>,
+        running: &'a dyn Fn() -> BTreeSet<(PathBuf, String)>,
     ) -> LeaseRequest<'a> {
         LeaseRequest {
             topology,
@@ -967,10 +1175,16 @@ mod tests {
             declarations: &NO_DECLARATIONS,
             pinned: None,
             expiry: 30 * DAY,
-            running,
+            running: Running(running),
             keep: false,
             claimed: None,
+            budget: &NO_WAIT,
         }
+    }
+
+    /// `request`, which may wait what is left of `budget`.
+    fn waiting<'a>(request: &LeaseRequest<'a>, budget: &'a WaitBudget) -> LeaseRequest<'a> {
+        LeaseRequest { budget, ..*request }
     }
 
     fn port_configs(ports: &[(&str, u16)]) -> BTreeMap<String, PortConfig> {
@@ -983,12 +1197,266 @@ mod tests {
     fn grant(table: &mut Table, topology: &Topology, ports: &[(&str, u16)], is_free: impl Fn(u16) -> bool) -> Vec<u16> {
         let ports = port_configs(ports);
         let declared = ports.values().map(|port| port.port).collect();
-        let running = BTreeSet::new();
+        let running = BTreeSet::new;
         let request = request(topology, &ports, &declared, &running);
         grant_in(table, &request, Duration::ZERO, is_free)
             .unwrap()
             .into_values()
             .collect()
+    }
+
+    /// Grants the Leases of `request` in `table` as a request that has not waited yet does, where `is_free` tells
+    /// whether nothing outside Procly holds a port and `answers` whether something accepts connections on it.
+    fn grant_settled(
+        table: &mut Table,
+        request: &LeaseRequest<'_>,
+        is_free: impl Fn(u16) -> bool,
+        answers: impl Fn(u16, Duration) -> bool,
+    ) -> Result<BTreeMap<String, u16>, LeaseError> {
+        let mut rehearsal = Rehearsal {
+            table: std::mem::take(table),
+            now: Duration::ZERO,
+            freed: BTreeSet::new(),
+        };
+        let granted = rehearsal.grant_looking(request, is_free, answers);
+        *table = rehearsal.table;
+        granted
+    }
+
+    #[test]
+    fn a_declared_port_released_without_ever_answering_is_the_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let leases = Leases::new(directory.path().join("leases.json"), Clock::real());
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("http", 3000)]));
+        let (declared, running, budget) = (BTreeSet::from([3000]), BTreeSet::new, WaitBudget::default());
+        let request = waiting(&request(&main, &ports, &declared, &running), &budget);
+        let began = Instant::now();
+        let released = |_| began.elapsed() >= Duration::from_millis(200);
+
+        let granted = leases.grant_looking(&request, released, |_, _| false).unwrap();
+
+        assert_eq!(granted["http"], 3000);
+        assert!(budget.left() < SETTLE, "the request did not wait");
+    }
+
+    #[test]
+    fn a_rehearsal_counts_the_port_of_a_service_the_request_stops_first_as_free_whatever_answers_on_it() {
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("http", 3000)]));
+        let (declared, running, budget) = (BTreeSet::from([3000]), BTreeSet::new, WaitBudget::default());
+        let request = waiting(&request(&main, &ports, &declared, &running), &budget);
+        for (freed, leased) in [(BTreeSet::from([3000]), 3000), (BTreeSet::new(), 24000)] {
+            let mut rehearsal = Rehearsal {
+                table: Table::new(),
+                now: Duration::ZERO,
+                freed,
+            };
+            let granted = rehearsal.grant_looking(&request, |port| port != 3000, |_, _| true);
+            assert_eq!(granted.unwrap()["http"], leased);
+        }
+    }
+
+    #[test]
+    fn a_declared_port_that_answers_is_held_at_once() {
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("http", 3000)]));
+        let (declared, running, budget) = (BTreeSet::from([3000]), BTreeSet::new, WaitBudget::default());
+        let request = waiting(&request(&main, &ports, &declared, &running), &budget);
+        let asked = RefCell::new(Vec::new());
+        let answers = |port, _| {
+            asked.borrow_mut().push(port);
+            true
+        };
+        let granted = grant_settled(&mut Table::new(), &request, |port| port != 3000, answers).unwrap();
+        assert_eq!(granted["http"], 24000);
+        assert_eq!(*asked.borrow(), [3000]);
+        assert_eq!(budget.left(), SETTLE);
+    }
+
+    #[test]
+    fn an_explicit_port_of_a_pinned_branch_that_is_silent_for_an_instant_is_the_lease() {
+        let (feature, ports) = (topology("/src/app-a", false), port_configs(&[("http", 3000)]));
+        let (declared, running, budget) = (BTreeSet::from([3000, 3200]), BTreeSet::new, WaitBudget::default());
+        let explicit = BTreeMap::from([("http".to_owned(), 3200)]);
+        let request = LeaseRequest {
+            pinned: Some(PinnedBranch {
+                name: "develop",
+                ports: Some(&explicit),
+            }),
+            ..waiting(&request(&feature, &ports, &declared, &running), &budget)
+        };
+        let looks = Cell::new(0);
+        let third_look = |_| {
+            looks.set(looks.get() + 1);
+            looks.get() >= 3
+        };
+        let granted = grant_settled(&mut Table::new(), &request, third_look, |_, _| false).unwrap();
+        assert_eq!(granted["http"], 3200);
+        assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn a_port_of_the_pool_or_of_the_range_that_cannot_be_bound_is_skipped_at_the_first_look() {
+        let other = topology("/src/app-a", false);
+        let ports = BTreeMap::from([(
+            "http".to_owned(),
+            PortConfig {
+                port: 3000,
+                pool: vec![3100, 3101],
+            },
+        )]);
+        let (declared, running, budget) = (BTreeSet::from([3000]), BTreeSet::new, WaitBudget::default());
+        let asked = RefCell::new(Vec::new());
+        let is_free = |port| {
+            asked.borrow_mut().push(port);
+            port == 24003
+        };
+        let request = waiting(&request(&other, &ports, &declared, &running), &budget);
+        // Only a preferred port is asked whether it answers.
+        let answers = |port, _| panic!("port {port} is not the preferred one");
+        let granted = grant_settled(&mut Table::new(), &request, is_free, answers).unwrap();
+        assert_eq!(granted["http"], 24003);
+        assert_eq!(*asked.borrow(), [3100, 3101, 24000, 24001, 24002, 24003]);
+        assert_eq!(budget.left(), SETTLE);
+    }
+
+    #[test]
+    fn the_silent_ports_of_every_grant_of_a_request_share_one_wait_then_each_is_looked_at_once() {
+        let (main, declared) = (topology("/src/app", true), (3000..3016).collect());
+        let (running, budget) = (BTreeSet::new, WaitBudget::default());
+        let mut table = Table::new();
+        let began = Instant::now();
+        for service in 0..8u16 {
+            let name = format!("s{service}");
+            let ports = port_configs(&[("http", 3000 + 2 * service), ("test", 3001 + 2 * service)]);
+            let request = LeaseRequest {
+                service: &name,
+                range: Range {
+                    start: 24000,
+                    end: 24015,
+                },
+                ..waiting(&request(&main, &ports, &declared, &running), &budget)
+            };
+            let looks = RefCell::new(Vec::new());
+            let is_free = |port| {
+                looks.borrow_mut().push(port);
+                port >= 24000
+            };
+            let granted = grant_settled(&mut table, &request, is_free, |_, _| false).unwrap();
+            assert!(
+                granted.values().copied().eq([24000 + 2 * service, 24001 + 2 * service]),
+                "{granted:?}"
+            );
+            assert_eq!(budget.left(), Duration::ZERO);
+            if service > 0 {
+                let each_once = [
+                    3000 + 2 * service,
+                    24000 + 2 * service,
+                    3001 + 2 * service,
+                    24001 + 2 * service,
+                ];
+                assert_eq!(*looks.borrow(), each_once);
+            }
+        }
+        let took = began.elapsed();
+        // A wait for each grant would make it 4 s, and one for each port 8 s.
+        assert!(took >= SETTLE && took < 4 * SETTLE, "{took:?}");
+    }
+
+    #[test]
+    fn telling_that_a_port_does_not_answer_is_part_of_the_wait_and_bound_by_what_is_left_of_it() {
+        let (main, ports) = (
+            topology("/src/app", true),
+            port_configs(&[("a", 3000), ("b", 3001), ("c", 3002), ("d", 3003)]),
+        );
+        let (declared, running, budget) = (
+            BTreeSet::from([3000, 3001, 3002, 3003]),
+            BTreeSet::new,
+            WaitBudget::default(),
+        );
+        let request = waiting(&request(&main, &ports, &declared, &running), &budget);
+        let asked = RefCell::new(Vec::new());
+        // As macOS does for a socket that is bound and does not listen: the connection runs to the end of its bound.
+        let told_after = Duration::from_millis(200);
+        let answers = |port, bound: Duration| {
+            asked.borrow_mut().push((port, bound));
+            std::thread::sleep(bound.min(told_after));
+            false
+        };
+
+        let granted = grant_settled(&mut Table::new(), &request, |port| port >= 24000, answers).unwrap();
+
+        assert!(granted.values().copied().eq(24000..24004), "{granted:?}");
+        let asked = asked.into_inner();
+        // Nothing is left of the 500 ms for the fourth port.
+        assert!(
+            asked
+                .iter()
+                .map(|&(port, _)| port)
+                .eq(3000..3000 + u16::try_from(asked.len()).unwrap())
+                && asked.len() <= 3,
+            "{asked:?}"
+        );
+        for (before, (_, bound)) in (0u32..).zip(&asked) {
+            assert!(*bound <= SETTLE.saturating_sub(before * told_after), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_that_starts_while_a_grant_waits_keeps_the_lease_it_runs_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let leases = Leases::new(directory.path().join("leases.json"), Clock::real());
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("http", 3000)]));
+        let declared = BTreeSet::from([3000]);
+        let first = WaitBudget::default();
+        let fallback = waiting(&request(&main, &ports, &declared, &BTreeSet::new), &first);
+        let granted = leases
+            .grant_looking(&fallback, |port| port != 3000, |_, _| true)
+            .unwrap();
+        assert_eq!(granted["http"], 24000);
+
+        // The port is silent at the first look, then the Service starts on its Lease and the port is free.
+        let started = Cell::new(false);
+        let running = || {
+            assert!(leases.table.try_lock().is_err(), "read without the lock of the Leases");
+            let web = (PathBuf::from("/src/app"), "web".to_owned());
+            started.get().then_some(web).into_iter().collect()
+        };
+        let budget = WaitBudget::default();
+        let read = LeaseRequest {
+            keep: true,
+            ..waiting(&request(&main, &ports, &declared, &running), &budget)
+        };
+        let is_free = |_| started.replace(true);
+        let granted = leases.grant_looking(&read, is_free, |_, _| false).unwrap();
+
+        assert!(started.get(), "the declared port was never looked at");
+        assert_eq!(granted["http"], 24000);
+    }
+
+    #[test]
+    fn a_silent_port_is_connected_to_once_then_asked_of_the_container_of_the_service_once_the_wait_is_over() {
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("db", 5432)]));
+        let (declared, running, budget) = (BTreeSet::from([5432]), BTreeSet::new, WaitBudget::default());
+        let (looks, connections, asked) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let holds = |_| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let is_free = |_| {
+            looks.set(looks.get() + 1);
+            false
+        };
+        let answers = |_, _| {
+            connections.set(connections.get() + 1);
+            false
+        };
+        let request = LeaseRequest {
+            claimed: Some(Claimed(&holds)),
+            ..waiting(&request(&main, &ports, &declared, &running), &budget)
+        };
+        let granted = grant_settled(&mut Table::new(), &request, is_free, answers).unwrap();
+        assert_eq!(granted["db"], 5432);
+        assert!(looks.get() > 1, "the port was looked at once");
+        assert_eq!((connections.get(), asked.get()), (1, 1));
     }
 
     #[test]
@@ -1047,8 +1515,8 @@ mod tests {
         let mut table = Table::new();
         let main = topology("/src/app", true);
         let ports = port_configs(&[("db", 5432)]);
-        let (declared, running) = (BTreeSet::from([5432]), BTreeSet::new());
-        let asked = std::cell::RefCell::new(Vec::new());
+        let (declared, running) = (BTreeSet::from([5432]), BTreeSet::new);
+        let asked = RefCell::new(Vec::new());
         let holds = |port: u16| {
             asked.borrow_mut().push(port);
             port == 5432
@@ -1074,7 +1542,7 @@ mod tests {
         );
         let ports = port_configs(&[("http", 3000)]);
         let declared = BTreeSet::from([3000]);
-        let running = BTreeSet::from([(PathBuf::from("/src/app"), "web".to_owned())]);
+        let running = || BTreeSet::from([(PathBuf::from("/src/app"), "web".to_owned())]);
         // A Service that runs on its Lease must not see it move, whatever the request.
         let while_running = request(&main, &ports, &declared, &running);
         assert_eq!(
@@ -1082,7 +1550,7 @@ mod tests {
             24000
         );
         // Once it stops, a request that only reads the Lease moves it as a start would.
-        let stopped = BTreeSet::new();
+        let stopped = BTreeSet::new;
         let read = LeaseRequest {
             keep: true,
             ..request(&main, &ports, &declared, &stopped)
@@ -1100,7 +1568,7 @@ mod tests {
         ports: &'a BTreeMap<String, PortConfig>,
         declared: &'a BTreeSet<u16>,
         declarations: &'a BTreeMap<(String, String), u16>,
-        running: &'a BTreeSet<(PathBuf, String)>,
+        running: &'a dyn Fn() -> BTreeSet<(PathBuf, String)>,
         topology: &'a Topology,
     ) -> LeaseRequest<'a> {
         LeaseRequest {
@@ -1121,18 +1589,18 @@ mod tests {
     fn the_stale_lease_of_a_stopped_service_yields_its_port_to_the_service_that_declares_it_now() {
         let mut table = Table::new();
         let main = topology("/src/app", true);
-        let (no_one, declared) = (BTreeSet::new(), BTreeSet::from([3000, 3001]));
+        let (no_one, declared) = (BTreeSet::new, BTreeSet::from([3000, 3001]));
         let first = declaring(&[("api", 3000), ("admin", 3001)]);
         for (service, port) in [("api", 3000), ("admin", 3001)] {
             let ports = port_configs(&[("http", port)]);
             let request = main_request(service, &ports, &declared, &first, &no_one, &main);
-            super::grant_in(&mut table, &request, Duration::ZERO, |_| true).unwrap();
+            grant_yielding(&mut table, &request, Duration::ZERO, |_| true).unwrap();
         }
 
         let swapped = declaring(&[("api", 3001), ("admin", 3000)]);
         let ports = port_configs(&[("http", 3000)]);
         let request = main_request("admin", &ports, &declared, &swapped, &no_one, &main);
-        let (granted, yielded) = super::grant_in(&mut table, &request, Duration::ZERO, |_| true).unwrap();
+        let (granted, yielded) = grant_yielding(&mut table, &request, Duration::ZERO, |_| true).unwrap();
 
         assert_eq!(granted["http"], 3000);
         let key = |service: &str| LeaseKey {
@@ -1162,7 +1630,7 @@ mod tests {
     fn a_lease_on_the_range_never_yields_its_port_to_another_lease_drawn_from_the_range() {
         let mut table = Table::new();
         let main = topology("/src/app", true);
-        let (no_one, declared) = (BTreeSet::new(), BTreeSet::from([3000, 3001]));
+        let (no_one, declared) = (BTreeSet::new, BTreeSet::from([3000, 3001]));
         let declarations = declaring(&[("web", 3000), ("api", 3001)]);
         let taken = |port| port != 3000 && port != 3001;
         let granted: Vec<u16> = [("web", 3000), ("api", 3001)]
@@ -1180,13 +1648,13 @@ mod tests {
     #[test]
     fn a_running_service_or_one_on_its_own_declared_port_never_yields_and_the_move_is_refused_naming_it() {
         let main = topology("/src/app", true);
-        let (declared, no_one) = (BTreeSet::from([3000, 3001]), BTreeSet::new());
+        let (declared, no_one) = (BTreeSet::from([3000, 3001]), BTreeSet::new);
         let first = declaring(&[("api", 3000), ("admin", 3001)]);
         let grant_both = |table: &mut Table| {
             for (service, port) in [("api", 3000), ("admin", 3001)] {
                 let ports = port_configs(&[("http", port)]);
                 let request = main_request(service, &ports, &declared, &first, &no_one, &main);
-                super::grant_in(table, &request, Duration::ZERO, |_| true).unwrap();
+                grant_yielding(table, &request, Duration::ZERO, |_| true).unwrap();
             }
         };
         let ports = port_configs(&[("http", 3000)]);
@@ -1195,7 +1663,7 @@ mod tests {
         let mut table = Table::new();
         grant_both(&mut table);
         let swapped = declaring(&[("api", 3001), ("admin", 3000)]);
-        let api_runs = BTreeSet::from([(PathBuf::from("/src/app"), "api".to_owned())]);
+        let api_runs = || BTreeSet::from([(PathBuf::from("/src/app"), "api".to_owned())]);
         let request = main_request("admin", &ports, &declared, &swapped, &api_runs, &main);
         let refused = grant_in(&mut table, &request, Duration::ZERO, |_| true).unwrap_err();
         let LeaseError::DeclaredPortHeld {
@@ -1236,7 +1704,7 @@ mod tests {
     fn a_yielding_lease_on_a_port_a_process_listens_on_names_the_process() {
         let mut table = Table::new();
         let main = topology("/src/app", true);
-        let (no_one, declared) = (BTreeSet::new(), BTreeSet::from([3000, 3001]));
+        let (no_one, declared) = (BTreeSet::new, BTreeSet::from([3000, 3001]));
         let first = declaring(&[("api", 3000), ("admin", 3001)]);
         for (service, port) in [("api", 3000), ("admin", 3001)] {
             let ports = port_configs(&[("http", port)]);
@@ -1271,7 +1739,7 @@ mod tests {
         );
 
         let ports = port_configs(&[("http", 4000)]);
-        let (declared, running) = (BTreeSet::from([4000]), BTreeSet::new());
+        let (declared, running) = (BTreeSet::from([4000]), BTreeSet::new);
         let request = request(&main, &ports, &declared, &running);
         let refused = grant_in(&mut table, &request, Duration::ZERO, |port| port != 4000).unwrap_err();
         assert!(matches!(
@@ -1312,7 +1780,7 @@ mod tests {
             },
         )]);
         let ports = port_configs(&[("http", 3000)]);
-        let (declared, running) = (BTreeSet::from([3000]), BTreeSet::new());
+        let (declared, running) = (BTreeSet::from([3000]), BTreeSet::new);
         let request = request(&main, &ports, &declared, &running);
         // An unknown declaration never counts as changed: the fallback stays, as procly 0.5.0 kept it.
         for _ in 0..2 {
@@ -1389,7 +1857,7 @@ mod tests {
     fn a_full_range_is_an_error() {
         let mut table = Table::new();
         let ports = port_configs(&[("http", 3000)]);
-        let (topology, declared, running) = (topology("/src/app-a", false), BTreeSet::new(), BTreeSet::new());
+        let (topology, declared, running) = (topology("/src/app-a", false), BTreeSet::new(), BTreeSet::new);
         let request = request(&topology, &ports, &declared, &running);
         assert!(matches!(
             grant_in(&mut table, &request, Duration::ZERO, |_| false),
@@ -1408,7 +1876,7 @@ mod tests {
             },
         )]);
         let declared = BTreeSet::from([3000, 3100, 3101]);
-        let running = BTreeSet::new();
+        let running = BTreeSet::new;
         let mut grant = |topology: &Topology, is_free: &dyn Fn(u16) -> bool| {
             grant_in(
                 &mut table,
@@ -1429,7 +1897,7 @@ mod tests {
         let mut table = Table::new();
         let ports = port_configs(&[("http", 3000), ("test", 3001)]);
         let declared = BTreeSet::from([3000, 3001, 3200]);
-        let running = BTreeSet::new();
+        let running = BTreeSet::new;
         let explicit = BTreeMap::from([("http".to_owned(), 3200)]);
         let mut grant = |worktree: &str| {
             let topology = topology(worktree, false);
@@ -1456,7 +1924,7 @@ mod tests {
         let mut table = Table::new();
         let ports = port_configs(&[("http", 3000)]);
         let declared = BTreeSet::from([3000, 3200]);
-        let running = BTreeSet::new();
+        let running = BTreeSet::new;
         let explicit = BTreeMap::from([("http".to_owned(), 3200)]);
         let topology = topology("/src/app-develop", false);
         let request = LeaseRequest {
@@ -1512,11 +1980,11 @@ mod tests {
             .collect();
         let (topology, ports, declared) = (topology("/src/app", true), BTreeMap::new(), BTreeSet::new());
         let in_use = BTreeSet::from([(PathBuf::from("/src/app-a"), "api".to_owned())]);
-        let request = request(&topology, &ports, &declared, &in_use);
+        let request = request(&topology, &ports, &declared, &BTreeSet::new);
 
-        expire(&mut table, &request, 29 * DAY);
+        expire(&mut table, &request, &in_use, 29 * DAY);
         assert_eq!(table.len(), 4);
-        expire(&mut table, &request, 30 * DAY);
+        expire(&mut table, &request, &in_use, 30 * DAY);
 
         assert_eq!(
             table.keys().cloned().collect::<BTreeSet<_>>(),

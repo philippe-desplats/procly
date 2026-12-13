@@ -6,7 +6,7 @@
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::lease::{LeaseKey, Leases, Scope};
 use super::process_group::{kill_tree_blocking, lead_group_blocking};
 use super::store::{self, StoreError};
+use crate::spawn;
 
 /// The version of the format of the document, bumped when a field changes meaning or disappears.
 const DOCUMENT_VERSION: u32 = 1;
@@ -403,7 +404,7 @@ fn call(args: &[&str]) -> Result<(), CallError> {
     let stderr = output
         .try_clone()
         .map_err(|error| failed(format!("cannot run: {error}")))?;
-    let mut command = Command::new(BINARY);
+    let mut command = spawn::command(BINARY);
     command
         .args(args)
         .stdin(Stdio::null())

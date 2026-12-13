@@ -5,9 +5,10 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub(crate) use procly_client::protocol::Worktree;
+
+use crate::spawn;
 
 /// The longest Worktree slug, leaving room for a prefix and a suffix in a 63-byte Postgres identifier.
 pub(crate) const SLUG_MAX_LEN: usize = 32;
@@ -215,7 +216,7 @@ pub(crate) fn listed_roots(git_common_dir: &Path) -> Result<BTreeSet<PathBuf>, T
 /// Runs `git` in `dir`, ignoring the `GIT_*` variables the Daemon inherited from whichever command started it,
 /// with messages in English so that a directory outside any Repository is recognized.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, TopologyError> {
-    let mut command = Command::new("git");
+    let mut command = spawn::command("git");
     for (name, _) in std::env::vars_os() {
         if name.as_bytes().starts_with(b"GIT_") {
             command.env_remove(name);

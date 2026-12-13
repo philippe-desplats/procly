@@ -20,10 +20,11 @@ use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context as _, bail};
 
+use crate::spawn;
 use crate::state_dir::StateDir;
 
 /// Copies the executable this Daemon runs to the pinned executable of `state`, and returns its path.
@@ -59,7 +60,7 @@ fn copy(source: &Path, destination: &Path) -> io::Result<()> {
 
 /// Runs `executable` for its version, which it prints nowhere.
 fn run_once(executable: &Path) -> anyhow::Result<()> {
-    let status = Command::new(executable)
+    let status = spawn::command(executable)
         .arg("--version")
         .env_clear()
         .stdin(Stdio::null())

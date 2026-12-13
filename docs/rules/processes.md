@@ -14,15 +14,22 @@ How Procly starts, watches and stops the processes it supervises. The API refere
     ```rust
     use process_wrap::tokio::CommandWrap;
 
-    let mut command = CommandWrap::with_new(program, |c| {
-        c.args(args).current_dir(worktree).envs(injected_env);
-    });
+    let mut command = spawn::command(program);
+    command.args(args).current_dir(worktree).envs(injected_env);
+    let mut command = CommandWrap::from(tokio::process::Command::from(command));
     #[cfg(unix)]
     command.wrap(process_wrap::tokio::ProcessGroup::leader());
     #[cfg(windows)]
     command.wrap(process_wrap::tokio::JobObject);
     let child = command.spawn()?;
     ```
+
+- **ALWAYS** make the command of a process the Daemon starts with `procly_client::spawn::command`, short-lived lookups such as `ps`, `lsof`, `git` and `docker` included, never with `Command::new` or `CommandWrap::with_new`.
+  - macOS cannot open a socket or a pipe already marked close-on-exec: the mark is a second call, and a process another thread starts in between keeps the descriptor for its whole life. A Service then holds a port the Daemon only probed, which shows as `(CLOSED)` in `lsof -nP -iTCP` and refuses the next bind, or the write end of a pipe the Daemon reads until its end, and `procly up` never returns (#294).
+  - The helper marks every descriptor but stdin, stdout and stderr close-on-exec between the fork and the exec. What a process must hold is handed to it as one of those 3. It marks and never closes, since the standard library reports a program that cannot run through a descriptor of its own. The Daemon itself is started through it, so it holds nothing of its caller.
+  - 2 exceptions: a process under a PTY goes through `portable-pty`, which closes the descriptors of the child itself, and the commands of `procly mcp` inherit its lifeline on purpose.
+  - A copy of each descriptor still lives in the child for the few milliseconds from its fork to its exec. A port that cannot be bound while nothing answers on it is therefore looked at again when it is the preferred port of a Lease, for 500 ms at most in all for 1 request. What is left of that wait is the `WaitBudget` (`daemon/lease.rs`) of the `Scope` of the request, handed to each grant: never make another one for a grant, the waits would add up under the locks every Repository shares. A lookup likewise bounds the read of its pipe as well as the run of its command (`listeners::bounded_output`).
+  - Example: `spawn::command("ps").args(["-A", "-o", "pid=,ppid="]).output()`. `rg -n 'Command::new|with_new' crates/procly/src/daemon` finds nothing outside the unit tests.
 
 - **ALWAYS** pass the Lease ports and the Derived variables through the child's environment, never by writing a file the repository owns.
   - ADR 0007: the repository's `.env` stays untouched, and the git-excluded Env file is a mirror for tools Procly does not launch.

@@ -31,6 +31,7 @@ use super::worktree_dir::{self, WorktreeDir};
 use super::{Registry, blocking, foreign, listeners, read_config, requester};
 use crate::config::{Config, Settings};
 use crate::protocol::{GcReport, Orphan, OrphanId, OrphanKind, Response, SkippedRepository};
+use crate::spawn;
 use crate::topology::{self, TopologyError};
 
 /// What `gc` says when the Orphans could not be collected.
@@ -669,7 +670,7 @@ fn lines(args: &[&str], env: &[(String, String)]) -> Option<Vec<String>> {
 
 /// `docker args` in `env`, the environment that reaches the engine the container runs on.
 fn docker(args: &[&str], env: &[(String, String)]) -> Command {
-    let mut command = Command::new("docker");
+    let mut command = spawn::command("docker");
     command
         .args(args)
         .env_clear()

@@ -3,7 +3,8 @@
 //! A test declares a port it got from [`super::free_port`]. When the Daemon finds that port taken as it grants the
 //! Lease, the Lease goes to the Range and the test fails with a message that only shows the outcome. The diagnostic
 //! here is added to that failure, and only to it: it looks, at the moment of the failure, at the processes listening
-//! on the port and at the Leases of the Daemons the test started.
+//! on the port or holding it without listening, at whether it can be bound, and at the Leases of the Daemons the test
+//! started.
 //!
 //! Nothing here may fail or hang: every lookup is bounded in time and reports its own failure as text.
 
@@ -88,6 +89,8 @@ impl Candidate {
 pub struct Lookup {
     pub candidates: Vec<Candidate>,
     pub timeout: Duration,
+    /// What says whether the port can be bound, see [`super::port_is_free`].
+    pub port_check: PathBuf,
 }
 
 impl Default for Lookup {
@@ -98,6 +101,7 @@ impl Default for Lookup {
                 .map(Candidate::plain)
                 .to_vec(),
             timeout: LOOKUP_TIMEOUT,
+            port_check: super::test_server(),
         }
     }
 }
@@ -107,26 +111,24 @@ pub fn diagnose(port: u16) -> String {
     diagnose_with(port, &Lookup::default())
 }
 
-/// Like [`diagnose`], looking the listeners up with `lookup`.
+/// Like [`diagnose`], looking the holders up with `lookup`.
 pub fn diagnose_with(port: u16, lookup: &Lookup) -> String {
     let mut lines = vec![format!(
         "port {port}, handed out by free_port(), at the time of the failure:"
     )];
-    match listeners(port, lookup) {
+    match holders(port, lookup) {
         Err(reason) => lines.push(format!("- the holders could not be listed: {reason}")),
-        Ok(listeners) if listeners.is_empty() => {
-            lines.push(
-                "- nothing listens on it any more (as lsof sees it, the processes of other users are not)".to_owned(),
-            );
-        }
-        Ok(listeners) => {
-            for listener in listeners {
-                let command_line = command_line(listener.pid, lookup)
-                    .unwrap_or_else(|reason| format!("{} (command line unavailable: {reason})", listener.command));
-                lines.push(format!(
-                    "- pid {} listens on {}: {command_line}",
-                    listener.pid, listener.address
-                ));
+        Ok(holders) if holders.is_empty() => lines.push(nobody_named(port, lookup)),
+        Ok(holders) => {
+            for holder in holders {
+                let command_line = command_line(holder.pid, lookup)
+                    .unwrap_or_else(|reason| format!("{} (command line unavailable: {reason})", holder.command));
+                let holds = if holder.listens {
+                    format!("listens on {}", holder.address)
+                } else {
+                    format!("holds {} and does not listen", holder.address)
+                };
+                lines.push(format!("- pid {} {holds}: {command_line}", holder.pid));
             }
         }
     }
@@ -164,18 +166,33 @@ pub fn for_port_mismatch(report: &str) -> String {
     })
 }
 
-/// A process listening on a port.
+/// What to say of a port `lsof` names no holder of. A bind may still fail on it: `lsof` on Linux does not list by port
+/// a socket that is bound and does not listen, and a connection in `TIME_WAIT` belongs to no process.
+fn nobody_named(port: u16, lookup: &Lookup) -> String {
+    let nothing = "- nothing listens on it any more (as lsof sees it, the processes of other users are not)";
+    match super::port_is_free(&lookup.port_check, port) {
+        Ok(true) => nothing.to_owned(),
+        Ok(false) => format!(
+            "{nothing}, but it still cannot be bound: a process holds it without listening, or a connection is in \
+             TIME_WAIT"
+        ),
+        Err(reason) => format!("{nothing}, and whether it can be bound could not be checked: {reason}"),
+    }
+}
+
+/// A process with a socket whose local end is a port.
 #[derive(Debug)]
-struct Listener {
+struct Holder {
     pid: u32,
     command: String,
     address: String,
+    listens: bool,
 }
 
-/// The processes listening on TCP `port`, read with `lsof`, or why it could not be read.
-fn listeners(port: u16, lookup: &Lookup) -> Result<Vec<Listener>, String> {
+/// The processes holding TCP `port`, read with `lsof`, or why it could not be read.
+fn holders(port: u16, lookup: &Lookup) -> Result<Vec<Holder>, String> {
     let address = format!("-iTCP:{port}");
-    let arguments = ["+c", "0", "-nP", &address, "-sTCP:LISTEN", "-Fpcn"];
+    let arguments = ["+c", "0", "-nP", &address, "-FpcfnT"];
     let mut reasons = Vec::new();
     for candidate in &lookup.candidates {
         let program = &candidate.program;
@@ -183,7 +200,7 @@ fn listeners(port: u16, lookup: &Lookup) -> Result<Vec<Listener>, String> {
         command.args(&candidate.args).args(arguments);
         match run_bounded(&mut command, lookup.timeout) {
             // lsof exits with 1 when no file matches.
-            Ok((status, stdout)) if status.success() || status.code() == Some(1) => return Ok(parse(&stdout)),
+            Ok((status, stdout)) if status.success() || status.code() == Some(1) => return Ok(parse(&stdout, port)),
             Ok((status, _)) => reasons.push(format!("{program} exited with {status}")),
             Err(Bounded::Missing) => reasons.push(format!("{program} was not found")),
             Err(failure) => return Err(format!("{program} {failure}")),
@@ -192,40 +209,52 @@ fn listeners(port: u16, lookup: &Lookup) -> Result<Vec<Listener>, String> {
     Err(reasons.join(", "))
 }
 
-/// Reads the `p`, `c` and `n` fields of `lsof -Fpcn`.
-fn parse(text: &str) -> Vec<Listener> {
-    let mut listeners: Vec<Listener> = Vec::new();
+/// Reads the output of `lsof -FpcfnT`, one holder for each process with a socket whose local end is `port`, its
+/// listening socket when it has one. `lsof` also lists the connections made to `port`, whose local end is elsewhere.
+fn parse(text: &str, port: u16) -> Vec<Holder> {
+    let (mut pid, mut command) = (0, "");
+    let mut files: Vec<Holder> = Vec::new();
     for line in text.lines() {
         let Some(field) = line.chars().next() else {
             continue;
         };
         let value = &line[field.len_utf8()..];
         match field {
-            'p' => {
-                if let Ok(pid) = value.parse() {
-                    listeners.push(Listener {
-                        pid,
-                        command: String::new(),
-                        address: String::new(),
-                    });
-                }
-            }
-            'c' => {
-                if let Some(listener) = listeners.last_mut() {
-                    value.clone_into(&mut listener.command);
-                }
-            }
+            'p' => pid = value.parse().unwrap_or(0),
+            'c' => command = value,
+            'f' => files.push(Holder {
+                pid,
+                command: command.to_owned(),
+                address: String::new(),
+                listens: false,
+            }),
             'n' => {
-                if let Some(listener) = listeners.last_mut()
-                    && listener.address.is_empty()
-                {
-                    value.clone_into(&mut listener.address);
+                if let Some(file) = files.last_mut() {
+                    value.clone_into(&mut file.address);
+                }
+            }
+            'T' if value == "ST=LISTEN" => {
+                if let Some(file) = files.last_mut() {
+                    file.listens = true;
                 }
             }
             _ => {}
         }
     }
-    listeners
+    let local_end = format!(":{port}");
+    let mut holders: Vec<Holder> = Vec::new();
+    for file in files {
+        let local = file.address.split("->").next().unwrap_or_default();
+        if !local.ends_with(&local_end) {
+            continue;
+        }
+        match holders.iter_mut().find(|holder| holder.pid == file.pid) {
+            None => holders.push(file),
+            Some(holder) if file.listens && !holder.listens => *holder = file,
+            Some(_) => {}
+        }
+    }
+    holders
 }
 
 /// The command line of the process `pid`, read with `ps`, which prints it the same way on macOS and on Linux.
@@ -274,7 +303,7 @@ fn lease_on(daemon: &StartedDaemon, port: u16) -> Option<String> {
 
 /// Why a bounded run gave no output.
 #[derive(Debug)]
-enum Bounded {
+pub(super) enum Bounded {
     /// The program does not exist at this place.
     Missing,
     /// The program ran past the time it had and was killed.
@@ -294,7 +323,7 @@ impl std::fmt::Display for Bounded {
 }
 
 /// Runs `command` and returns its exit status and what it printed on stdout, killing it once `timeout` has passed.
-fn run_bounded(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, String), Bounded> {
+pub(super) fn run_bounded(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, String), Bounded> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
