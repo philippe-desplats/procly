@@ -703,7 +703,11 @@ impl Rehearsal {
         let freed = &self.freed;
         let free = |port: u16| freed.contains(&port) || is_free(port);
         let wanted = |port: u16| {
-            if freed.contains(&port) { Probe::Free } else { probe(port) }
+            if freed.contains(&port) {
+                Probe::Free
+            } else {
+                probe(port)
+            }
         };
         name_holder(grant_settled(&mut self.table, request, self.now, free, wanted))
     }
@@ -1145,6 +1149,33 @@ mod tests {
         drop(held);
         assert!((RANGE.start..=RANGE.end).contains(&granted), "{granted}");
         assert!(took >= SETTLE, "gave up after {took:?}");
+    }
+
+    #[test]
+    fn a_port_answers_while_something_listens_on_it_and_is_silent_while_it_is_only_bound() {
+        let (held, port) = held_without_listening();
+        assert_eq!(probe(port), Probe::Silent);
+        drop(held);
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(probe(port), Probe::Answers);
+    }
+
+    #[test]
+    fn a_rehearsal_counts_the_port_of_a_service_the_request_stops_first_as_free_whatever_answers_on_it() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (main, ports) = (topology("/src/app", true), port_configs(&[("http", port)]));
+        let (declared, running) = (BTreeSet::from([port]), BTreeSet::new());
+        let request = request(&main, &ports, &declared, &running);
+        for (freed, kept) in [(BTreeSet::from([port]), true), (BTreeSet::new(), false)] {
+            let mut rehearsal = Rehearsal {
+                table: Table::new(),
+                now: Duration::ZERO,
+                freed,
+            };
+            assert_eq!(rehearsal.grant(&request).unwrap()["http"] == port, kept);
+        }
     }
 
     #[test]

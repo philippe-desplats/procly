@@ -389,12 +389,22 @@ mod tests {
 
     #[test]
     fn a_command_that_runs_past_its_bound_is_stopped() {
+        stopped_at_the_bound("exec sleep 30");
+    }
+
+    #[test]
+    fn a_command_that_closes_its_stdout_and_runs_past_its_bound_is_stopped() {
+        stopped_at_the_bound("exec sleep 30 >&-");
+    }
+
+    /// Checks that a shell running `script`, which never ends in time, is stopped by the lookup and reaped.
+    fn stopped_at_the_bound(script: &str) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let pid = dir.path().join("pid");
         let mut command = spawn::command("sh");
         command
             .arg("-c")
-            .arg(format!("echo $$ > '{}'; exec sleep 30", pid.display()));
+            .arg(format!("echo $$ > '{}'; {script}", pid.display()));
 
         let output = bounded_output(&mut command).expect("sh starts");
 

@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_command_holds_no_descriptor_of_this_process_however_high_its_number() {
         // Far above the number of open descriptors, so that counting them instead of reaching the highest one misses it.
-        for at_least in [FIRST, 200] {
+        for at_least in [3, 200] {
             let fd = inheritable(at_least);
             // What a command started without the helper inherits, or the next line would prove nothing.
             let plain = told(Command::new("sh"), fd);

@@ -80,12 +80,13 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
         &format!("exec {} \"$@\"", real(["/usr/bin/git", "/bin/git"])),
     );
     let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
+    // Held by a Foreign process, so that Docker is asked whether the container of `db` publishes it.
+    let foreign_port = free_port();
     let config = format!(
         "[services.web]\nrun = 'echo $$ > {}; exec {}'\nports = {{ http = {} }}\n\n\
-         [services.db]\ncompose = \"db\"\nports = {{ db = {} }}\n",
+         [services.db]\ncompose = \"db\"\nports = {{ db = {foreign_port} }}\n",
         pid.display(),
         test_server().display(),
-        free_port(),
         free_port()
     );
     std::fs::write(main.join("procly.toml"), config).expect("write the configuration");
@@ -94,6 +95,16 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
         command.current_dir(&main).env("PATH", &path).args(args);
         command.output().expect("the procly binary runs")
     };
+    // Listens from the Worktree, so that `up` looks up whose process it is.
+    let mut foreign = Command::new(test_server())
+        .env("PORT", foreign_port.to_string())
+        .current_dir(&main)
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the Foreign process starts");
+    common::eventually("the Foreign process to listen", || {
+        std::net::TcpStream::connect(("127.0.0.1", foreign_port)).is_ok()
+    });
     // Started here and not by a command of the CLI, which hands the Daemon no descriptor of its own.
     let (mut daemon, end) = with_inherited_pipe(&procly, &["daemon"]);
     let mut running = daemon.env("PATH", &path).spawn().expect("the Daemon starts");
@@ -110,6 +121,10 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
         "if [ -e /dev/fd/9 ]; then echo held; else echo clean; fi",
     ]));
     let job = run(&["wait", &job]);
+    // Looks up who asked, for the log.
+    assert_success(&run(&["down", "db"]));
+    foreign.kill().expect("the Foreign process still runs");
+    foreign.wait().expect("the Foreign process is reaped");
     let while_it_runs = end.try_recv();
     // As a crash would end it: the Service and the writer of its output outlive it, and nothing else does.
     running.kill().expect("the Daemon still runs");
