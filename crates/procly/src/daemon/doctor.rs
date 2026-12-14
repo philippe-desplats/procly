@@ -3,6 +3,7 @@
 //!
 //! Nothing here changes anything. A check names the command that fixes what it found and never runs it.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use super::portless::AliasDocument;
 use super::record::ServiceDocument;
 use super::resource::ResourceDocument;
 use super::store::{self, StoreError};
-use super::{Registry, agent, blocking, foreign, gc, portless, worktrunk};
+use super::{Registry, agent, blocking, expected, foreign, gc, portless, worktrunk};
 use crate::protocol::{Check, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState};
 use crate::state_dir::StateDir;
 
@@ -95,7 +96,8 @@ fn stale_lease_fix(worktree: &Path, service: &str) -> String {
 }
 
 /// Whether a Service ended on a Port mismatch, whether a running Service of the Main worktree holds a Lease that
-/// differs from its declared port, and whether something Procly did not start holds a port a Lease holds.
+/// differs from its declared port, and whether something Procly did not start holds a port a Lease holds without being
+/// expected there.
 fn leased_ports(registry: &Registry) -> Check {
     let mut problems = Vec::new();
     let mut fixes = Vec::new();
@@ -130,11 +132,19 @@ fn leased_ports(registry: &Registry) -> Check {
         Err(error) => return Check::skipped(LEASED_PORTS, format!("{:#}", anyhow::Error::from(error))),
     };
     let running = registry.running();
+    // The whole system is looked at once, and only when a process holds a Lease.
+    let expected: LazyCell<BTreeSet<i32>, _> = LazyCell::new(|| {
+        foreign::listening()
+            .into_iter()
+            .filter(|(listener, directory)| expected::is_expected(registry, listener, directory))
+            .map(|(listener, _)| listener.pid)
+            .collect()
+    });
     for lease in leases {
         if running.contains(&(lease.worktree.clone(), lease.service.clone())) {
             continue;
         }
-        let Some((occupant, stop)) = foreign::occupant(lease.port, None) else {
+        let Some((occupant, stop)) = foreign::unexpected_occupant(lease.port, |pid| expected.contains(&pid)) else {
             continue;
         };
         problems.push(format!(
@@ -154,7 +164,7 @@ fn leased_ports(registry: &Registry) -> Check {
     if problems.is_empty() {
         return Check::passed(
             LEASED_PORTS,
-            "every leased port is free or held by the Service it is leased to",
+            "every leased port is free or held by what it is leased to",
         );
     }
     // A process holding 2 leased ports is stopped once.

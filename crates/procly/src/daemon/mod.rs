@@ -9,6 +9,7 @@ mod cpu;
 pub(crate) mod doctor;
 mod eject;
 mod environment;
+mod expected;
 mod fnv;
 mod follow;
 mod foreign;

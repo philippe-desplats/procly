@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{Registry, environment, foreign, foreign_cache};
+use super::{Registry, environment, expected, foreign, foreign_cache};
 use crate::config::{Config, IsolationMode};
 use crate::protocol::{
     CoveredService, JobStatus, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
@@ -13,9 +13,10 @@ use crate::topology::{self, Topology, Worktree};
 /// The Worktree holding `cwd`, or with `all` every Worktree of every Repository the Daemon ran a Service or a Job
 /// in, plus the Repository holding `cwd`. Outside any Repository, the Jobs started in `cwd` stand in for the
 /// Worktree. Each Worktree also lists its Foreign processes, which every process group and container Procly runs
-/// is not. A Service is `restartable` when an environment is `held` for it. Each Worktree git lists also gets a
-/// `stopped` row for each Service its `procly.toml` declares that has no row, see [`list_stopped`], and a Worktree git
-/// no longer lists gets none, without its configuration being read.
+/// is not, without the ones its configuration expects, see [`expected::is_expected`]. A Service is `restartable` when
+/// an environment is `held` for it. Each Worktree git lists also gets a `stopped` row for each Service its
+/// `procly.toml` declares that has no row, see [`list_stopped`], and a Worktree git no longer lists gets none, without
+/// its configuration being read.
 pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Result<StatusReport> {
     let Registry {
         jobs,
@@ -97,7 +98,11 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .flat_map(|repository| repository.worktrees.iter().map(|status| status.worktree.path.clone()))
         .collect();
     let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
-    let mut found = sighting.in_worktrees(&reported, &owned).into_iter();
+    let mut found = sighting
+        .in_worktrees(&reported, &owned, |listener, directory| {
+            expected::is_expected(registry, listener, directory)
+        })
+        .into_iter();
     for status in repositories
         .iter_mut()
         .flat_map(|repository| repository.worktrees.iter_mut())

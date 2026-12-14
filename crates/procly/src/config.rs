@@ -45,6 +45,16 @@ pub(crate) enum ConfigError {
          health.path and health.status to keep the TCP check"
     )]
     HttpHealthOverTls { service: String, port_name: String },
+    #[error(
+        "the health check of service {service} probes its Port name {port_name}, declared `foreign` for a process Procly \
+         does not start: set health.port to another one"
+    )]
+    ForeignHealthPort { service: String, port_name: String },
+    #[error(
+        "service {service} is a Compose service and declares its Port name {port_name} `foreign`, which is for the Port \
+         names of a Process service only"
+    )]
+    ForeignComposePort { service: String, port_name: String },
     #[error("service {service} needs {need}, which is not declared")]
     UnknownNeed { service: String, need: String },
     #[error("services need each other in a loop: {}", .cycle.join(" -> "))]
@@ -302,14 +312,16 @@ pub(crate) struct ServiceConfig {
     pub(crate) idle: IdleConfig,
 }
 
-/// One Port name of a Service: its declared port alone, as in `http = 3000`, or with a Pool, as in
-/// `http = { port = 3000, pool = [3100, 3101] }`.
+/// One Port name of a Service: its declared port alone, as in `http = 3000`, or a table, as in
+/// `http = { port = 3000, pool = [3100, 3101] }` and `test = { port = 3001, foreign = true }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PortConfig {
     /// The port of the Main worktree.
     pub(crate) port: u16,
     /// The ports tried, in order, before the Range in any other Worktree.
     pub(crate) pool: Vec<u16>,
+    /// Whether its Lease is for a Foreign process, such as a test runner, which is then expected on it.
+    pub(crate) foreign: bool,
 }
 
 impl<'de> Deserialize<'de> for PortConfig {
@@ -321,6 +333,8 @@ impl<'de> Deserialize<'de> for PortConfig {
             port: u16,
             #[serde(default)]
             pool: Vec<u16>,
+            #[serde(default)]
+            foreign: bool,
         }
 
         /// Takes the bare number and the table form, which a derive of an untagged enum would accept with an
@@ -331,7 +345,7 @@ impl<'de> Deserialize<'de> for PortConfig {
             type Value = PortConfig;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a port number, or a table with port and pool")
+                formatter.write_str("a port number, or a table with port, pool and foreign")
             }
 
             fn visit_i64<E: de::Error>(self, value: i64) -> Result<PortConfig, E> {
@@ -347,8 +361,9 @@ impl<'de> Deserialize<'de> for PortConfig {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<PortConfig, A::Error> {
-                let PortTable { port, pool } = PortTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(PortConfig { port, pool })
+                let PortTable { port, pool, foreign } =
+                    PortTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(PortConfig { port, pool, foreign })
             }
         }
 
@@ -357,9 +372,13 @@ impl<'de> Deserialize<'de> for PortConfig {
 }
 
 impl PortConfig {
-    /// A declared port without a Pool, the meaning of the bare form `http = 3000`.
+    /// A declared port alone, the meaning of the bare form `http = 3000`.
     pub(crate) fn declared(port: u16) -> Self {
-        Self { port, pool: Vec::new() }
+        Self {
+            port,
+            pool: Vec::new(),
+            foreign: false,
+        }
     }
 }
 
@@ -654,7 +673,8 @@ pub(crate) enum ServiceKind<'a> {
 
 impl ServiceConfig {
     /// Whether the Service `name` is a Process service or a Compose service, failing when its keys disagree: both or
-    /// neither of `run` and `compose`, or a key that belongs to the other kind.
+    /// neither of `run` and `compose`, a key that belongs to the other kind, or a health check on a port declared
+    /// `foreign`, which the Service never listens on.
     pub(crate) fn kind(&self, name: &str) -> Result<ServiceKind<'_>, ConfigError> {
         let wrong_key = |key, kind, other| ConfigError::KeyOfOtherKind {
             service: name.to_owned(),
@@ -681,6 +701,14 @@ impl ServiceConfig {
                     return Err(wrong_key("resources", "a Process service", "a Compose service"));
                 }
                 let Some(covers) = &self.covers else {
+                    if let Ok(Some(port_name)) = self.health_port_name(name)
+                        && self.ports[port_name].foreign
+                    {
+                        return Err(ConfigError::ForeignHealthPort {
+                            service: name.to_owned(),
+                            port_name: port_name.to_owned(),
+                        });
+                    }
                     return Ok(ServiceKind::Process { run });
                 };
                 // Its Leases and Derived variables are the ones of the Services it covers.
@@ -714,6 +742,12 @@ impl ServiceConfig {
                 let idle = &self.idle;
                 if idle.stop.is_some() || idle.timeout.is_some() {
                     return Err(wrong_key("idle", "a Compose service", "a Process service"));
+                }
+                if let Some((port_name, _)) = self.ports.iter().find(|(_, port)| port.foreign) {
+                    return Err(ConfigError::ForeignComposePort {
+                        service: name.to_owned(),
+                        port_name: port_name.clone(),
+                    });
                 }
                 self.validate_resources(name)?;
                 Ok(ServiceKind::Compose { service })
@@ -1816,7 +1850,8 @@ mod tests {
             web.ports["test"],
             PortConfig {
                 port: 3001,
-                pool: vec![3101, 3102]
+                pool: vec![3101, 3102],
+                foreign: false,
             }
         );
         let invalid = |text: &str| {
@@ -1827,6 +1862,39 @@ mod tests {
         };
         assert!(invalid("run = 'x'\nports = { http = { port = 3000, pol = [3100] } }\n").contains("pol"));
         assert!(invalid("run = 'x'\nports = { http = 70000 }\n").contains("70000"));
+    }
+
+    #[test]
+    fn a_port_name_is_declared_foreign_by_its_table_alone_or_with_a_pool() {
+        let api = service(
+            "run = 'x'\nhealth = { port = 'http' }\nports = { http = 3000, test = { port = 3001, foreign = true }, \
+             e2e = { port = 3002, pool = [3102], foreign = true } }\n",
+        );
+        assert!(api.kind("api").is_ok());
+        assert!(!api.ports["http"].foreign);
+        assert!(api.ports["test"].foreign);
+        assert!(api.ports["e2e"].foreign);
+        assert_eq!(api.ports["e2e"].pool, [3102]);
+    }
+
+    #[test]
+    fn foreign_is_refused_on_the_port_the_health_check_probes_and_on_a_compose_service() {
+        for ports in [
+            "ports = { test = { port = 3001, foreign = true } }\n",
+            "ports = { http = 3000, test = { port = 3001, foreign = true } }\nhealth = { port = 'test' }\n",
+        ] {
+            assert!(
+                matches!(
+                    service(&format!("run = 'x'\n{ports}")).kind("api"),
+                    Err(ConfigError::ForeignHealthPort { service, port_name }) if service == "api" && port_name == "test"
+                ),
+                "{ports:?} was accepted"
+            );
+        }
+        assert!(matches!(
+            service("compose = 'postgres'\nports = { sql = { port = 5432, foreign = true } }\n").kind("db"),
+            Err(ConfigError::ForeignComposePort { service, port_name }) if service == "db" && port_name == "sql"
+        ));
     }
 
     #[test]
