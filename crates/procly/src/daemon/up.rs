@@ -16,7 +16,7 @@ use super::lease::{Scope as LeaseScope, WaitBudget};
 use super::mismatch::Expectation;
 use super::portless::{self, Wanted};
 use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start};
-use super::{Registry, blocking, foreign, message, read_config, requester, topology_of};
+use super::{Registry, blocking, expected, foreign, message, read_config, requester, topology_of};
 use crate::config::{Config, IsolationMode, ServiceConfig, ServiceKind};
 use crate::driver::{self, Driver};
 use crate::protocol::{CoveredService, ErrorKind, Response, ServiceEnd, StartOutcome, UpService};
@@ -395,8 +395,9 @@ fn doubt_warning(service: &str, port: u16) -> String {
 
 /// What `up` says of each Foreign process listening from the directory of the Process service `name` it started, which
 /// the Service may fail against, as a second dev server of the same package does. Nothing for a Compose service or a
-/// Group, nothing of the requesting command `requested_by` nor of any of its ancestors, and nothing when the system
-/// cannot be read: the warning never fails `up`.
+/// Group, nothing of a process expected on the ports it listens on, see [`expected::is_expected`], nothing of the
+/// requesting command `requested_by` nor of any of its ancestors, and nothing when the system cannot be read: the
+/// warning never fails `up`.
 async fn foreign_warnings(
     registry: &Arc<Registry>,
     scope: &Scope,
@@ -432,7 +433,7 @@ fn foreign_listening(registry: &Registry, scope: &Scope, name: &str, requested_b
     let lineage = requested_by.map(requester::lineage).unwrap_or_default();
     listening
         .iter()
-        .filter(|listener| !lineage.contains(&listener.pid))
+        .filter(|listener| !lineage.contains(&listener.pid) && !expected::is_expected(registry, listener, &directory))
         .map(|listener| {
             format!(
                 "foreign process {pid} {command} {ports} listens from the directory {name} runs in, started outside \

@@ -90,7 +90,7 @@ A Process service (`run`) or a Compose service (`compose`). The name is the one 
 | --- | --- | --- |
 | `run` | one of `run` and `compose` | The command, run by `/bin/sh -c` at the root of the Worktree, in its own process group, with the environment of the `procly up` that started it. Each `{ports.<name>}` in it is replaced with the leased port of that Port name, for tools that ignore `PORT`. |
 | `compose` | one of `run` and `compose` | The service of the compose file of the Repository this Service maps to, see [Compose services](#compose-services). |
-| `ports` | no | The declared port of each Port name, such as `{ http = 3000, test = 3001 }`, or a table with the declared port and a Pool, such as `{ http = { port = 3000, pool = [3100, 3101] } }`. A Port name is made of lowercase letters, digits and underscores. A Service without ports, such as a queue worker, is healthy once it has stayed alive for 2 s after it started. With no port to answer, staying alive is what tells it from a Service that died on its first error, such as a dev server on a fixed port that another Worktree holds already: one that exits within those 2 s makes `up` exit with 3 and its recent output. So `up` of such a Service, and of a Service that needs it, takes 2 s more. |
+| `ports` | no | The declared port of each Port name, such as `{ http = 3000, metrics = 3001 }`, or a table with the declared port, as `port`, and either of 2 optional keys: `pool`, a Pool, such as `{ http = { port = 3000, pool = [3100, 3101] } }`, and `foreign`, for a port a process Procly does not start listens on, such as `{ http = 3000, test = { port = 3001, foreign = true } }`, see [A port for a test runner](#a-port-for-a-test-runner). A Port name is made of lowercase letters, digits and underscores. A Service without ports, such as a queue worker, is healthy once it has stayed alive for 2 s after it started. With no port to answer, staying alive is what tells it from a Service that died on its first error, such as a dev server on a fixed port that another Worktree holds already: one that exits within those 2 s makes `up` exit with 3 and its recent output. So `up` of such a Service, and of a Service that needs it, takes 2 s more. |
 | `env` | no | The Derived variables of the Service, see [Derived variables](#derived-variables). |
 | `needs` | no | The names of the Services to start first, such as `["db", "api"]`. See below. |
 | `covers` | no | The names of the Services this Process service covers, which makes it a Group. See [Groups](#groups). |
@@ -537,6 +537,32 @@ A Lease that no Service used for `settings.lease_expiry` is dropped, and its por
 One exception, recorded in ADR 0006: the Main worktree takes its declared port back as soon as it is free, even after a fallback to the Range, so a Lease of the Main worktree can change on its next start, toward its declared port only. Editing the declared port moves it the same way, and a Pinned branch does the same toward its explicit port. Every other Lease stays the same across restarts.
 
 A declared port already taken when its first Lease is granted is not an error, by design. The Main worktree moves to the Pool or the Range as above, `procly up` prints the port it got in its URL and `port`, and `procly env` and the Env file carry it, so the Service and everything reading its Derived variables agree on it. Failing instead would keep the Main worktree from working whenever another stack holds a common port such as 5432, while the move costs nothing once the declared port is free again, the next start takes it back. A conflict, exit 5, is for a Compose service whose Lease is held at the moment its container starts, see [Compose services](#compose-services), not for a declared port that never was its Lease.
+
+### A port for a test runner
+
+A test suite that starts an HTTP server of its own needs a port in each Worktree, so that 2 suites run side by side. Declare it as a Port name of the Service it tests, with `foreign = true`:
+
+```toml
+[services.api]
+run = "pnpm --filter api dev --port {ports.http}"
+ports = { http = 3000, test = { port = 3001, foreign = true } }
+health = { port = "http" }
+```
+
+Each Worktree gets a Lease for it like for any other Port name, and whatever starts the suite, a developer, an agent, an IDE or a watch mode, reads it from `procly env`:
+
+```console
+$ eval "$(procly env api)" && TEST_PORT="$PORT_TEST" pnpm --filter api test
+```
+
+Procly never starts that process, so it is a [Foreign process](daemon.md#foreign-processes). `foreign = true` says that it is expected there: `procly status` and the app leave it out, the `leased_ports` check of [`procly doctor`](doctor.md) passes, and `procly up` gives no warning of it. This holds for a process that meets both conditions:
+
+- its working directory is in the Worktree that holds the Lease,
+- each TCP port it listens on is a Lease of that Worktree declared `foreign`.
+
+Any other process is reported as it is without the key: one of another directory or of another Worktree on that Lease, one that also listens on another port, such as a suite run with a debugger open, and a container that publishes the port.
+
+`foreign` is `false` by default and does not change how the Lease is granted, kept and released. It is refused on the Port name the [health check](#servicesnamehealth) probes, which the Service itself listens on, and on a Compose service: the configuration then fails with 125, naming the Service and the Port name.
 
 ### When the declared port changes
 

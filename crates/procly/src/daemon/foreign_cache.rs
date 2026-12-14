@@ -297,7 +297,10 @@ mod tests {
 
         let found = cache.sighting(|| panic!("lsof said something unexpected"));
         let worktrees = [std::path::PathBuf::from("/src/app")];
-        assert_eq!(found.in_worktrees(&worktrees, &foreign::Owned::default()), [Vec::new()]);
+        assert_eq!(
+            found.in_worktrees(&worktrees, &foreign::Owned::default(), |_, _| false),
+            [Vec::new()]
+        );
         assert!(
             cache.looking.try_lock().is_ok(),
             "the lock is released and not poisoned"

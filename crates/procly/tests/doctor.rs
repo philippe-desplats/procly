@@ -937,7 +937,13 @@ struct ForeignServer(Child);
 
 impl ForeignServer {
     fn start(dir: &Path, port: u16) -> Self {
+        Self::also_on(dir, port, &[])
+    }
+
+    /// Listening on each port of `also` too.
+    fn also_on(dir: &Path, port: u16, also: &[u16]) -> Self {
         let child = Command::new(test_server())
+            .args(also.iter().flat_map(|also| ["--also".to_owned(), also.to_string()]))
             .args(["--port", &port.to_string()])
             .current_dir(dir)
             .stdout(Stdio::null())
@@ -979,6 +985,89 @@ fn a_foreign_process_on_a_leased_port_is_a_problem_with_the_command_that_stops_i
         message(&document, "leased_ports")
     );
     assert_eq!(check(&document, "leased_ports")["fix"], json!(format!("kill {pid}")));
+}
+
+/// Declares `api` in the Repository with a Port name `test` for a test runner, `keys` after its declared port, and
+/// returns the Lease of `test` in the Main worktree, granted to a test runner that read it.
+fn test_port_of_api(setup: &Setup, keys: &str) -> u16 {
+    let port = free_port();
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        &format!(
+            "[services.api]\nrun = '{} --port {{ports.http}}'\n\
+             ports = {{ http = {}, test = {{ port = {port}{keys} }} }}\nhealth = {{ port = 'http' }}\n",
+            test_server().display(),
+            free_port()
+        ),
+    );
+    let env = setup.run(&setup.main_worktree, &["env", "api"]);
+    assert_success(&env);
+    assert!(
+        stdout(&env).contains(&format!("PORT_TEST='{port}'")),
+        "{}",
+        stdout(&env)
+    );
+    port
+}
+
+/// Asserts that `doctor` fails on `server`, which holds the Lease `port` of `api.test`, and says to stop it.
+fn assert_test_lease_is_held_by(setup: &Setup, port: u16, server: &ForeignServer) {
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    assert_eq!(
+        message(&document, "leased_ports"),
+        format!(
+            "lease api.test port {port} of {} is held by process {pid} procly-test-server, which Procly did not start",
+            setup.main_worktree.display()
+        )
+    );
+    assert_eq!(check(&document, "leased_ports")["fix"], json!(format!("kill {pid}")));
+}
+
+#[test]
+fn a_process_on_a_lease_declared_foreign_is_no_problem_and_doctor_exits_0() {
+    let setup = Setup::healthy();
+    let port = test_port_of_api(&setup, ", foreign = true");
+    let directory = setup.main_worktree.join("apps/api");
+    std::fs::create_dir_all(&directory).expect("create the directory");
+    let _suite = ForeignServer::start(&directory, port);
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(document["result"], json!("healthy"));
+    assert_eq!(status(&document, "leased_ports"), "passed");
+    assert_eq!(check(&document, "leased_ports")["fix"], Value::Null);
+}
+
+#[test]
+fn a_process_on_the_lease_of_a_test_runner_not_declared_foreign_is_a_problem() {
+    let setup = Setup::healthy();
+    let port = test_port_of_api(&setup, "");
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    assert_test_lease_is_held_by(&setup, port, &server);
+}
+
+#[test]
+fn a_process_from_outside_the_worktree_on_its_lease_declared_foreign_is_a_problem() {
+    let setup = Setup::healthy();
+    let port = test_port_of_api(&setup, ", foreign = true");
+    let outside = setup.procly.scratch().join("elsewhere");
+    std::fs::create_dir(&outside).expect("create the directory");
+    let server = ForeignServer::start(&outside, port);
+
+    assert_test_lease_is_held_by(&setup, port, &server);
+}
+
+#[test]
+fn a_process_on_a_lease_declared_foreign_and_on_another_port_is_a_problem() {
+    let setup = Setup::healthy();
+    let port = test_port_of_api(&setup, ", foreign = true");
+    let server = ForeignServer::also_on(&setup.main_worktree, port, &[free_port()]);
+
+    assert_test_lease_is_held_by(&setup, port, &server);
 }
 
 #[test]

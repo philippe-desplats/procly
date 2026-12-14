@@ -69,7 +69,7 @@ The request that stops a Service if it runs and starts it again with the environ
 _Avoid_: reload, respawn
 
 **Foreign process**:
-A dev process or container in a Worktree that was started outside Procly.
+A dev process or container in a Worktree that was started outside Procly. A process is expected, and not reported, when it listens only on Leases whose Port names its Worktree declares `foreign`, as a test runner does.
 _Avoid_: rogue process, external server
 
 **Adoption**:

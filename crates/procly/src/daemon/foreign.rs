@@ -146,6 +146,17 @@ pub(super) fn occupant(port: u16, env: Option<&[(String, String)]>) -> Option<(O
 /// Docker engine, which must keep running.
 /// Docker runs in `env` when given, as for [`containers`].
 pub(super) fn holding(port: u16, env: Option<&[(String, String)]>) -> Option<Holding> {
+    holding_besides(port, env, |_| false)
+}
+
+/// [`occupant`] of `port` besides the processes `expected` there, by pid: `None` too when only they listen on it.
+/// Docker runs in the environment of the Daemon. Blocking.
+pub(super) fn unexpected_occupant(port: u16, expected: impl Fn(i32) -> bool) -> Option<(Occupant, Option<String>)> {
+    Some(holding_besides(port, None, expected)?.into_occupant(port))
+}
+
+/// [`holding`], besides the processes `expected` on `port`.
+fn holding_besides(port: u16, env: Option<&[(String, String)]>, expected: impl Fn(i32) -> bool) -> Option<Holding> {
     if !answers(port) {
         return None;
     }
@@ -156,7 +167,15 @@ pub(super) fn holding(port: u16, env: Option<&[(String, String)]>) -> Option<Hol
             occupant: container.occupant(),
         });
     }
-    of_listeners(listeners::listeners(Some(port)), || answers(port))
+    let mut listeners = listeners::listeners(Some(port));
+    if let Some(listeners) = &mut listeners {
+        let found = listeners.len();
+        listeners.retain(|listener| !expected(listener.pid));
+        if listeners.is_empty() && found > 0 {
+            return None;
+        }
+    }
+    of_listeners(listeners, || answers(port))
 }
 
 /// What holds a port that answered, from the `listeners` `lsof` found on it, `None` when `lsof` could not tell. With
@@ -235,22 +254,7 @@ pub(super) struct Sighting {
 /// process. Blocking.
 pub(super) fn sight(owned: impl Fn() -> Owned) -> Sighting {
     let mut owned_before = owned();
-    let daemon = i32::try_from(std::process::id()).unwrap_or_default();
-    let daemon_group = process_group::own_group().as_raw();
-    let listening: Vec<_> = listeners::listeners(None)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|listener| listener.pid != daemon && listener.pgid != daemon_group)
-        .collect();
-    let pids: Vec<i32> = listening.iter().map(|listener| listener.pid).collect();
-    let directories = listeners::working_directories(&pids);
-    let listeners = listening
-        .into_iter()
-        .filter_map(|listener| {
-            let directory = canonical(directories.get(&listener.pid)?);
-            Some((listener, directory))
-        })
-        .collect();
+    let listeners = listening();
     let label = format!("label={WORKING_DIR_LABEL}");
     let containers = containers(&["--filter", &label], None)
         .unwrap_or_default()
@@ -272,17 +276,46 @@ pub(super) fn sight(owned: impl Fn() -> Owned) -> Sighting {
     }
 }
 
+/// Every process listening on TCP outside the Daemon, with its working directory, its symbolic links resolved, read
+/// from the system now with `lsof`. Empty when `lsof` cannot run. Blocking.
+pub(super) fn listening() -> Vec<(listeners::Listener, PathBuf)> {
+    let daemon = i32::try_from(std::process::id()).unwrap_or_default();
+    let daemon_group = process_group::own_group().as_raw();
+    let listening: Vec<_> = listeners::listeners(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|listener| listener.pid != daemon && listener.pgid != daemon_group)
+        .collect();
+    let pids: Vec<i32> = listening.iter().map(|listener| listener.pid).collect();
+    let directories = listeners::working_directories(&pids);
+    listening
+        .into_iter()
+        .filter_map(|listener| {
+            let directory = canonical(directories.get(&listener.pid)?);
+            Some((listener, directory))
+        })
+        .collect()
+}
+
 impl Sighting {
     /// The Foreign processes of each of `worktrees`, in their order: the processes listening on TCP whose working
     /// directory is in the Worktree, and the running containers of compose projects whose directory is. What Procly
-    /// runs now, in `owned`, or ran when the Sighting was made is Procly's.
-    pub(super) fn in_worktrees(&self, worktrees: &[PathBuf], owned: &Owned) -> Vec<Vec<ForeignProcess>> {
+    /// runs now, in `owned`, or ran when the Sighting was made is Procly's, and a process `expected` in its working
+    /// directory is left out.
+    pub(super) fn in_worktrees(
+        &self,
+        worktrees: &[PathBuf],
+        owned: &Owned,
+        expected: impl Fn(&listeners::Listener, &Path) -> bool,
+    ) -> Vec<Vec<ForeignProcess>> {
         let mut foreign = vec![Vec::new(); worktrees.len()];
         for (listener, directory) in &self.listeners {
             if owned.contains_group(listener.pgid) || self.owned.contains_group(listener.pgid) {
                 continue;
             }
-            if let Some(index) = deepest(worktrees, directory) {
+            if let Some(index) = deepest(worktrees, directory)
+                && !expected(listener, directory)
+            {
                 foreign[index].push(ForeignProcess::Process {
                     pid: listener.pid,
                     command: listener.command.clone(),
@@ -314,24 +347,10 @@ impl Sighting {
 /// `lsof`, rather than from a [`Sighting`]. `directory` has its symbolic links resolved. What Procly runs, in `owned`,
 /// and the Daemon itself are never Foreign processes. Empty when `lsof` cannot run. Blocking.
 pub(super) fn listening_from(directory: &Path, owned: &Owned) -> Vec<listeners::Listener> {
-    let daemon = i32::try_from(std::process::id()).unwrap_or_default();
-    let daemon_group = process_group::own_group().as_raw();
-    let listening: Vec<_> = listeners::listeners(None)
-        .unwrap_or_default()
+    listening()
         .into_iter()
-        .filter(|listener| {
-            listener.pid != daemon && listener.pgid != daemon_group && !owned.contains_group(listener.pgid)
-        })
-        .collect();
-    let pids: Vec<i32> = listening.iter().map(|listener| listener.pid).collect();
-    let directories = listeners::working_directories(&pids);
-    listening
-        .into_iter()
-        .filter(|listener| {
-            directories
-                .get(&listener.pid)
-                .is_some_and(|working| canonical(working) == directory)
-        })
+        .filter(|(listener, working)| working == directory && !owned.contains_group(listener.pgid))
+        .map(|(listener, _)| listener)
         .collect()
 }
 
@@ -363,7 +382,7 @@ fn is_engine(command: &str) -> bool {
 }
 
 /// The index of the Worktree of `worktrees` holding `path`, the deepest one when Worktrees nest.
-fn deepest(worktrees: &[PathBuf], path: &Path) -> Option<usize> {
+pub(super) fn deepest(worktrees: &[PathBuf], path: &Path) -> Option<usize> {
     worktrees
         .iter()
         .enumerate()
@@ -492,7 +511,7 @@ mod tests {
             containers: BTreeSet::from([("app".to_owned(), "queue".to_owned())]),
         };
 
-        let found = sighting.in_worktrees(&worktrees, &now);
+        let found = sighting.in_worktrees(&worktrees, &now, |_, _| false);
 
         assert_eq!(
             found,

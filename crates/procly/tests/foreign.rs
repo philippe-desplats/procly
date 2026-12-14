@@ -38,6 +38,13 @@ impl StartedOutside {
         Self::spawn(command, dir, free_port())
     }
 
+    /// Listening on `also` as well, as a test runner with a debugger open does.
+    fn also_on(dir: &Path, port: u16, also: u16) -> Self {
+        let mut command = Command::new(test_server());
+        command.args(["--also", &also.to_string()]);
+        Self::spawn(command, dir, port)
+    }
+
     fn spawn(mut command: Command, dir: &Path, port: u16) -> Self {
         let child = command
             .args(["--port", &port.to_string()])
@@ -473,4 +480,267 @@ fn up_never_warns_of_the_process_running_it_and_still_warns_of_an_unrelated_one(
         "{}",
         stderr(&output)
     );
+}
+
+/// The declaration of a Service `api` that listens on `http`, with a Port name `test` declared as `test`, for a test
+/// runner that Procly does not start.
+fn api_with_test_port(http: u16, test: &str) -> String {
+    format!(
+        "[services.api]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {http}, test = {test} }}\n\
+         health = {{ port = 'http' }}\n",
+        test_server().display()
+    )
+}
+
+/// The table form of a port a Foreign process is expected on.
+fn expected_on(port: u16) -> String {
+    format!("{{ port = {port}, foreign = true }}")
+}
+
+/// The Lease of `api.test` in the Worktree `dir`, as a test runner reads it.
+fn test_lease(procly: &Procly, dir: &Path) -> u16 {
+    let output = procly.procly_in(dir, &["env", "api", "--json"]);
+    let document = common::json_succeeded(&output);
+    document["variables"]["PORT_TEST"]
+        .as_str()
+        .expect("the Lease of test")
+        .parse()
+        .expect("a port")
+}
+
+/// The `foreign` lists of every Worktree of `status --all` in `dir`, by the path of the Worktree, those without any
+/// left out.
+fn foreign_by_worktree(procly: &Procly, dir: &Path) -> Vec<(String, Vec<u64>)> {
+    let document = common::json_succeeded(&procly.procly_in(dir, &["status", "--all", "--json"]));
+    document["repositories"]
+        .as_array()
+        .expect("the Repositories")
+        .iter()
+        .flat_map(|repository| repository["worktrees"].as_array().expect("the Worktrees"))
+        .filter_map(|worktree| {
+            let pids = worktree["foreign"].as_array()?.iter();
+            Some((
+                worktree["path"].as_str().expect("a path").to_owned(),
+                pids.map(|process| process["pid"].as_u64().expect("a pid")).collect(),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn a_process_on_a_lease_declared_foreign_is_expected_and_status_leaves_it_out() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = api_with_test_port(free_port(), &expected_on(free_port()));
+    std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+    let other = git_worktree_add(&main, "app-feature");
+    std::fs::write(other.join("procly.toml"), &declared).expect("write the config");
+    // 2 suites side by side, one of them from a directory below the root of its Worktree.
+    let _main_suite = StartedOutside::on(&main, test_lease(&procly, &main));
+    let _other_suite = StartedOutside::on(&directory(&other, "apps/api"), test_lease(&procly, &other));
+    // What is seen at the same time as the suites, so that an empty list cannot come from a look that found nothing.
+    let bystander = StartedOutside::start(&other);
+
+    let found = foreign_by_worktree(&procly, &main);
+
+    let other_path = other.canonicalize().expect("the Worktree").display().to_string();
+    assert_eq!(found, [(other_path, vec![u64::from(bystander.pid())])]);
+    let status = stdout(&procly.procly_in(&main, &["status"]));
+    assert!(!status.contains("foreign"), "{status}");
+}
+
+#[test]
+fn a_process_on_a_lease_that_is_not_declared_foreign_is_still_listed() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    for test in [port.to_string(), format!("{{ port = {port}, foreign = false }}")] {
+        std::fs::write(main.join("procly.toml"), api_with_test_port(free_port(), &test)).expect("write the config");
+        let suite = StartedOutside::on(&main, test_lease(&procly, &main));
+
+        let line = format!(
+            "    foreign process {} procly-test-server port {port}, started outside Procly\n",
+            suite.pid()
+        );
+
+        until_status(&procly, &main, Instant::now(), "started listening", |status| {
+            status.contains(&line)
+        });
+    }
+}
+
+#[test]
+fn a_process_that_also_listens_elsewhere_than_on_a_lease_declared_foreign_is_listed_with_all_its_ports() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let http = free_port();
+    std::fs::write(
+        main.join("procly.toml"),
+        api_with_test_port(http, &expected_on(free_port())),
+    )
+    .expect("write the config");
+    let test = test_lease(&procly, &main);
+    // A port no Lease holds, then the Lease of `http`, which is not declared foreign.
+    for also in [free_port(), http] {
+        let suite = StartedOutside::also_on(&main, test, also);
+        let (low, high) = (test.min(also), test.max(also));
+        let line = format!(
+            "    foreign process {} procly-test-server ports {low}, {high}, started outside Procly\n",
+            suite.pid()
+        );
+
+        until_status(&procly, &main, Instant::now(), "started listening", |status| {
+            status.contains(&line)
+        });
+    }
+}
+
+#[test]
+fn a_process_on_a_lease_declared_foreign_of_another_worktree_is_listed_in_the_worktree_it_runs_in() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = api_with_test_port(free_port(), &expected_on(free_port()));
+    std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+    // Inside the Main worktree, whose Lease it takes.
+    let nested = git_worktree_add(&main, "app/nested");
+    std::fs::write(nested.join("procly.toml"), &declared).expect("write the config");
+    let stray = StartedOutside::on(&nested, test_lease(&procly, &main));
+
+    let found = foreign_by_worktree(&procly, &main);
+
+    let nested_path = nested.canonicalize().expect("the Worktree").display().to_string();
+    assert_eq!(found, [(nested_path, vec![u64::from(stray.pid())])]);
+}
+
+#[test]
+fn a_process_of_a_nested_worktree_on_its_own_lease_declared_foreign_is_expected_from_the_worktree_around_it_too() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = api_with_test_port(free_port(), &expected_on(free_port()));
+    std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+    let nested = git_worktree_add(&main, "app/nested");
+    std::fs::write(nested.join("procly.toml"), &declared).expect("write the config");
+    let _suite = StartedOutside::on(&nested, test_lease(&procly, &nested));
+
+    for dir in [&main, &nested] {
+        let status = stdout(&procly.procly_in(dir, &["status"]));
+        assert!(!status.contains("foreign"), "{status}");
+    }
+}
+
+#[test]
+fn a_process_on_the_lease_declared_foreign_of_a_pinned_branch_is_expected_where_the_branch_is_checked_out() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = format!(
+        "{}[pinned.app-feature]\n",
+        api_with_test_port(free_port(), &expected_on(free_port()))
+    );
+    std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+    let pinned = git_worktree_add(&main, "app-feature");
+    std::fs::write(pinned.join("procly.toml"), &declared).expect("write the config");
+    let test = test_lease(&procly, &pinned);
+    let leases = std::fs::read_to_string(procly.state_dir().join("leases.json")).expect("read the Leases");
+    assert!(
+        leases.contains("\"branch\""),
+        "the Lease is bound to the branch: {leases}"
+    );
+
+    let suite = StartedOutside::on(&pinned, test);
+    assert_eq!(foreign_by_worktree(&procly, &main), []);
+    drop(suite);
+
+    let stray = StartedOutside::on(&main, test);
+    let line = format!("foreign process {} ", stray.pid());
+    until_status(&procly, &main, Instant::now(), "started listening", |status| {
+        status.contains(&line)
+    });
+}
+
+#[test]
+fn up_gives_no_warning_of_a_process_on_a_lease_declared_foreign() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (http, test) = (free_port(), free_port());
+    std::fs::write(main.join("procly.toml"), api_with_test_port(http, &expected_on(test))).expect("write the config");
+    let suite = StartedOutside::on(&main, test_lease(&procly, &main));
+
+    let output = procly.procly_in(&main, &["up", "api"]);
+
+    assert_success(&output);
+    assert!(warnings(&output).is_empty(), "{}", stderr(&output));
+    assert_success(&procly.procly_in(&main, &["down", "api"]));
+
+    std::fs::write(main.join("procly.toml"), api_with_test_port(http, &test.to_string())).expect("write the config");
+    let output = procly.procly_in(&main, &["up", "api"]);
+
+    assert_success(&output);
+    let warned = warnings(&output);
+    assert_eq!(warned.len(), 1, "{}", stderr(&output));
+    assert!(warned[0].contains(&format!("`kill {}`", suite.pid())), "{warned:?}");
+}
+
+#[test]
+fn a_lease_declared_foreign_is_granted_kept_and_released_like_any_other() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let test = free_port();
+    let declared = api_with_test_port(free_port(), &expected_on(test));
+    std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+    let other = git_worktree_add(&main, "app-feature");
+    std::fs::write(other.join("procly.toml"), &declared).expect("write the config");
+
+    assert_eq!(test_lease(&procly, &main), test);
+    let granted = test_lease(&procly, &other);
+    assert_ne!(granted, test);
+
+    // Kept while the suite listens on it, across a start of the Service and a restart of the Daemon.
+    let suite = StartedOutside::on(&other, granted);
+    assert_success(&procly.procly_in(&other, &["up", "api"]));
+    assert_success(&procly.procly_in(&other, &["down", "api"]));
+    procly.stop_daemon();
+    assert_eq!(test_lease(&procly, &other), granted);
+    drop(suite);
+
+    let leases = || std::fs::read_to_string(procly.state_dir().join("leases.json")).expect("read the Leases");
+    assert!(leases().contains(&granted.to_string()), "{}", leases());
+    assert_success(&procly.procly_in(&other, &["worktree", "release"]));
+    assert!(!leases().contains(&granted.to_string()), "{}", leases());
+}
+
+#[test]
+fn foreign_on_the_port_the_health_check_probes_or_on_a_compose_service_fails_with_125_naming_both() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let expected = expected_on(free_port());
+    for (declared, service, port_name) in [
+        (
+            format!("[services.api]\nrun = 'serve'\nports = {{ http = {expected} }}\n"),
+            "api",
+            "http",
+        ),
+        (
+            format!(
+                "[services.api]\nrun = 'serve'\nports = {{ http = 3000, test = {expected} }}\nhealth = {{ port = 'test' }}\n"
+            ),
+            "api",
+            "test",
+        ),
+        (
+            format!("[services.db]\ncompose = 'postgres'\nports = {{ sql = {expected} }}\n"),
+            "db",
+            "sql",
+        ),
+    ] {
+        std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
+        for command in ["up", "env"] {
+            let output = procly.procly_in(&main, &[command, service]);
+
+            assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+            let told = stderr(&output);
+            assert!(told.contains(&format!("service {service} ")), "{told}");
+            assert!(told.contains(&format!("Port name {port_name}")), "{told}");
+            assert!(told.contains("`foreign`"), "{told}");
+        }
+    }
 }

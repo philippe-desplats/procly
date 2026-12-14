@@ -489,6 +489,22 @@ impl Leases {
         })
     }
 
+    /// What binds the Lease on each of `ports`, whatever the Repository, `None` when no Lease holds one of them.
+    /// Blocking: it reads the document on the first request.
+    pub(super) fn bound_to_all(&self, ports: &[u16]) -> Result<Option<Vec<LeaseKey>>, StoreError> {
+        self.with_table(|table| {
+            ports
+                .iter()
+                .map(|port| {
+                    table
+                        .iter()
+                        .find(|(_, granted)| granted.port == *port)
+                        .map(|(key, _)| key.clone())
+                })
+                .collect()
+        })
+    }
+
     /// The Leases `request` would keep, by Port name, as they are granted now: nothing is granted, dated nor stored,
     /// and a Port name without a Lease is left out. Blocking: it reads the document on the first request.
     pub(crate) fn granted(&self, request: &LeaseRequest<'_>) -> Result<BTreeMap<String, u16>, StoreError> {
@@ -1301,6 +1317,7 @@ mod tests {
             PortConfig {
                 port: 3000,
                 pool: vec![3100, 3101],
+                foreign: false,
             },
         )]);
         let (declared, running, budget) = (BTreeSet::from([3000]), BTreeSet::new, WaitBudget::default());
@@ -1873,6 +1890,7 @@ mod tests {
             PortConfig {
                 port: 3000,
                 pool: vec![3100, 3101],
+                foreign: false,
             },
         )]);
         let declared = BTreeSet::from([3000, 3100, 3101]);
