@@ -149,14 +149,18 @@ pub(super) fn holding(port: u16, env: Option<&[(String, String)]>) -> Option<Hol
     holding_besides(port, env, |_| false)
 }
 
-/// [`occupant`] of `port` besides the processes `expected` there, by pid: `None` too when only they listen on it.
-/// Docker runs in the environment of the Daemon. Blocking.
-pub(super) fn unexpected_occupant(port: u16, expected: impl Fn(i32) -> bool) -> Option<(Occupant, Option<String>)> {
+/// [`occupant`] of `port` besides the processes `expected` there, by pid, asked after the port was read: `None` too
+/// when only they listen on it. Docker runs in the environment of the Daemon. Blocking.
+pub(super) fn unexpected_occupant(port: u16, expected: impl FnMut(i32) -> bool) -> Option<(Occupant, Option<String>)> {
     Some(holding_besides(port, None, expected)?.into_occupant(port))
 }
 
 /// [`holding`], besides the processes `expected` on `port`.
-fn holding_besides(port: u16, env: Option<&[(String, String)]>, expected: impl Fn(i32) -> bool) -> Option<Holding> {
+fn holding_besides(
+    port: u16,
+    env: Option<&[(String, String)]>,
+    mut expected: impl FnMut(i32) -> bool,
+) -> Option<Holding> {
     if !answers(port) {
         return None;
     }
