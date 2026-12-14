@@ -3,7 +3,7 @@
 //!
 //! Nothing here changes anything. A check names the command that fixes what it found and never runs it.
 
-use std::cell::LazyCell;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use super::compose::shell_word;
 use super::container_record::ContainerDocument;
+use super::expected::ExpectedPids;
 use super::hook::{self, Standing};
 use super::index::IndexDocument;
 use super::isolated_record::IsolatedDocument;
@@ -132,19 +133,22 @@ fn leased_ports(registry: &Registry) -> Check {
         Err(error) => return Check::skipped(LEASED_PORTS, format!("{:#}", anyhow::Error::from(error))),
     };
     let running = registry.running();
-    // The whole system is looked at once, and only when a process holds a Lease.
-    let expected: LazyCell<BTreeSet<i32>, _> = LazyCell::new(|| {
+    // The whole system is looked at only when a process holds a Lease, and again for a process that look does not
+    // expect, which may have started after it.
+    let expected = RefCell::new(ExpectedPids::new(|| {
         foreign::listening()
             .into_iter()
             .filter(|(listener, directory)| expected::is_expected(registry, listener, directory))
             .map(|(listener, _)| listener.pid)
             .collect()
-    });
+    }));
     for lease in leases {
         if running.contains(&(lease.worktree.clone(), lease.service.clone())) {
             continue;
         }
-        let Some((occupant, stop)) = foreign::unexpected_occupant(lease.port, |pid| expected.contains(&pid)) else {
+        let Some((occupant, stop)) =
+            foreign::unexpected_occupant(lease.port, |pid| expected.borrow_mut().contains(pid))
+        else {
             continue;
         };
         problems.push(format!(
