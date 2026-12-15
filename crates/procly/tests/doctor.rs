@@ -871,7 +871,7 @@ fn a_worktree_without_a_procly_toml_and_a_directory_outside_git_skip_the_checks_
     let outside = json_succeeded(&setup.run(setup.procly.scratch(), &["doctor", "--json"]));
 
     assert_eq!(status(&in_repository, "configuration"), "skipped");
-    assert!(message(&in_repository, "configuration").contains("has no procly.toml"));
+    assert!(message(&in_repository, "configuration").contains("has no procly.toml nor procly.local.toml"));
     assert_eq!(status(&in_repository, "guard"), "skipped");
     for name in ["configuration", "guard"] {
         assert_eq!(status(&outside, name), "skipped", "{name}");
@@ -1550,5 +1550,91 @@ fn a_guard_of_cursor_that_left_its_file_fails_with_the_install_as_fix() {
         check(&document, "guard_cursor")["fix"],
         "procly agent install --agent cursor",
         "{document}"
+    );
+}
+
+/// Moves the `procly.toml` of the Repository to its `procly.local.toml`, so that it declares its Services there alone.
+fn declared_locally(setup: &Setup) {
+    std::fs::rename(
+        setup.main_worktree.join("procly.toml"),
+        setup.main_worktree.join("procly.local.toml"),
+    )
+    .expect("move the configuration");
+}
+
+#[test]
+fn a_configuration_in_procly_local_toml_alone_is_checked_like_procly_toml() {
+    let setup = Setup::healthy();
+    declared_locally(&setup);
+
+    let document = json_succeeded(&setup.doctor());
+
+    for name in ["configuration", "compose_file", "portless"] {
+        assert_eq!(status(&document, name), "passed", "{name}: {document}");
+    }
+    assert!(
+        message(&document, "configuration").contains("procly.local.toml is valid"),
+        "{}",
+        message(&document, "configuration")
+    );
+}
+
+#[test]
+fn an_invalid_procly_local_toml_fails_with_the_command_that_opens_it() {
+    let setup = Setup::healthy();
+    declared_locally(&setup);
+    let file = setup.main_worktree.join("procly.local.toml");
+    let declared = std::fs::read_to_string(&file).expect("read the configuration");
+    write(
+        &setup.main_worktree,
+        "procly.local.toml",
+        &format!("{declared}typo = true\n"),
+    );
+
+    let document = json_document(&setup.doctor());
+
+    assert_eq!(status(&document, "configuration"), "failed", "{document}");
+    assert_eq!(
+        check(&document, "configuration")["fix"],
+        format!("${{EDITOR:-vi}} {}", file.display()),
+        "{document}"
+    );
+}
+
+#[test]
+fn a_compose_file_declared_in_procly_local_toml_alone_is_looked_for() {
+    let setup = Setup::healthy();
+    setup.declare_compose_file("missing/compose.yaml");
+    declared_locally(&setup);
+
+    let document = json_document(&setup.doctor());
+
+    assert_eq!(status(&document, "compose_file"), "failed", "{document}");
+    assert_eq!(
+        check(&document, "compose_file")["fix"],
+        format!(
+            "${{EDITOR:-vi}} {}",
+            setup.main_worktree.join("procly.local.toml").display()
+        ),
+        "{document}"
+    );
+}
+
+#[test]
+fn both_configuration_files_are_named_when_both_are_valid() {
+    let setup = Setup::healthy();
+    write(
+        &setup.main_worktree,
+        "procly.local.toml",
+        "[settings]\nhealth_timeout = \"2m\"\n",
+    );
+
+    let document = json_succeeded(&setup.doctor());
+
+    let text = message(&document, "configuration");
+    assert!(text.contains("procly.toml and "), "{text}");
+    assert!(
+        text.contains("procly.local.toml are valid and their Drivers load"),
+        "{text}"
     );
 }
