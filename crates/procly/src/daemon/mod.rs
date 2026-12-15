@@ -62,6 +62,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+pub(crate) use self::agent::SETTINGS_LOCAL;
 use self::clock::Clock;
 pub(crate) use self::compose::major as compose_major;
 use self::compose::{Composes, Isolated};
@@ -449,9 +450,10 @@ async fn dispatch(
                 .map_err(message),
             Response::WorktreeRelease,
         ),
-        request @ (Request::AgentInstall { .. } | Request::Switch { .. } | Request::Guard { .. }) => {
-            agent::answer(registry, request).await
-        }
+        request @ (Request::AgentInstall { .. }
+        | Request::Switch { .. }
+        | Request::Guard { .. }
+        | Request::Steering { .. }) => agent::answer(registry, request).await,
         Request::WorktreeHooks { cwd } => worktrunk::answer(registry, cwd).await,
         Request::Restart { service, cwd } => restart::run(registry, service, cwd, peer).await,
     }

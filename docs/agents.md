@@ -56,6 +56,40 @@ Running the command again changes nothing when the blocks are intact. Procly rec
 
 A settings file that is not JSON stops the command before anything is written, with its path on stderr.
 
+## A local install
+
+`procly agent install --local` steers your own agents in a Repository whose team does not use Procly. It writes nothing git tracks, so the others see no change:
+
+```console
+$ procly agent install --local
+guard /home/me/app/.claude/settings.local.json written
+```
+
+- The Guard goes into `.claude/settings.local.json`, the personal settings Claude Code reads next to `.claude/settings.json` and merges with them. The settings of the team stay as they are.
+- No instruction file is written. Your agents get the Rules from the MCP server instead, as its instructions, so register `procly mcp` with each agent you run, see [The MCP server](mcp.md#instructions). `--file <path>` still writes the Rules block into the file you name, such as `CLAUDE.local.md`, and excludes that file from git as well. A file git already tracks, such as the `AGENTS.md` of the team, is refused with exit code 125, since excluding it would not keep the block out of `git status`.
+- The files it writes are excluded from git by a Managed block of the git exclude file shared by the Worktrees, `.git/info/exclude`, which git never versions. A line stays once written, so that a later install naming no file does not bring an earlier one back into git. The block that excludes `.env.procly` and `procly.local.toml` is written at the same time, so that they are excluded before the first `procly up`, unless the `.gitignore` already holds it. A local install never writes into a `.gitignore`.
+
+  ```text
+  # >>> procly managed block: local-exclusions >>>
+  /.claude/settings.local.json
+  # <<< procly managed block: local-exclusions <<<
+  ```
+
+- Your Services can be declared in `procly.local.toml` alone, a missing `procly.toml` counts as empty, see [Configuration](configuration.md).
+
+With `--json`, the document has `"local":true` and `"rules":null` when no file is named:
+
+```console
+$ procly agent install --local --json
+{"schema_version":1,"rules":null,"guard":{"file":"/home/me/app/.claude/settings.local.json","outcome":"written"},"off":false,"local":true}
+```
+
+A Guard stays in the settings file that holds it. `procly agent install` run without `--local` after a local install updates the Guard of `.claude/settings.local.json` and writes no `.claude/settings.json`, and `--local` after a plain install keeps the Guard of `.claude/settings.json`. Stderr says so in both cases. To move it, run `procly eject`, then install again. A Guard that left its file, as when `git checkout` gives the settings of the team back, holds no place, and the next install writes it where its flag says.
+
+The Rules block of an instruction file still names only the Services of `procly.toml`, since such a file may be committed. The instructions of the MCP server name the Services of both files.
+
+The local files belong to one Worktree. A new Worktree has no `procly.local.toml` nor `.claude/settings.local.json` until they are copied into it, and `procly worktree init` cannot copy them, since it reads `[worktree] copy` from the configuration of the new Worktree, which `procly.local.toml` is part of. Let the tool that creates your Worktrees copy them, or run `procly agent install --local` again in the new one.
+
 ## The Guard
 
 Claude Code runs `procly guard` before every Bash command of the agent, with the tool call as JSON on its standard input. The Guard reads the command and does one of 2 things:

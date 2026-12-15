@@ -21,7 +21,10 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt as _, tool, tool_han
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::client;
 use crate::lifeline::Lifeline;
+use crate::protocol::{Request, Response};
+use crate::state_dir::StateDir;
 
 /// What `initialize` tells the client about using the tools.
 const INSTRUCTIONS: &str = "Procly supervises the dev processes and containers of a Worktree, so that parallel \
@@ -29,19 +32,24 @@ const INSTRUCTIONS: &str = "Procly supervises the dev processes and containers o
                             its `procly` command and returns the document of `procly <command> --json`. A command \
                             that fails returns a tool error carrying its exit code and its stderr.";
 
+/// The most a client reads of the instructions of a server. Claude Code cuts them at 4,096 characters.
+const MAX_INSTRUCTIONS: usize = 4096;
+
 /// The exit code of a command that failed in Procly itself, reported when the command left no code of its own.
 const EXIT_PROCLY_FAILURE: i32 = crate::EXIT_PROCLY_FAILURE as i32;
 
 /// Starts the server on the standard input and output, and returns when the client closes its input.
 pub(crate) fn serve() -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("cannot locate the procly executable")?;
+    // Before the lifeline, so that a Daemon this starts never sees it, whatever the flags of its descriptors.
+    let instructions = instructions(steering().as_deref());
     let lifeline = Lifeline::open().context("cannot open the lifeline of the commands")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
     let result = runtime.block_on(async {
-        let running = McpServer::new(exe, lifeline)
+        let running = McpServer::new(exe, lifeline, instructions)
             .serve(rmcp::transport::stdio())
             .await
             .context("cannot start the MCP server")?;
@@ -51,6 +59,42 @@ pub(crate) fn serve() -> anyhow::Result<()> {
     // A command still running for a request nobody awaits any more is not worth waiting for.
     runtime.shutdown_background();
     result
+}
+
+/// The Rules block for the Worktree the server starts in, asked of the Daemon, which starts on demand as for any
+/// command when the server starts in a git Repository. `None` when nothing is to be steered there, and when the
+/// Daemon cannot answer: the server still serves its tools, with the generic instructions.
+fn steering() -> Option<Vec<String>> {
+    let state = StateDir::resolve().ok()?;
+    let cwd = std::env::current_dir().ok()?;
+    // Outside a git Repository there is nothing to steer, and no reason to start the Daemon.
+    crate::topology::resolve(&cwd).ok()??;
+    match client::send(&state, &Request::Steering { cwd }) {
+        Ok(Response::Steering { lines }) => lines,
+        _ => None,
+    }
+}
+
+/// The instructions `initialize` hands the client: the Rules block `lines` first when there is one, then how the
+/// tools work. A Rules block that would not fit loses the line naming the Services, which `status` lists anyway.
+fn instructions(lines: Option<&[String]>) -> String {
+    let Some(lines) = lines else {
+        return INSTRUCTIONS.to_owned();
+    };
+    let compose = |lines: &mut dyn Iterator<Item = &String>| {
+        let rules: Vec<&str> = lines.map(String::as_str).collect();
+        format!("{}\n\n{INSTRUCTIONS}", rules.join("\n"))
+    };
+    let whole = compose(&mut lines.iter());
+    if whole.chars().count() <= MAX_INSTRUCTIONS {
+        return whole;
+    }
+    let shorter = compose(&mut lines.iter().filter(|line| !line.starts_with("- The services")));
+    if shorter.chars().count() <= MAX_INSTRUCTIONS {
+        shorter
+    } else {
+        INSTRUCTIONS.to_owned()
+    }
 }
 
 /// The arguments of `procly run`.
@@ -166,14 +210,17 @@ struct DoctorArguments {
 struct McpServer {
     exe: PathBuf,
     lifeline: Arc<Lifeline>,
+    /// What `initialize` tells the client, worked out once when the server starts.
+    instructions: String,
     tool_router: ToolRouter<Self>,
 }
 
 impl McpServer {
-    fn new(exe: PathBuf, lifeline: Lifeline) -> Self {
+    fn new(exe: PathBuf, lifeline: Lifeline, instructions: String) -> Self {
         Self {
             exe,
             lifeline: Arc::new(lifeline),
+            instructions,
             tool_router: Self::tool_router(),
         }
     }
@@ -482,6 +529,51 @@ impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("procly", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(self.instructions.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(services: &str) -> Vec<String> {
+        [
+            "Dev servers, queue workers and containers of this repository run under Procly, so that parallel worktrees \
+             never start the same process twice or fight over a port.",
+            "- Never start a dev server or `docker compose up` yourself. A hook blocks the known commands and names the \
+             Procly command to run instead.",
+            services,
+            "- Start a service with `procly up <service>`.",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect()
+    }
+
+    #[test]
+    fn without_a_rules_block_the_instructions_are_the_generic_ones() {
+        assert_eq!(instructions(None), INSTRUCTIONS);
+    }
+
+    #[test]
+    fn the_rules_block_comes_first_and_the_rule_fits_in_the_first_512_characters() {
+        let text = instructions(Some(&rules("- The services of this repository: `web`.")));
+
+        assert!(text.ends_with(INSTRUCTIONS), "{text}");
+        let start: String = text.chars().take(512).collect();
+        assert!(start.contains("Never start a dev server"), "{start}");
+    }
+
+    #[test]
+    fn a_services_line_too_long_to_fit_is_left_out() {
+        let names: Vec<String> = (0..400).map(|n| format!("`service-{n}`")).collect();
+        let services = format!("- The services of this repository: {}.", names.join(", "));
+
+        let text = instructions(Some(&rules(&services)));
+
+        assert!(text.chars().count() <= MAX_INSTRUCTIONS);
+        assert!(!text.contains("service-1"), "{text}");
+        assert!(text.contains("Never start a dev server"), "{text}");
     }
 }

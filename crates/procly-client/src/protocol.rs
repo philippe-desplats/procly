@@ -85,13 +85,20 @@ pub enum Request {
     /// Code settings.
     AgentInstall {
         cwd: PathBuf,
-        /// The instruction file for the Rules block, inside the Worktree. Without it, `AGENTS.md` or `CLAUDE.md`.
+        /// The instruction file for the Rules block, inside the Worktree. Without it, `AGENTS.md` or `CLAUDE.md`, and
+        /// no instruction file at all with `local`.
         file: Option<PathBuf>,
+        /// A local install, that writes nothing git tracks: the Guard goes into the personal Claude Code settings,
+        /// and the files it writes are excluded from git. False when absent.
+        #[serde(default)]
+        local: bool,
     },
     /// Makes the Guards and Rules blocks of the Repository holding `cwd` stand aside, or stand again with `off` unset.
     Switch { cwd: PathBuf, off: bool },
     /// Asks whether the Guard of the Repository holding `cwd` stands, once it met a command it knows.
     Guard { cwd: PathBuf },
+    /// Asks for the Rules block the MCP server hands an agent as its instructions, for the Worktree holding `cwd`.
+    Steering { cwd: PathBuf },
     /// Stops the Services, Jobs and Isolated containers of the Worktree holding `cwd` and removes what Procly wrote
     /// into that Worktree, apart from the Managed blocks that were edited. What every Worktree shares and what belongs
     /// to another Worktree is left, and reported as spared. With `repository`, it does the same for every Worktree of
@@ -228,6 +235,11 @@ pub enum Response {
         /// none and Procly runs the compose file at its root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compose_file: Option<PathBuf>,
+    },
+    /// The lines of the Rules block for the Worktree asked about, `None` when nothing is to be steered there: outside
+    /// a Repository, in a Repository that is Off, or in a Worktree that declares no Service.
+    Steering {
+        lines: Option<Vec<String>>,
     },
     /// The Worktree, or with `repository` the Repository, is ejected.
     Eject(EjectReport),
@@ -378,10 +390,15 @@ pub struct BlockReport {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct InstallReport {
-    pub rules: BlockReport,
+    /// `None` for a local install that names no instruction file, since the Rules reach the agents through the MCP
+    /// server then.
+    pub rules: Option<BlockReport>,
     pub guard: BlockReport,
     /// Whether the Repository is Off, in which case the Rules block says so.
     pub off: bool,
+    /// Whether the install is local, writing nothing git tracks.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// What `off` and `on` did to the Rules blocks of the Repository.
@@ -403,6 +420,8 @@ pub enum Written {
     Guard,
     /// The Managed block excluding the generated files from git.
     Exclusions,
+    /// The Managed block excluding the files of a local install from git.
+    LocalExclusions,
     /// The Env file of a Worktree.
     EnvFile,
     /// The Managed block of the Worktrunk config that runs `worktree init` and `worktree release`.
@@ -416,6 +435,7 @@ impl Written {
             Self::Rules => "rules",
             Self::Guard => "guard",
             Self::Exclusions => "exclusions",
+            Self::LocalExclusions => "local exclusions",
             Self::EnvFile => "env file",
             Self::WorktrunkHooks => "worktrunk hooks",
         }

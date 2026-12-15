@@ -336,8 +336,16 @@ pub(crate) fn guard(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -
     let Some(worktree) = worktree else {
         return Check::skipped(GUARD, unplaced);
     };
-    let file = worktree.join(agent::SETTINGS);
-    let standing = hook::standing(&ManagedBlocks::new(state.managed_blocks()), &file);
+    let managed = ManagedBlocks::new(state.managed_blocks());
+    // The personal settings when a local install put the Guard there, the settings of the Repository otherwise. A
+    // settings file that cannot be read is reported by the check of the settings of the Repository.
+    let file = agent::checked_guard_file(&managed, worktree).unwrap_or_else(|_| worktree.join(agent::SETTINGS));
+    let standing = hook::standing(&managed, &file);
+    let fix = if file.ends_with(agent::SETTINGS_LOCAL) {
+        "procly agent install --local"
+    } else {
+        "procly agent install"
+    };
     let file = file.display();
     from_standing(
         GUARD,
@@ -351,7 +359,7 @@ pub(crate) fn guard(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -
                  restore the hook group running `{}` by hand",
                 hook::COMMAND
             ),
-            fix: "procly agent install",
+            fix,
         },
     )
 }

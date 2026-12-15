@@ -995,3 +995,241 @@ fn the_guard_sends_a_compose_command_on_the_declared_compose_file_to_procly_up_a
         );
     }
 }
+
+/// `git status --porcelain` of `dir`, run as the tests run git, so that only changes git sees are listed.
+fn git_status(dir: &Path) -> String {
+    let mut command = std::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).expect("git prints UTF-8")
+}
+
+/// A Repository whose team versions an `AGENTS.md` and no Procly file, where one developer declares a Service in
+/// `procly.local.toml` alone.
+fn repository_used_by_one_developer(procly: &Procly) -> PathBuf {
+    let main = git_repository(procly.scratch(), "shared");
+    write(&main.join("AGENTS.md"), "# Shared\n\nBuild with make.\n");
+    common::git(&main, &["add", "AGENTS.md"]);
+    common::git(&main, &["commit", "--quiet", "--message", "agents"]);
+    write(
+        &main.join("procly.local.toml"),
+        "[services.web]\nrun = \"npm run dev\"\n",
+    );
+    main
+}
+
+fn local_settings(dir: &Path) -> serde_json::Value {
+    serde_json::from_str(&read(&dir.join(".claude/settings.local.json"))).expect("the settings are JSON")
+}
+
+fn exclude_file(main: &Path) -> String {
+    read(&main.join(".git/info/exclude"))
+}
+
+#[test]
+fn a_local_install_writes_the_guard_into_the_personal_settings_and_nothing_git_tracks() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    let agents = read(&main.join("AGENTS.md"));
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--json"]);
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert_eq!(report["local"], true, "{report}");
+    assert_eq!(report["rules"], serde_json::Value::Null, "{report}");
+    assert_eq!(report["guard"]["outcome"], "written", "{report}");
+    assert_eq!(
+        local_settings(&main)["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "procly guard"
+    );
+    assert!(!main.join(".claude/settings.json").exists());
+    assert_eq!(read(&main.join("AGENTS.md")), agents);
+    let exclude = exclude_file(&main);
+    assert!(exclude.contains("/.claude/settings.local.json"), "{exclude}");
+    assert!(exclude.contains("/procly.local.toml"), "{exclude}");
+    assert_eq!(git_status(&main), "", "git sees no change");
+
+    let second = procly.procly_in(&main, &["agent", "install", "--local"]);
+
+    assert_success(&second);
+    assert_eq!(
+        stdout(&second).trim(),
+        format!("guard {} unchanged", main.join(".claude/settings.local.json").display())
+    );
+    assert_eq!(exclude_file(&main), exclude);
+}
+
+#[test]
+fn a_local_install_writes_the_rules_block_into_the_file_it_names_and_excludes_it() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--file", "CLAUDE.local.md"]);
+
+    assert_success(&output);
+    assert!(rules_block(&read(&main.join("CLAUDE.local.md"))).contains("`procly up <service>`"));
+    assert!(
+        exclude_file(&main).contains("/CLAUDE.local.md"),
+        "{}",
+        exclude_file(&main)
+    );
+    assert_eq!(git_status(&main), "", "git sees no change");
+
+    // A later install that names no file keeps the file excluded.
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+    assert!(
+        exclude_file(&main).contains("/CLAUDE.local.md"),
+        "{}",
+        exclude_file(&main)
+    );
+}
+
+#[test]
+fn an_install_without_local_leaves_the_guard_in_the_personal_settings() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+    let personal = read(&main.join(".claude/settings.local.json"));
+
+    let output = procly.procly_in(&main, &["agent", "install", "--json"]);
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert_eq!(report["guard"]["outcome"], "unchanged", "{report}");
+    assert!(
+        report["guard"]["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with(".claude/settings.local.json")),
+        "{report}"
+    );
+    assert!(!main.join(".claude/settings.json").exists());
+    assert_eq!(read(&main.join(".claude/settings.local.json")), personal);
+    assert!(stderr(&output).contains("the Guard stays in"), "{}", stderr(&output));
+}
+
+#[test]
+fn an_edited_guard_in_the_personal_settings_is_left_as_it_is() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+    write(
+        &main.join(".claude/settings.local.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"procly guard"}]}]}}"#,
+    );
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local"]);
+
+    assert_success(&output);
+    assert!(stdout(&output).contains("edited"), "{}", stdout(&output));
+    assert_eq!(local_settings(&main)["hooks"]["PreToolUse"][0]["matcher"], "Bash|Edit");
+}
+
+#[test]
+fn eject_takes_out_the_guard_and_the_exclusions_of_a_local_install() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+
+    let output = procly.procly_in(&main, &["eject"]);
+
+    assert_success(&output);
+    assert!(
+        !main.join(".claude/settings.local.json").exists(),
+        "{}",
+        stdout(&output)
+    );
+    let exclude = exclude_file(&main);
+    assert!(!exclude.contains("procly managed block: local-exclusions"), "{exclude}");
+    assert!(!exclude.contains("/.claude/settings.local.json"), "{exclude}");
+}
+
+#[test]
+fn eject_of_the_repository_takes_out_the_local_exclusions_shared_by_its_worktrees() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    let other = git_worktree_add(&main, "shared-feature");
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+
+    assert_success(&procly.procly_in(&other, &["eject"]));
+    assert!(
+        exclude_file(&main).contains("procly managed block: local-exclusions"),
+        "another Worktree still shares the exclude file"
+    );
+
+    assert_success(&procly.procly_in(&other, &["eject", "--repository"]));
+    assert!(!exclude_file(&main).contains("procly managed block: local-exclusions"));
+    assert!(!main.join(".claude/settings.local.json").exists());
+}
+
+#[test]
+fn a_local_install_keeps_a_guard_the_settings_of_the_repository_already_hold() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    let shared = read(&main.join(".claude/settings.json"));
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local"]);
+
+    assert_success(&output);
+    assert_eq!(read(&main.join(".claude/settings.json")), shared);
+    assert!(!main.join(".claude/settings.local.json").exists());
+    assert!(stderr(&output).contains("the Guard stays in"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_local_install_after_the_shared_settings_were_checked_out_writes_the_personal_settings() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    // The developer gives the settings of the team back, as `git checkout` would: Procly's record of them remains.
+    fs::remove_file(main.join(".claude/settings.json")).expect("remove the settings");
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local"]);
+
+    assert_success(&output);
+    assert!(!main.join(".claude/settings.json").exists(), "{}", stderr(&output));
+    assert_eq!(
+        local_settings(&main)["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "procly guard"
+    );
+}
+
+#[test]
+fn a_local_install_refuses_an_instruction_file_git_tracks() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    let agents = read(&main.join("AGENTS.md"));
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--file", "AGENTS.md"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    assert!(stderr(&output).contains("is tracked by git"), "{}", stderr(&output));
+    assert_eq!(read(&main.join("AGENTS.md")), agents);
+}
+
+#[test]
+fn a_local_install_leaves_a_gitignore_that_holds_the_exclusions_as_it_is() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    let gitignore =
+        "# >>> procly managed block: exclusions >>>\n/.env.procly\n# <<< procly managed block: exclusions <<<\n";
+    write(&main.join(".gitignore"), gitignore);
+    common::git(&main, &["add", ".gitignore"]);
+    common::git(&main, &["commit", "--quiet", "--message", "ignore"]);
+
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local"]));
+
+    assert_eq!(read(&main.join(".gitignore")), gitignore);
+}

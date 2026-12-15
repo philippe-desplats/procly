@@ -27,6 +27,8 @@ struct McpServer {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     next_id: u64,
+    /// The instructions the server gave in its answer to `initialize`, empty when it gave none.
+    instructions: String,
 }
 
 impl McpServer {
@@ -60,6 +62,7 @@ impl McpServer {
             stdin: Some(stdin),
             lines,
             next_id: 1,
+            instructions: String::new(),
         };
         let initialized = server.request(
             "initialize",
@@ -70,6 +73,10 @@ impl McpServer {
             }),
         );
         assert!(initialized.get("result").is_some(), "initialize failed: {initialized}");
+        initialized["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .clone_into(&mut server.instructions);
         server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }
@@ -1161,4 +1168,61 @@ fn a_process_started_by_a_command_of_the_server_is_not_stopped_by_an_unrelated_p
         "0",
         "`procly wait` was stopped by a pipe that is not the lifeline"
     );
+}
+
+#[test]
+fn the_instructions_name_the_services_of_the_worktree_the_server_starts_in() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    fs::write(
+        main.join("procly.local.toml"),
+        "[services.web]\nrun = \"npm run dev\"\n",
+    )
+    .expect("write the config");
+
+    let server = McpServer::start_in(&procly, &main);
+
+    assert!(
+        server.instructions.contains("Never start a dev server"),
+        "{}",
+        server.instructions
+    );
+    assert!(server.instructions.contains("`web`"), "{}", server.instructions);
+    let start: String = server.instructions.chars().take(512).collect();
+    assert!(start.contains("Never start a dev server"), "{start}");
+}
+
+#[test]
+fn the_instructions_steer_nothing_outside_a_repository_and_in_one_that_is_off() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    fs::write(main.join("procly.toml"), "[services.web]\nrun = \"npm run dev\"\n").expect("write the config");
+    let outside = procly.scratch().join("outside");
+    fs::create_dir_all(&outside).expect("create the directory");
+
+    let elsewhere = McpServer::start_in(&procly, &outside);
+    assert!(
+        !elsewhere.instructions.contains("Never start"),
+        "{}",
+        elsewhere.instructions
+    );
+    assert!(
+        elsewhere.instructions.contains("Each tool takes the arguments"),
+        "{}",
+        elsewhere.instructions
+    );
+
+    assert_success(&procly.procly_in(&main, &["off"]));
+    let off = McpServer::start_in(&procly, &main);
+    assert!(!off.instructions.contains("Never start"), "{}", off.instructions);
+}
+
+#[test]
+fn the_instructions_steer_nothing_in_a_repository_without_procly() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+
+    let server = McpServer::start_in(&procly, &main);
+
+    assert!(!server.instructions.contains("Never start"), "{}", server.instructions);
 }

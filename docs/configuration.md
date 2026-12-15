@@ -754,6 +754,8 @@ The first `procly up` of a Worktree adds `.env.procly` and `procly.local.toml` t
 
 The rest of the file is kept byte for byte, and writing the block again changes nothing. Procly records the fingerprint of the content it wrote in `managed-blocks.json` of the state directory. A block whose content no longer matches was edited by you: it is left as it is and the Daemon log says so.
 
+`procly agent install --local` writes this block too, and a second one for the files of a local install, see [A local install](agents.md#a-local-install).
+
 `procly up --gitignore` writes the block to the `.gitignore` of the Worktree instead, a file git tracks, for a team that prefers it. A later `procly up` without the flag keeps using the `.gitignore` while it holds the block, so the lines never end up in both files. The block in the exclude file is not removed by `--gitignore`, it is harmless.
 
 ## `[services.<name>.health]`
