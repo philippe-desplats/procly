@@ -23,13 +23,20 @@ use super::record::ServiceDocument;
 use super::resource::ResourceDocument;
 use super::store::{self, StoreError};
 use super::{Registry, agent, blocking, expected, foreign, gc, portless, worktrunk};
-use crate::protocol::{Check, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState};
+use crate::protocol::{Check, CheckStatus, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState};
 use crate::state_dir::StateDir;
+use crate::{printable, topology};
 
 /// The check of the state documents.
 pub(crate) const STATE_DOCUMENTS: &str = "state_documents";
 /// The check of the Guard in the Worktree.
 pub(crate) const GUARD: &str = "guard";
+/// The check of the Guard of Codex in the Worktree.
+pub(crate) const GUARD_CODEX: &str = "guard_codex";
+/// The check of the Guard of Cursor in the Worktree.
+pub(crate) const GUARD_CURSOR: &str = "guard_cursor";
+/// Overrides the directory of the configuration of Codex, as Codex itself reads it.
+const CODEX_HOME_ENV: &str = "CODEX_HOME";
 /// The check of the `portless` executable.
 pub(crate) const PORTLESS: &str = "portless";
 /// The check of the Worktrunk hooks in the Worktree.
@@ -361,6 +368,111 @@ pub(crate) fn guard(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -
             ),
             fix,
         },
+    )
+}
+
+/// Whether the Guard of Codex in the Worktree `worktree` is in place as Procly recorded it, and whether Codex trusts
+/// the Worktree, since Codex loads the hooks of a project only when it does. `unplaced` says why there is no Worktree
+/// when there is none.
+pub(crate) fn guard_codex(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -> Check {
+    let Some(worktree) = worktree else {
+        return Check::skipped(GUARD_CODEX, unplaced);
+    };
+    let check = agent_guard(
+        state,
+        worktree,
+        GUARD_CODEX,
+        hook::CODEX_HOOKS,
+        "procly agent install --agent codex",
+    );
+    if check.status != CheckStatus::Passed {
+        return check;
+    }
+    match codex_trusts(worktree) {
+        Some(false) => Check::warning(
+            GUARD_CODEX,
+            format!(
+                "{}, but Codex does not trust {}, and it loads the hooks of a trusted project only. Trust the \
+                 project when Codex asks, then approve the Guard in /hooks",
+                check.message,
+                printable::path_line(worktree)
+            ),
+            None,
+        ),
+        _ => Check::passed(
+            GUARD_CODEX,
+            format!("{}, Codex runs it once you approve it in /hooks", check.message),
+        ),
+    }
+}
+
+/// Whether the Guard of Cursor in the Worktree `worktree` is in place as Procly recorded it. `unplaced` says why
+/// there is no Worktree when there is none.
+pub(crate) fn guard_cursor(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -> Check {
+    let Some(worktree) = worktree else {
+        return Check::skipped(GUARD_CURSOR, unplaced);
+    };
+    agent_guard(
+        state,
+        worktree,
+        GUARD_CURSOR,
+        hook::CURSOR_HOOKS,
+        "procly agent install --agent cursor",
+    )
+}
+
+/// The check `name` of the Guard of an agent in its hooks file `hooks`, relative to the Worktree `worktree`, with `fix`
+/// as the command that writes it again.
+fn agent_guard(state: &StateDir, worktree: &Path, name: &'static str, hooks: &str, fix: &'static str) -> Check {
+    let file = worktree.join(hooks);
+    let standing = hook::standing(&ManagedBlocks::new(state.managed_blocks()), &file);
+    let command = hook::command(hook::agent_of(&file));
+    let file = printable::path_line(&file);
+    from_standing(
+        name,
+        standing,
+        &Messages {
+            intact: format!("{file} registers the Guard as Procly wrote it"),
+            absent: format!("{file} holds no Guard, `{fix}` writes it if you want this agent steered"),
+            missing: format!("{file} no longer registers the Guard Procly wrote"),
+            edited: format!(
+                "the Guard in {file} is not the one Procly recorded, `procly agent install` leaves it as it is, \
+                 restore the hook running `{command}` by hand"
+            ),
+            fix,
+        },
+    )
+}
+
+/// Whether the configuration of Codex marks the Worktree `worktree`, or the Main worktree of its Repository, as
+/// trusted, `None` when it cannot be read. Codex records the trust of a project as `trust_level = "trusted"` in the
+/// table of its path under `projects`.
+fn codex_trusts(worktree: &Path) -> Option<bool> {
+    let home = std::env::var_os(CODEX_HOME_ENV)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))?;
+    let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
+    let config: toml::Table = text.parse().ok()?;
+    let projects = config.get("projects").and_then(toml::Value::as_table)?;
+    let trusted = |path: &Path| {
+        projects
+            .get(&*path.to_string_lossy())
+            .and_then(|project| project.get("trust_level"))
+            .and_then(toml::Value::as_str)
+            == Some("trusted")
+    };
+    // Codex may record the trust of a linked Worktree under the Main worktree of its Repository.
+    let main = topology::resolve(worktree)
+        .ok()
+        .flatten()
+        .and_then(|topology| topology::worktrees(&topology.git_common_dir).ok())
+        .and_then(|worktrees| worktrees.into_iter().find(|worktree| worktree.main))
+        .map(|main| main.path);
+    Some(
+        trusted(worktree)
+            || worktree.canonicalize().is_ok_and(|canonical| trusted(&canonical))
+            || main.is_some_and(|main| trusted(&main)),
     )
 }
 

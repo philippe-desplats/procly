@@ -29,7 +29,7 @@ use super::managed::{self, ManagedBlocks, ManagedError, Removal};
 use super::{Registry, failure, requester, worktrunk};
 use crate::config;
 use crate::envfile;
-use crate::protocol::{EjectReport, Left, Removed, Response, Spared, Stopped, StoppedJob, Written};
+use crate::protocol::{Agent, EjectReport, Left, Removed, Response, Spared, Stopped, StoppedJob, Written};
 use crate::topology::{self, Topology, TopologyError, Worktree};
 
 /// How far an eject reaches.
@@ -340,7 +340,12 @@ impl Block {
     fn defaults(self, worktree: &Path, git_common_dir: &Path) -> Vec<PathBuf> {
         match self {
             Self::Rules => INSTRUCTION_FILES.iter().map(|name| worktree.join(name)).collect(),
-            Self::Guard => vec![worktree.join(SETTINGS), worktree.join(SETTINGS_LOCAL)],
+            Self::Guard => vec![
+                worktree.join(SETTINGS),
+                worktree.join(SETTINGS_LOCAL),
+                worktree.join(hook::CODEX_HOOKS),
+                worktree.join(hook::CURSOR_HOOKS),
+            ],
             Self::WorktrunkHooks => vec![worktree.join(worktrunk::CONFIG)],
             Self::LocalExclusions => vec![git_common_dir.join(EXCLUDE_FILE)],
             Self::Exclusions => vec![worktree.join(GITIGNORE_FILE), git_common_dir.join(EXCLUDE_FILE)],
@@ -674,12 +679,23 @@ fn undo(item: &Left) -> String {
              wherever it sits."
             )
         }
-        Written::Guard => format!(
-            "the Guard. It is the hook of `hooks.PreToolUse` whose command is `{}`. Delete that hook, and its group \
-             when it holds nothing else, then delete `hooks.PreToolUse` and `hooks` if they end up empty. Keep every \
-             other hook and setting.",
-            hook::COMMAND
-        ),
+        Written::Guard => {
+            let agent = hook::agent_of(&item.file);
+            let event = hook::event(agent);
+            let command = hook::command(agent);
+            match agent {
+                Agent::Claude | Agent::Codex => format!(
+                    "the Guard. It is the hook of `hooks.{event}` whose command is `{command}`. Delete that hook, and \
+                     its group when it holds nothing else, then delete `hooks.{event}` and `hooks` if they end up \
+                     empty. Keep every other hook and setting."
+                ),
+                Agent::Cursor => format!(
+                    "the Guard. It is the entry of `hooks.{event}` whose command is `{command}`. Delete that entry, \
+                     then delete `hooks.{event}` and `hooks` if they end up empty. Procly added `\"version\": 1` when \
+                     the file had no version, delete it too if you did not have it. Keep every other hook."
+                ),
+            }
+        }
         Written::Exclusions => {
             let (open, close) = markers(EXCLUSIONS);
             let [env_file, local_file] = exclusion_lines();

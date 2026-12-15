@@ -3,7 +3,7 @@
 Three things point a coding agent at Procly, and none of them happens unless you ask for it (ADR 0008):
 
 - the Rules block, a few lines in the project's instruction file telling agents to run `procly up` instead of starting servers themselves,
-- the Guard, a Claude Code hook that blocks the dev-server and compose commands Procly runs instead, and answers with the Procly command to run,
+- the Guard, a hook of Claude Code, Codex or Cursor that blocks the dev-server and compose commands Procly runs instead, and answers with the Procly command to run,
 - `procly off`, which makes both stand aside for a Repository without removing anything.
 
 ```console
@@ -28,10 +28,10 @@ $ procly on --json
 
 ## `procly agent install`
 
-It runs in the Worktree holding the current directory and writes 2 things, both inside that Worktree. Commit them like any other file, so that every Worktree of the Repository gets them.
+It runs in the Worktree holding the current directory and writes the Rules block and the Guards, all inside that Worktree. Commit them like any other file, so that every Worktree of the Repository gets them.
 
 1. The Rules block goes into `AGENTS.md`, or into `CLAUDE.md` when that is the only instruction file you have. When there is neither, it creates `AGENTS.md`. Pass `--file <path>` to name another file. The file must sit inside the Worktree, and a path that resolves outside it, through `..` or a symlink, is refused. Procly never writes into a global instruction file such as `~/.claude/CLAUDE.md`.
-2. The Guard goes into `.claude/settings.json`, as a `PreToolUse` hook group on the `Bash` tool whose command is `procly guard`. That hook group is all Procly adds: the rest of the file keeps its keys and values in the same order. Of its layout, Procly keeps the indentation of one level, tabs or spaces, and whether the file ends with a line break, then writes the whole file back one value per line at that indentation. A file already laid out that way, as most editors and Claude Code write it, gets a diff of the lines of the group plus a comma after the entry before it. An array or an object you wrote on one line is unfolded over several lines, and spacing inside a line, such as `"a":1`, becomes `"a": 1`. A file with no indented line gets two spaces and a final line break.
+2. The Guard of Claude Code goes into `.claude/settings.json`, and with `--agent` the Guards of [Codex and Cursor](#codex-and-cursor) into their hooks files. The one of Claude Code is a `PreToolUse` hook group on the `Bash` tool whose command is `procly guard`. That hook group is all Procly adds: the rest of the file keeps its keys and values in the same order. Of its layout, Procly keeps the indentation of one level, tabs or spaces, and whether the file ends with a line break, then writes the whole file back one value per line at that indentation. A file already laid out that way, as most editors and Claude Code write it, gets a diff of the lines of the group plus a comma after the entry before it. An array or an object you wrote on one line is unfolded over several lines, and spacing inside a line, such as `"a":1`, becomes `"a": 1`. A file with no indented line gets two spaces and a final line break.
 
 The Rules block is a Managed block. In Markdown its markers are HTML comments, so the instruction file renders as before:
 
@@ -55,6 +55,40 @@ The names are read when `procly agent install` runs. After you declare, rename o
 Running the command again changes nothing when the blocks are intact. Procly records the fingerprint of what it wrote, so it can tell a block it wrote from one you edited. A block you edited is left as it is, `edited` is printed on stdout in place of `written`, and a note goes to stderr. Delete the edited block and run the command again to get the current one.
 
 A settings file that is not JSON stops the command before anything is written, with its path on stderr.
+
+## Codex and Cursor
+
+`--agent` names the agents to install the Guard for, `claude`, `codex` or `cursor`, repeated for several. Without it, the Guard goes to Claude Code alone, as it always did. Naming Codex or Cursor alone leaves the Claude Code settings untouched.
+
+```console
+$ procly agent install --agent claude --agent codex --agent cursor
+rules /home/me/app/AGENTS.md written
+guard /home/me/app/.claude/settings.json written
+guard /home/me/app/.codex/hooks.json written
+guard /home/me/app/.cursor/hooks.json written
+```
+
+| Agent | File | What Procly adds | Its command |
+| --- | --- | --- | --- |
+| Claude Code | `.claude/settings.json` | a `PreToolUse` group with the matcher `Bash` | `procly guard` |
+| Codex | `.codex/hooks.json` | a `PreToolUse` group with the matcher `^Bash$`, which Codex reads as a regular expression | `procly guard` |
+| Cursor | `.cursor/hooks.json` | a `beforeShellExecution` entry, and `"version": 1` when the file has no version | `procly guard --agent cursor \|\| echo '{"permission":"allow"}'` |
+
+Each file keeps everything else it holds, as the Claude Code settings do, and each Guard is recorded on its own, so that `eject` and `doctor` treat them alike. Eject also takes out the version Procly gave a Cursor file that had none.
+
+The commands are chosen so that a teammate whose Procly is older still gets through. Codex sends the tool call Claude Code sends and reads the same answer, so its Guard is the plain `procly guard`, which every release answers, and `procly guard --agent codex` does the same. A Procly that does not know `--agent` exits with 2, which Cursor reads as a refusal, so the Guard of Cursor falls back on an allow through its shell when the command fails, also when `procly` is not installed.
+
+- Codex loads the hooks of a project only once it trusts the project, and asks you to approve each new or changed hook in `/hooks` before it runs it. Approve the Guard once after the install. `procly doctor` warns when the configuration of Codex does not mark the Worktree as trusted.
+- Cursor reads the answer of a hook as JSON, and blocks the command on any other answer. The Guard of Cursor therefore prints `{"permission":"allow"}` for every command it lets through, where the 2 others print nothing.
+
+With `--json`, `guards` lists the Guard of each agent installed, and `guard` keeps the one of Claude Code, `null` when `--agent` leaves Claude Code out:
+
+```console
+$ procly agent install --agent cursor --json
+{"schema_version":1,"rules":{"file":"/home/me/app/AGENTS.md","outcome":"unchanged"},"guard":null,"guards":[{"agent":"cursor","file":"/home/me/app/.cursor/hooks.json","outcome":"written"}],"off":false,"local":false}
+```
+
+With `--local`, the hooks file of Codex or Cursor is excluded from git like the personal settings of Claude Code, and one that git already tracks is refused with exit code 125, since a local install writes nothing git tracks.
 
 ## A local install
 
@@ -92,10 +126,10 @@ The local files belong to one Worktree. A new Worktree has no `procly.local.toml
 
 ## The Guard
 
-Claude Code runs `procly guard` before every Bash command of the agent, with the tool call as JSON on its standard input. The Guard reads the command and does one of 2 things:
+Claude Code and Codex run the Guard before every Bash command of the agent, with the tool call as JSON on its standard input, and Cursor before every shell command, with the command and its directory. The Guard reads the command and does one of 2 things:
 
-- It lets the command through by printing nothing and exiting with 0. This is what happens to every command it does not recognize, without asking the Daemon, so the hook costs nothing on `ls` or `git status`.
-- For a recognized command, while the Repository is not off, it denies the call with a reason Claude Code hands to the agent:
+- It lets the command through by printing nothing, or `{"permission":"allow"}` for Cursor, and exiting with 0. This is what happens to every command it does not recognize, without asking the Daemon, so the hook costs nothing on `ls` or `git status`.
+- For a recognized command, while the Repository is not off, it denies the call with a reason the agent is handed, as `permissionDecisionReason` for Claude Code and Codex, as `agent_message` and `user_message` for Cursor:
 
   ```text
   `npm run dev` starts a dev server. This repository runs its dev servers through Procly, so that
@@ -113,7 +147,7 @@ The Procly command in the answer is the equivalent of the blocked one, found in 
 3. For the dev script of a whole Repository, `npm start`, `pnpm dev` or `turbo run dev` with no option narrowing it to one package, such as `--filter web` or `--filter=web`, run where the root of the Worktree is, whether the agent is there already or a `cd` brings the command back to it, `procly up`, which starts every Service no Group covers.
 4. Otherwise `procly up <service>`, the agent picking among the declared Services the answer lists.
 
-The Guard never breaks the agent. It exits with 0 whatever happens, and lets the command through when it cannot judge it, when the Daemon cannot answer, when the input is not a Bash tool call, and when the directory is not in a git Repository. Only Claude Code is covered. The hooks of other agents are not verified yet.
+The Guard never breaks the agent. It exits with 0 whatever happens, and lets the command through when it cannot judge it, when the Daemon cannot answer, when the input is not a Bash tool call, and when the directory is not in a git Repository. Claude Code, Codex and Cursor are covered. The inputs of Codex and Cursor follow their documentation, and have not been recorded from a running agent yet.
 
 ### Recognized commands
 

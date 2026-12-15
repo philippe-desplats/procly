@@ -12,7 +12,9 @@ use super::hook::{self, HookError, Standing};
 use super::managed::{Content, ManagedBlocks, ManagedError, Outcome};
 use super::store::StoreError;
 use super::{Registry, blocking, read_config};
-use crate::protocol::{BlockOutcome, BlockReport, GuardService, InstallReport, Request, Response, SwitchReport};
+use crate::protocol::{
+    Agent, BlockOutcome, BlockReport, GuardReport, GuardService, InstallReport, Request, Response, SwitchReport,
+};
 use crate::topology::{self, Topology, TopologyError};
 use crate::{config, printable};
 
@@ -72,9 +74,12 @@ impl From<Outcome> for BlockOutcome {
 pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Response {
     let registry = Arc::clone(registry);
     let work = move || match request {
-        Request::AgentInstall { cwd, file, local } => {
-            install(&registry, &cwd, file.as_deref(), local).map(Response::AgentInstall)
-        }
+        Request::AgentInstall {
+            cwd,
+            file,
+            local,
+            agents,
+        } => install(&registry, &cwd, file.as_deref(), local, &agents).map(Response::AgentInstall),
         Request::Switch { cwd, off } => switch(&registry, &cwd, off).map(Response::Switched),
         Request::Guard { cwd } => guard(&registry, &cwd),
         Request::Steering { cwd } => Ok(Response::Steering {
@@ -212,6 +217,7 @@ pub(super) fn install(
     cwd: &Path,
     file: Option<&Path>,
     local: bool,
+    agents: &[Agent],
 ) -> Result<InstallReport, AgentError> {
     let _installing = registry
         .agent
@@ -225,21 +231,48 @@ pub(super) fn install(
     };
     let off = registry.offs.is_off(&topology.git_common_dir)?;
 
-    // The settings first, since a file that is not JSON is the likelier failure and nothing is written then.
-    // The CLI tells the developer when the Guard stays where it was, from the file it gets back.
-    let settings = contained(worktree, &guard_file(&registry.managed, worktree, local)?)?;
+    // The file of each Guard, read before anything is written, since a file that is not JSON is the likelier failure
+    // and nothing is written then. The CLI tells the developer when the Guard of Claude Code stays where it was, from
+    // the file it gets back.
+    let mut guards = Vec::new();
+    for agent in asked(agents) {
+        let file = match agent {
+            Agent::Claude => guard_file(&registry.managed, worktree, local)?,
+            Agent::Codex => worktree.join(hook::CODEX_HOOKS),
+            Agent::Cursor => worktree.join(hook::CURSOR_HOOKS),
+        };
+        let file = contained(worktree, &file)?;
+        hook::check(&file)?;
+        guards.push((agent, file));
+    }
     if local {
         let mut added = Vec::new();
-        if settings.ends_with(SETTINGS_LOCAL) {
-            added.push(environment::local_settings_line());
+        for (agent, file) in &guards {
+            match agent {
+                Agent::Claude if file.ends_with(SETTINGS_LOCAL) => added.push(environment::local_settings_line()),
+                // The settings of the Repository, which hold a Guard Procly leaves where it is.
+                Agent::Claude => {}
+                // The hooks file of the agent, which the team must not version already, unless it holds a Guard
+                // already, which Procly leaves where it is as it does for Claude Code.
+                Agent::Codex | Agent::Cursor if holds_guard(hook::standing(&registry.managed, file)?) => {}
+                Agent::Codex | Agent::Cursor => added.push(local_pattern(worktree, file)?),
+            }
         }
         if let Some(instructions) = &instructions {
             added.push(local_pattern(worktree, instructions)?);
         }
-        // Before the Guard and the Rules, so that what they write never shows in `git status`, even for a moment.
+        // Before the Guards and the Rules, so that what they write never shows in `git status`, even for a moment.
         exclude_local(registry, &topology, &added)?;
     }
-    let guard = hook::install(&registry.managed, &settings)?;
+    let mut reports = Vec::new();
+    for (agent, file) in guards {
+        let outcome = hook::install(&registry.managed, &file)?;
+        reports.push(GuardReport {
+            agent,
+            file,
+            outcome: outcome.into(),
+        });
+    }
     let rules = match instructions {
         None => None,
         Some(instructions) => {
@@ -253,15 +286,32 @@ pub(super) fn install(
             })
         }
     };
+    let guard = reports
+        .iter()
+        .find(|report| report.agent == Agent::Claude)
+        .map(|report| BlockReport {
+            file: report.file.clone(),
+            outcome: report.outcome,
+        });
     Ok(InstallReport {
         rules,
-        guard: BlockReport {
-            file: settings,
-            outcome: guard.into(),
-        },
+        guard,
+        guards: reports,
         off,
         local,
     })
+}
+
+/// The agents an install equips, each once and in a fixed order: Claude Code alone when none is named.
+fn asked(agents: &[Agent]) -> Vec<Agent> {
+    let mut asked: Vec<Agent> = if agents.is_empty() {
+        vec![Agent::Claude]
+    } else {
+        agents.to_vec()
+    };
+    asked.sort_unstable();
+    asked.dedup();
+    asked
 }
 
 /// The settings file of the Worktree `worktree` the Guard belongs in. A Guard the settings hold stays in its file,

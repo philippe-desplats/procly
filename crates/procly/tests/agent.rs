@@ -1233,3 +1233,280 @@ fn a_local_install_leaves_a_gitignore_that_holds_the_exclusions_as_it_is() {
 
     assert_eq!(read(&main.join(".gitignore")), gitignore);
 }
+
+/// `procly guard --agent <agent>` reading `input`, run from `dir`.
+fn guard_of(procly: &Procly, agent: &str, dir: &Path, input: &serde_json::Value) -> Output {
+    let mut child = procly
+        .command()
+        .current_dir(dir)
+        .args(["guard", "--agent", agent])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("procly guard runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.to_string().as_bytes())
+        .expect("write the call");
+    child.wait_with_output().expect("procly guard ends")
+}
+
+/// The answer of the Guard of Cursor to `command` run from `dir`.
+fn cursor_answer(procly: &Procly, dir: &Path, command: &str) -> serde_json::Value {
+    let output = guard_of(
+        procly,
+        "cursor",
+        dir,
+        &serde_json::json!({ "hook_event_name": "beforeShellExecution", "command": command, "cwd": dir }),
+    );
+    assert_success(&output);
+    serde_json::from_str(&stdout(&output)).expect("the Guard of Cursor always answers in JSON")
+}
+
+#[test]
+fn the_guard_of_cursor_denies_a_dev_command_and_allows_the_rest_in_json() {
+    let procly = Procly::new();
+    let main = repository_with_services(&procly);
+
+    let denied = cursor_answer(&procly, &main, "npm run dev");
+    assert_eq!(denied["permission"], "deny", "{denied}");
+    assert!(
+        denied["agent_message"]
+            .as_str()
+            .is_some_and(|text| text.contains("Run `procly up web`")),
+        "{denied}"
+    );
+    assert_eq!(denied["user_message"], denied["agent_message"]);
+
+    assert_eq!(
+        cursor_answer(&procly, &main, "ls -la"),
+        serde_json::json!({ "permission": "allow" })
+    );
+
+    assert_success(&procly.procly_in(&main, &["off"]));
+    assert_eq!(
+        cursor_answer(&procly, &main, "npm run dev"),
+        serde_json::json!({ "permission": "allow" })
+    );
+
+    let garbage = guard_of(&procly, "cursor", &main, &serde_json::json!("not a call"));
+    assert_success(&garbage);
+    assert_eq!(stdout(&garbage).trim(), r#"{"permission":"allow"}"#);
+}
+
+#[test]
+fn the_guard_of_codex_denies_a_dev_command_as_claude_code_does() {
+    let procly = Procly::new();
+    let main = repository_with_services(&procly);
+    let call = |command: &str| {
+        serde_json::json!({
+            "session_id": "s",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "t",
+            "tool_input": { "command": command },
+            "cwd": main,
+        })
+    };
+
+    let reason = denial(&guard_of(&procly, "codex", &main, &call("npm run dev"))).expect("denied");
+    assert!(reason.contains("Run `procly up web`"), "{reason}");
+    assert_eq!(denial(&guard_of(&procly, "codex", &main, &call("ls"))), None);
+}
+
+#[test]
+fn an_install_for_codex_and_cursor_writes_their_hooks_files_and_leaves_claude_code_alone() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+
+    let output = procly.procly_in(
+        &main,
+        &["agent", "install", "--agent", "codex", "--agent", "cursor", "--json"],
+    );
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert_eq!(report["guard"], serde_json::Value::Null, "{report}");
+    let agents: Vec<&str> = report["guards"]
+        .as_array()
+        .expect("guards is a list")
+        .iter()
+        .map(|guard| guard["agent"].as_str().expect("an agent"))
+        .collect();
+    assert_eq!(agents, ["codex", "cursor"]);
+    assert!(!main.join(".claude/settings.json").exists());
+    let codex: serde_json::Value = serde_json::from_str(&read(&main.join(".codex/hooks.json"))).expect("JSON");
+    assert_eq!(codex["hooks"]["PreToolUse"][0]["matcher"], "^Bash$");
+    assert_eq!(codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "procly guard");
+    let cursor: serde_json::Value = serde_json::from_str(&read(&main.join(".cursor/hooks.json"))).expect("JSON");
+    assert_eq!(cursor["version"], 1);
+    assert_eq!(
+        cursor["hooks"]["beforeShellExecution"][0]["command"],
+        r#"procly guard --agent cursor || echo '{"permission":"allow"}'"#
+    );
+
+    let again = procly.procly_in(&main, &["agent", "install", "--agent", "cursor", "--agent", "codex"]);
+    assert_success(&again);
+    assert_eq!(stdout(&again).matches("unchanged").count(), 3, "{}", stdout(&again));
+}
+
+#[test]
+fn an_install_without_an_agent_equips_claude_code_alone() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+
+    assert!(main.join(".claude/settings.json").exists());
+    assert!(!main.join(".codex").exists());
+    assert!(!main.join(".cursor").exists());
+}
+
+#[test]
+fn an_edited_guard_of_cursor_is_left_as_it_is() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "cursor"]));
+    write(
+        &main.join(".cursor/hooks.json"),
+        r#"{"version":1,"hooks":{"beforeShellExecution":[{"command":"procly guard --agent cursor || echo '{\"permission\":\"allow\"}'","timeout":5}]}}"#,
+    );
+
+    let output = procly.procly_in(&main, &["agent", "install", "--agent", "cursor"]);
+
+    assert_success(&output);
+    assert!(stdout(&output).contains("edited"), "{}", stdout(&output));
+}
+
+#[test]
+fn a_local_install_for_cursor_excludes_its_hooks_file_and_refuses_one_git_tracks() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]));
+    assert!(
+        exclude_file(&main).contains("/.cursor/hooks.json"),
+        "{}",
+        exclude_file(&main)
+    );
+    assert_eq!(git_status(&main), "", "git sees no change");
+
+    let tracked = git_repository(procly.scratch(), "tracked");
+    write(&tracked.join(".cursor/hooks.json"), r#"{"version":1,"hooks":{}}"#);
+    common::git(&tracked, &["add", ".cursor/hooks.json"]);
+    common::git(&tracked, &["commit", "--quiet", "--message", "cursor"]);
+
+    let refused = procly.procly_in(&tracked, &["agent", "install", "--local", "--agent", "cursor"]);
+    assert_eq!(refused.status.code(), Some(125), "{}", stderr(&refused));
+    assert_eq!(read(&tracked.join(".cursor/hooks.json")), r#"{"version":1,"hooks":{}}"#);
+}
+
+#[test]
+fn eject_takes_out_the_guards_of_codex_and_cursor() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+    write(
+        &main.join(".cursor/hooks.json"),
+        r#"{"version":1,"hooks":{"afterFileEdit":[{"command":"fmt"}]}}"#,
+    );
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "codex", "--agent", "cursor"]));
+
+    assert_success(&procly.procly_in(&main, &["eject"]));
+
+    assert!(!main.join(".codex/hooks.json").exists());
+    assert_eq!(
+        read(&main.join(".cursor/hooks.json")),
+        r#"{"version":1,"hooks":{"afterFileEdit":[{"command":"fmt"}]}}"#
+    );
+}
+
+#[test]
+fn the_guard_of_cursor_allows_in_json_when_the_daemon_cannot_answer() {
+    let procly = Procly::new();
+    // No git Repository here, so the Daemon answers with an error and the Guard must still let the command through.
+    let outside = procly.scratch().join("outside");
+    fs::create_dir_all(&outside).expect("create the directory");
+
+    assert_eq!(
+        cursor_answer(&procly, &outside, "npm run dev"),
+        serde_json::json!({ "permission": "allow" })
+    );
+}
+
+#[test]
+fn the_hook_of_cursor_allows_when_procly_is_too_old_to_know_the_agent() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "cursor"]));
+    let hooks: serde_json::Value = serde_json::from_str(&read(&main.join(".cursor/hooks.json"))).expect("JSON");
+    let command = hooks["hooks"]["beforeShellExecution"][0]["command"]
+        .as_str()
+        .expect("a command")
+        .to_owned();
+    // A Procly that rejects `--agent` as clap does, with exit code 2.
+    let bin = procly.scratch().join("old-bin");
+    write(
+        &bin.join("procly"),
+        "#!/bin/sh\necho \"error: unexpected argument '--agent' found\" >&2\nexit 2\n",
+    );
+    fs::set_permissions(bin.join("procly"), std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("make the old procly executable");
+
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &command])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .current_dir(&main)
+        .stdin(Stdio::null())
+        .output()
+        .expect("sh runs");
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), r#"{"permission":"allow"}"#);
+}
+
+#[test]
+fn a_local_install_for_codex_excludes_its_hooks_file() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "codex"]));
+
+    assert!(
+        exclude_file(&main).contains("/.codex/hooks.json"),
+        "{}",
+        exclude_file(&main)
+    );
+    assert_eq!(git_status(&main), "", "git sees no change");
+}
+
+#[test]
+fn a_local_install_leaves_a_guard_of_cursor_the_team_versions_where_it_is() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "cursor"]));
+    // The team commits what the plain install wrote, the Rules block included.
+    common::git(&main, &["add", ".cursor/hooks.json", "AGENTS.md"]);
+    common::git(&main, &["commit", "--quiet", "--message", "cursor guard"]);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]);
+
+    assert_success(&output);
+    assert!(stdout(&output).contains("unchanged"), "{}", stdout(&output));
+    assert_eq!(git_status(&main), "", "git sees no change");
+}
+
+#[test]
+fn a_hooks_file_of_the_wrong_shape_stops_the_install_before_anything_is_written() {
+    let procly = Procly::new();
+    let main = repository_with_instructions(&procly);
+    write(&main.join(".cursor/hooks.json"), "[]");
+
+    let output = procly.procly_in(&main, &["agent", "install", "--agent", "claude", "--agent", "cursor"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    assert!(!main.join(".claude/settings.json").exists());
+    assert_eq!(read(&main.join(".cursor/hooks.json")), "[]");
+}

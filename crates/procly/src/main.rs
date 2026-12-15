@@ -318,14 +318,19 @@ enum Command {
         #[command(flatten)]
         json: JsonFlag,
     },
-    /// The Claude Code hook that blocks the dev-server and compose commands Procly runs instead, and answers with
-    /// the Procly command to run. It reads the tool call on its standard input and always exits 0.
+    /// The agent hook that blocks the dev-server and compose commands Procly runs instead, and answers with the
+    /// Procly command to run. It reads the call of the agent on its standard input and always exits 0.
     #[command(
-        after_help = "Registered by `procly agent install` as a PreToolUse hook. A command it does not know is let \
-                      through without asking the Daemon, and so is every command while the Repository is off or when \
-                      the Daemon cannot answer. See docs/agents.md."
+        after_help = "Registered by `procly agent install` as a PreToolUse hook of Claude Code or Codex, or a \
+                      beforeShellExecution hook of Cursor. A command it does not know is let through without asking \
+                      the Daemon, and so is every command while the Repository is off or when the Daemon cannot \
+                      answer. See docs/agents.md."
     )]
-    Guard,
+    Guard {
+        /// The agent that runs the hook, which sets the input it reads and the answer it prints.
+        #[arg(long, value_enum, default_value_t = AgentArg::Claude)]
+        agent: AgentArg,
+    },
     /// Propose a `procly.toml` for this Worktree from the `dev` scripts of its `package.json` files and its compose
     /// file, print it on stdout and write it to the root of the Worktree. A `procly.toml` that exists is never
     /// overwritten. A script that writes no port gets the `PORT` of its package's `.env.example`.
@@ -361,6 +366,27 @@ enum Command {
     /// Append the standard input to the output file of a Service, keeping it bounded. The Daemon starts it.
     #[command(hide = true)]
     OutputFile { path: PathBuf },
+}
+
+/// A coding agent the Guard is installed for, or answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AgentArg {
+    /// Claude Code, through `.claude/settings.json`, or `.claude/settings.local.json` with `--local`.
+    Claude,
+    /// Codex, through `.codex/hooks.json`.
+    Codex,
+    /// Cursor, through `.cursor/hooks.json`.
+    Cursor,
+}
+
+impl From<AgentArg> for protocol::Agent {
+    fn from(agent: AgentArg) -> Self {
+        match agent {
+            AgentArg::Claude => Self::Claude,
+            AgentArg::Codex => Self::Codex,
+            AgentArg::Cursor => Self::Cursor,
+        }
+    }
 }
 
 /// A coding agent CLI that `eject --agent` and `doctor --agent` can hand a prompt to, with the arguments that make it
@@ -417,6 +443,10 @@ enum AgentCommand {
         /// from git in the shared exclude file.
         #[arg(long)]
         local: bool,
+        /// An agent to install the Guard for, `claude`, `codex` or `cursor`, repeated for several. Claude Code alone
+        /// without it.
+        #[arg(long = "agent", value_enum)]
+        agents: Vec<AgentArg>,
         #[command(flatten)]
         json: JsonFlag,
     },
@@ -535,8 +565,8 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // A hook that fails must not stop the agent, so the Guard answers for itself.
-    if let Command::Guard = command {
-        return Ok(guard_hook());
+    if let Command::Guard { agent } = command {
+        return Ok(guard_hook(agent.into()));
     }
     // The writer of an output file outlives the Daemon, it needs nothing from the state directory.
     if let Command::OutputFile { path } = &command {
@@ -611,8 +641,14 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         } => worktree_hooks(&state, json.json),
         Command::Unit { command } => unit(&state, &command),
         Command::Agent {
-            command: AgentCommand::Install { file, local, json },
-        } => agent_install(&state, file, local, json.json),
+            command:
+                AgentCommand::Install {
+                    file,
+                    local,
+                    agents,
+                    json,
+                },
+        } => agent_install(&state, file, local, &agents, json.json),
         Command::Off { json } => switch(&state, true, json.json),
         Command::On { json } => switch(&state, false, json.json),
         Command::Eject {
@@ -627,7 +663,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             json,
         } => doctor(&state, agent, !no_shell_env, json.json),
         Command::Init { .. } => unreachable!("init is answered before the state directory is resolved"),
-        Command::Guard => unreachable!("the Guard is answered before the state directory is resolved"),
+        Command::Guard { .. } => unreachable!("the Guard is answered before the state directory is resolved"),
         Command::Mcp => unreachable!("the MCP server is served before the state directory is resolved"),
         Command::OutputFile { .. } => unreachable!("the output file is written before the state directory is resolved"),
         Command::Daemon { command } => daemon(&state, command.as_ref()),
@@ -1193,18 +1229,34 @@ fn let_go(released: &Released, dry_run: bool) -> String {
 }
 
 /// Runs `agent install`, printing what became of the Rules block and of the Guard.
-fn agent_install(state: &StateDir, file: Option<PathBuf>, local: bool, json: bool) -> anyhow::Result<ExitCode> {
+fn agent_install(
+    state: &StateDir,
+    file: Option<PathBuf>,
+    local: bool,
+    agents: &[AgentArg],
+    json: bool,
+) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let file = file.map(|file| cwd.join(file));
-    match client::send(state, &Request::AgentInstall { cwd, file, local })? {
+    let agents = agents.iter().map(|agent| (*agent).into()).collect();
+    match client::send(
+        state,
+        &Request::AgentInstall {
+            cwd,
+            file,
+            local,
+            agents,
+        },
+    )? {
         Response::AgentInstall(report) => {
-            // A Guard already installed stays in its file, which may not be the one the flag asks for.
-            let personal = report.guard.file.ends_with(daemon::SETTINGS_LOCAL);
-            if personal != local {
+            // A Guard of Claude Code already installed stays in its file, which may not be the one the flag asks for.
+            if let Some(guard) = &report.guard
+                && guard.file.ends_with(daemon::SETTINGS_LOCAL) != local
+            {
                 eprintln!(
                     "procly: the Guard stays in {}, where it was installed, run `procly eject` then `procly agent \
                      install{}` to move it",
-                    printable::path_line(&report.guard.file),
+                    printable::path_line(&guard.file),
                     if local { " --local" } else { "" }
                 );
             }
@@ -1223,7 +1275,15 @@ fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow:
     if let Some(rules) = &report.rules {
         print_block("rules", rules);
     }
-    print_block("guard", &report.guard);
+    for guard in &report.guards {
+        print_block(
+            "guard",
+            &BlockReport {
+                file: guard.file.clone(),
+                outcome: guard.outcome,
+            },
+        );
+    }
     if report.off && report.rules.is_some() {
         eprintln!("procly: this Repository is off, the Rules block says so, `procly on` turns it back on");
     }
@@ -1599,19 +1659,26 @@ fn eject_summary(report: &EjectReport) -> String {
     text
 }
 
-/// Runs the Guard for a Claude Code `PreToolUse` hook: reads the tool call on stdin and, for a command it knows while
-/// the Repository is not off, denies it with the Procly command to run. Whatever else happens, the command is let
+/// Runs the Guard for the hook of `agent`: reads the call of the agent on stdin and, for a command it knows while the
+/// Repository is not off, denies it with the Procly command to run, in the words of the agent. Whatever else happens, the command is let
 /// through, since a Guard that breaks must not break the agent.
-fn guard_hook() -> ExitCode {
+fn guard_hook(agent: protocol::Agent) -> ExitCode {
+    // Every way out but a denial lets the command through, in the words the agent reads as an allow.
+    let allow = || {
+        if let Some(allowance) = guard::allowance(agent) {
+            println!("{allowance}");
+        }
+        ExitCode::SUCCESS
+    };
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
-        return ExitCode::SUCCESS;
+        return allow();
     }
-    let Some(call) = guard::tool_call(&input) else {
-        return ExitCode::SUCCESS;
+    let Some(call) = guard::call_of(agent, &input) else {
+        return allow();
     };
     let Some(recognized) = guard::recognize(&call.command) else {
-        return ExitCode::SUCCESS;
+        return allow();
     };
     let asked = StateDir::resolve().map_err(anyhow::Error::from).and_then(|state| {
         let cwd = match call.cwd {
@@ -1627,22 +1694,23 @@ fn guard_hook() -> ExitCode {
             root,
             services,
             compose_file,
-        }) => println!(
-            "{}",
-            guard::denial(
+        }) => {
+            let reason = guard::reason(
                 &recognized,
                 &services,
                 directory.as_deref(),
                 &root,
-                compose_file.as_deref()
-            )
-        ),
+                compose_file.as_deref(),
+            );
+            println!("{}", guard::render(agent, &reason));
+            return ExitCode::SUCCESS;
+        }
         Ok(Response::Guard { off: true, .. }) => {}
         Ok(Response::Error { message, .. }) => eprintln!("procly guard: {message}, letting the command through"),
         Ok(other) => eprintln!("procly guard: unexpected answer {other:?}, letting the command through"),
         Err(error) => eprintln!("procly guard: {error:#}, letting the command through"),
     }
-    ExitCode::SUCCESS
+    allow()
 }
 
 /// One line on stdout for a Managed block, and on stderr why one the user edited was left as it is.

@@ -78,6 +78,8 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
         configuration(worktree, &placement.unplaced),
         compose_file(worktree, &placement.unplaced),
         daemon::doctor::guard(state, worktree, &placement.unplaced),
+        daemon::doctor::guard_codex(state, worktree, &placement.unplaced),
+        daemon::doctor::guard_cursor(state, worktree, &placement.unplaced),
         needs_shell(portless(worktree, &placement.unplaced), "portless"),
         daemon::doctor::worktrunk_hooks(state, worktree, &placement.unplaced),
     ];
