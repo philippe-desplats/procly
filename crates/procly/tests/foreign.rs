@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::io::{BufRead as _, BufReader};
 use std::net::TcpStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
@@ -14,6 +15,15 @@ use common::{
 
 /// How long after a Foreign process starts or stops listening `procly status` shows it, as `docs/daemon.md` states.
 const SHOWN_WITHIN: Duration = Duration::from_secs(2);
+
+/// A Procly whose Daemon draws its Leases from a Range of its own. The tests of this file run in parallel, each with
+/// its own Daemon, and 2 Daemons drawing from the default Range grant the same port: a process started on one Lease
+/// then finds it taken by the process of another test, and the test sees that other process answer (#320).
+fn isolated() -> Procly {
+    let procly = Procly::new();
+    procly.narrow_range();
+    procly
+}
 
 /// A dev process started outside Procly, as an agent bypassing it would, killed when the test ends.
 struct StartedOutside {
@@ -45,16 +55,26 @@ impl StartedOutside {
         Self::spawn(command, dir, port)
     }
 
+    /// Waits until the test server says it listens on `port` itself: a connection that succeeds may reach another
+    /// process holding the port, while this one failed to bind it and exited.
     fn spawn(mut command: Command, dir: &Path, port: u16) -> Self {
-        let child = command
+        let mut child = command
             .args(["--port", &port.to_string()])
             .current_dir(dir)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .expect("the test server starts");
-        eventually("the dev server to listen", || {
-            TcpStream::connect(("127.0.0.1", port)).is_ok()
-        });
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+        let listening = format!("listening on {port}");
+        loop {
+            match lines.next() {
+                Some(Ok(line)) if line == listening => break,
+                Some(Ok(_)) => {}
+                _ => panic!("the test server did not listen on port {port}, its stderr says why"),
+            }
+        }
+        // The rest of its output is read and dropped, so that the server never blocks on a full pipe.
+        std::thread::spawn(move || lines.for_each(drop));
         Self { child, port }
     }
 
@@ -72,7 +92,7 @@ impl Drop for StartedOutside {
 
 #[test]
 fn a_dev_server_started_outside_procly_in_the_worktree_is_a_foreign_process_in_status() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let other = git_worktree_add(&main, "app-feature");
     let server = StartedOutside::start(&other);
@@ -103,7 +123,7 @@ fn a_dev_server_started_outside_procly_in_the_worktree_is_a_foreign_process_in_s
 
 #[test]
 fn the_json_status_carries_the_foreign_processes_of_the_worktree() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let server = StartedOutside::start(&main);
 
@@ -126,7 +146,7 @@ fn the_json_status_carries_the_foreign_processes_of_the_worktree() {
 
 #[test]
 fn a_service_procly_started_is_no_foreign_process() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let port = free_port();
     std::fs::write(
@@ -187,7 +207,7 @@ fn until_status(procly: &Procly, dir: &Path, since: Instant, what: &str, seen: i
 
 #[test]
 fn a_foreign_process_on_a_lease_shows_in_status_within_2_s_of_listening_and_leaves_within_2_s_of_ending() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let port = free_port();
     std::fs::write(main.join("procly.toml"), web_declaring(port)).expect("write the config");
@@ -214,7 +234,7 @@ fn a_foreign_process_on_a_lease_shows_in_status_within_2_s_of_listening_and_leav
 
 #[test]
 fn a_look_that_panics_never_breaks_status_nor_floods_the_daemon_log() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let panics = procly.scratch().join("look-panics");
     std::fs::write(&panics, "").expect("make every look panic");
@@ -249,7 +269,7 @@ fn a_look_that_panics_never_breaks_status_nor_floods_the_daemon_log() {
 
 #[test]
 fn a_service_stopped_by_down_is_no_foreign_process_in_the_next_status() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let port = free_port();
     std::fs::write(main.join("procly.toml"), web_declaring(port)).expect("write the config");
@@ -269,7 +289,7 @@ fn a_service_stopped_by_down_is_no_foreign_process_in_the_next_status() {
 
 #[test]
 fn a_foreign_process_is_named_by_its_argv_0_and_not_by_its_executable_file_name() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let server = StartedOutside::named(&main, "my-server");
 
@@ -317,7 +337,7 @@ fn warnings(output: &std::process::Output) -> Vec<String> {
 
 #[test]
 fn up_warns_of_a_foreign_process_listening_from_the_directory_the_service_cds_into_and_starts_it_anyway() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let web = directory(&main, "apps/web");
     let port = free_port();
@@ -359,7 +379,7 @@ fn up_warns_of_a_foreign_process_listening_from_the_directory_the_service_cds_in
 
 #[test]
 fn a_foreign_process_in_another_directory_of_the_worktree_gives_no_warning() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     directory(&main, "apps/web");
     let api = directory(&main, "apps/api");
@@ -374,7 +394,7 @@ fn a_foreign_process_in_another_directory_of_the_worktree_gives_no_warning() {
 
 #[test]
 fn a_service_without_cd_warns_of_a_foreign_process_listening_from_the_root_of_the_worktree_but_not_once_reused() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     std::fs::write(main.join("procly.toml"), web_running("", free_port())).expect("write the config");
     let server = StartedOutside::start(&main);
@@ -398,7 +418,7 @@ fn a_service_without_cd_warns_of_a_foreign_process_listening_from_the_root_of_th
 
 #[test]
 fn a_foreign_process_that_rewrote_its_title_is_named_by_its_executable_and_nothing_of_the_title_shows() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     std::fs::write(main.join("procly.toml"), web_running("", free_port())).expect("write the config");
     // The title Puma gives itself, with a word of the command line that must never be shown.
@@ -441,7 +461,7 @@ fn a_foreign_process_that_rewrote_its_title_is_named_by_its_executable_and_nothi
 
 #[test]
 fn up_never_warns_of_the_process_running_it_and_still_warns_of_an_unrelated_one() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     std::fs::write(main.join("procly.toml"), web_running("", free_port())).expect("write the config");
     let unrelated = StartedOutside::start(&main);
@@ -529,7 +549,7 @@ fn foreign_by_worktree(procly: &Procly, dir: &Path) -> Vec<(String, Vec<u64>)> {
 
 #[test]
 fn a_process_on_a_lease_declared_foreign_is_expected_and_status_leaves_it_out() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let declared = api_with_test_port(free_port(), &expected_on(free_port()));
     std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
@@ -551,7 +571,7 @@ fn a_process_on_a_lease_declared_foreign_is_expected_and_status_leaves_it_out() 
 
 #[test]
 fn a_process_on_a_lease_that_is_not_declared_foreign_is_still_listed() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let port = free_port();
     for test in [port.to_string(), format!("{{ port = {port}, foreign = false }}")] {
@@ -571,7 +591,7 @@ fn a_process_on_a_lease_that_is_not_declared_foreign_is_still_listed() {
 
 #[test]
 fn a_process_that_also_listens_elsewhere_than_on_a_lease_declared_foreign_is_listed_with_all_its_ports() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let http = free_port();
     std::fs::write(
@@ -597,7 +617,7 @@ fn a_process_that_also_listens_elsewhere_than_on_a_lease_declared_foreign_is_lis
 
 #[test]
 fn a_process_on_a_lease_declared_foreign_of_another_worktree_is_listed_in_the_worktree_it_runs_in() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let declared = api_with_test_port(free_port(), &expected_on(free_port()));
     std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
@@ -614,7 +634,7 @@ fn a_process_on_a_lease_declared_foreign_of_another_worktree_is_listed_in_the_wo
 
 #[test]
 fn a_process_of_a_nested_worktree_on_its_own_lease_declared_foreign_is_expected_from_the_worktree_around_it_too() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let declared = api_with_test_port(free_port(), &expected_on(free_port()));
     std::fs::write(main.join("procly.toml"), &declared).expect("write the config");
@@ -630,7 +650,7 @@ fn a_process_of_a_nested_worktree_on_its_own_lease_declared_foreign_is_expected_
 
 #[test]
 fn a_process_on_the_lease_declared_foreign_of_a_pinned_branch_is_expected_where_the_branch_is_checked_out() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let declared = format!(
         "{}[pinned.app-feature]\n",
@@ -659,7 +679,7 @@ fn a_process_on_the_lease_declared_foreign_of_a_pinned_branch_is_expected_where_
 
 #[test]
 fn up_gives_no_warning_of_a_process_on_a_lease_declared_foreign() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let (http, test) = (free_port(), free_port());
     std::fs::write(main.join("procly.toml"), api_with_test_port(http, &expected_on(test))).expect("write the config");
@@ -682,7 +702,7 @@ fn up_gives_no_warning_of_a_process_on_a_lease_declared_foreign() {
 
 #[test]
 fn a_lease_declared_foreign_is_granted_kept_and_released_like_any_other() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let test = free_port();
     let declared = api_with_test_port(free_port(), &expected_on(test));
@@ -710,7 +730,7 @@ fn a_lease_declared_foreign_is_granted_kept_and_released_like_any_other() {
 
 #[test]
 fn foreign_on_the_port_the_health_check_probes_or_on_a_compose_service_fails_with_125_naming_both() {
-    let procly = Procly::new();
+    let procly = isolated();
     let main = git_repository(procly.scratch(), "app");
     let expected = expected_on(free_port());
     for (declared, service, port_name) in [
