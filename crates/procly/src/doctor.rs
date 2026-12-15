@@ -15,6 +15,7 @@ use crate::config;
 use crate::daemon;
 use crate::driver::{self, Driver};
 use crate::guard;
+use crate::printable;
 use crate::protocol::{Check, CheckStatus, DaemonChecks, DecodeError, PROTOCOL_VERSION, Request, Response};
 use crate::state_dir::StateDir;
 use crate::topology;
@@ -295,18 +296,58 @@ fn session_unit(state: &StateDir) -> Check {
     }
 }
 
-/// Whether the `procly.toml` of the Worktree is valid and every Driver it names loads.
+/// The configuration files of the Worktree `worktree` that exist: `procly.toml`, then `procly.local.toml`. Either one
+/// alone is a configuration, since a missing file counts as empty.
+fn config_files(worktree: &Path) -> Vec<PathBuf> {
+    [config::VERSIONED_FILE, config::LOCAL_FILE]
+        .into_iter()
+        .map(|name| worktree.join(name))
+        .filter(|file| file.exists())
+        .collect()
+}
+
+/// The configuration file of the Worktree `worktree` a setting goes into: its `procly.toml`, or its
+/// `procly.local.toml` when that is the only one it has.
+fn settings_file(worktree: &Path) -> &'static str {
+    if !worktree.join(config::VERSIONED_FILE).exists() && worktree.join(config::LOCAL_FILE).exists() {
+        config::LOCAL_FILE
+    } else {
+        config::VERSIONED_FILE
+    }
+}
+
+/// Why a check of the configuration does not apply to the Worktree `worktree`, which has neither file.
+fn no_configuration(worktree: &Path) -> String {
+    format!(
+        "{} has no {} nor {}",
+        printable::path_line(worktree),
+        config::VERSIONED_FILE,
+        config::LOCAL_FILE
+    )
+}
+
+/// The files `error` comes from, or else every configuration file of the Worktree, `files`, for the fix to open.
+fn files_of(error: &config::ConfigError, files: &[PathBuf]) -> Vec<PathBuf> {
+    match error {
+        config::ConfigError::Read { path, .. } | config::ConfigError::Parse { path, .. } => vec![path.clone()],
+        config::ConfigError::Invalid { files: named, .. } => named.clone(),
+        _ => files.to_vec(),
+    }
+}
+
+/// Whether the configuration of the Worktree, its `procly.toml` and its `procly.local.toml`, is valid and every
+/// Driver it names loads.
 fn configuration(worktree: Option<&Path>, unplaced: &str) -> Check {
     let Some(worktree) = worktree else {
         return Check::skipped(CONFIGURATION, unplaced);
     };
-    let file = worktree.join(config::VERSIONED_FILE);
-    if !file.exists() {
+    let configuration_files = config_files(worktree);
+    if configuration_files.is_empty() {
         return Check::skipped(
             CONFIGURATION,
             format!(
-                "{} has no {}, `procly init` proposes one",
-                worktree.display(),
+                "{}, `procly init` proposes a {}",
+                no_configuration(worktree),
                 config::VERSIONED_FILE
             ),
         );
@@ -315,10 +356,14 @@ fn configuration(worktree: Option<&Path>, unplaced: &str) -> Check {
     let config = match config::load(config::user_settings().as_deref(), worktree) {
         Ok(config) => config,
         Err(error) => {
+            let fixes: Vec<String> = files_of(&error, &configuration_files)
+                .iter()
+                .map(|file| edit(file))
+                .collect();
             return Check::failed(
                 CONFIGURATION,
                 format!("{:#}", anyhow::Error::from(error)),
-                Some(edit(&file)),
+                Some(fixes.join("\n")),
             );
         }
     };
@@ -335,10 +380,15 @@ fn configuration(worktree: Option<&Path>, unplaced: &str) -> Check {
         }
     }
     if problems.is_empty() {
-        return Check::passed(
-            CONFIGURATION,
-            format!("{} is valid and its Drivers load", file.display()),
-        );
+        let named: Vec<String> = configuration_files
+            .iter()
+            .map(|file| printable::path_line(file))
+            .collect();
+        let message = match named.as_slice() {
+            [one] => format!("{one} is valid and its Drivers load"),
+            _ => format!("{} are valid and their Drivers load", named.join(" and ")),
+        };
+        return Check::passed(CONFIGURATION, message);
     }
     fixes.sort();
     fixes.dedup();
@@ -350,11 +400,8 @@ fn compose_file(worktree: Option<&Path>, unplaced: &str) -> Check {
     let Some(worktree) = worktree else {
         return Check::skipped(COMPOSE_FILE, unplaced);
     };
-    if !worktree.join(config::VERSIONED_FILE).exists() {
-        return Check::skipped(
-            COMPOSE_FILE,
-            format!("{} has no {}", worktree.display(), config::VERSIONED_FILE),
-        );
+    if config_files(worktree).is_empty() {
+        return Check::skipped(COMPOSE_FILE, no_configuration(worktree));
     }
     match config::load(config::user_settings().as_deref(), worktree) {
         Ok(config) => compose_file_check(worktree, &config),
@@ -370,7 +417,8 @@ fn compose_file(worktree: Option<&Path>, unplaced: &str) -> Check {
 /// not read, so the check never fails: it is skipped, and names the setting that declares the compose files it finds
 /// below a root that holds none.
 fn compose_file_check(worktree: &Path, config: &config::Config) -> Check {
-    let edit = format!("${{EDITOR:-vi}} {}", worktree.join(config::VERSIONED_FILE).display());
+    let settings = settings_file(worktree);
+    let edit = format!("${{EDITOR:-vi}} {}", worktree.join(settings).display());
     let services: Vec<&str> = config
         .services
         .iter()
@@ -395,7 +443,7 @@ fn compose_file_check(worktree: &Path, config: &config::Config) -> Check {
                         .collect::<Vec<_>>()
                         .join(" or "),
                     first.display(),
-                    config::VERSIONED_FILE
+                    settings
                 )
             })
             .unwrap_or_default()
@@ -476,11 +524,8 @@ fn portless(worktree: Option<&Path>, unplaced: &str) -> Check {
     let Some(worktree) = worktree else {
         return Check::skipped(daemon::doctor::PORTLESS, unplaced);
     };
-    if !worktree.join(config::VERSIONED_FILE).exists() {
-        return Check::skipped(
-            daemon::doctor::PORTLESS,
-            format!("{} has no {}", worktree.display(), config::VERSIONED_FILE),
-        );
+    if config_files(worktree).is_empty() {
+        return Check::skipped(daemon::doctor::PORTLESS, no_configuration(worktree));
     }
     let on = config::load(config::user_settings().as_deref(), worktree)
         .ok()
