@@ -169,7 +169,7 @@ _Avoid_: teardown, cleanup, worktree remove
 ### Agent integration and reversibility
 
 **Guard**:
-An agent hook that blocks a known dev-server command and answers with the equivalent Procly command. It has no markers, since its file is JSON, and is identified by its content and by the fingerprint recorded when Procly wrote it.
+An agent hook, of Claude Code, Codex or Cursor, that blocks a known dev-server command and answers with the equivalent Procly command. It has no markers, since its file is JSON, and is identified by its content and by the fingerprint recorded when Procly wrote it.
 _Avoid_: interceptor, blocker
 
 **Rules block**:

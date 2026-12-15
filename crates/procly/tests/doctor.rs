@@ -104,6 +104,7 @@ impl Setup {
         command
             .current_dir(dir)
             .env("HOME", &self.home)
+            .env_remove("CODEX_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("DOCKER_CONFIG")
             .env("PATH", path);
@@ -176,10 +177,16 @@ impl Setup {
         write(&self.main_worktree, "procly.toml", &text);
     }
 
-    /// Installs the Session unit, which the fake session manager loads, and the Guard in the Repository.
+    /// Installs the Session unit, which the fake session manager loads, and the Guard of every agent in the
+    /// Repository.
     fn install_unit_and_guard(&self) {
         assert_success(&self.run(&self.main_worktree, &["unit", "install"]));
-        assert_success(&self.run(&self.main_worktree, &["agent", "install"]));
+        assert_success(&self.run(
+            &self.main_worktree,
+            &[
+                "agent", "install", "--agent", "claude", "--agent", "codex", "--agent", "cursor",
+            ],
+        ));
     }
 
     /// Makes every check pass.
@@ -241,7 +248,7 @@ fn problems(output: &Output) -> Value {
     document
 }
 
-const ALL_CHECKS: [&str; 12] = [
+const ALL_CHECKS: [&str; 14] = [
     "docker_compose",
     "daemon",
     "session_unit",
@@ -249,6 +256,8 @@ const ALL_CHECKS: [&str; 12] = [
     "configuration",
     "compose_file",
     "guard",
+    "guard_codex",
+    "guard_cursor",
     "portless",
     "worktrunk_hooks",
     "leased_ports",
@@ -1492,6 +1501,54 @@ fn a_guard_gone_from_the_personal_settings_fails_with_the_local_install_as_fix()
     assert_eq!(
         check(&document, "guard")["fix"],
         "procly agent install --local",
+        "{document}"
+    );
+}
+
+#[test]
+fn the_guard_of_codex_warns_when_codex_does_not_trust_the_worktree() {
+    let setup = Setup::healthy();
+    let codex = setup.home.join(".codex");
+    std::fs::create_dir_all(&codex).expect("create the Codex home");
+    std::fs::write(
+        codex.join("config.toml"),
+        "[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n",
+    )
+    .expect("write the Codex config");
+
+    let untrusted = json_document(&setup.doctor());
+    assert_eq!(status(&untrusted, "guard_codex"), "warning", "{untrusted}");
+    assert!(
+        message(&untrusted, "guard_codex").contains("does not trust"),
+        "{untrusted}"
+    );
+
+    let trusted = format!(
+        "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        setup.main_worktree.display()
+    );
+    std::fs::write(codex.join("config.toml"), trusted).expect("write the Codex config");
+
+    let document = json_succeeded(&setup.doctor());
+    assert_eq!(status(&document, "guard_codex"), "passed", "{document}");
+    assert!(message(&document, "guard_codex").contains("/hooks"), "{document}");
+}
+
+#[test]
+fn a_guard_of_cursor_that_left_its_file_fails_with_the_install_as_fix() {
+    let setup = Setup::healthy();
+    write(
+        &setup.main_worktree,
+        ".cursor/hooks.json",
+        r#"{"version":1,"hooks":{}}"#,
+    );
+
+    let document = json_document(&setup.doctor());
+
+    assert_eq!(status(&document, "guard_cursor"), "failed", "{document}");
+    assert_eq!(
+        check(&document, "guard_cursor")["fix"],
+        "procly agent install --agent cursor",
         "{document}"
     );
 }

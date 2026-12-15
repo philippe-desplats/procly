@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::protocol::GuardService;
+use crate::protocol::{Agent, GuardService};
 use crate::shell::{self, Resolved, basename, positional, segments, strip_launchers};
 
 /// What a recognized command starts.
@@ -37,6 +37,46 @@ pub(crate) struct ToolCall {
     pub(crate) cwd: Option<PathBuf>,
 }
 
+/// The shell command `agent` asks to run in `input`, `None` when the input is no such call: the Bash tool call of a
+/// `PreToolUse` hook for Claude Code and Codex, the command of a `beforeShellExecution` hook for Cursor.
+pub(crate) fn call_of(agent: Agent, input: &str) -> Option<ToolCall> {
+    match agent {
+        Agent::Claude | Agent::Codex => tool_call(input),
+        Agent::Cursor => shell_call(input),
+    }
+}
+
+/// The command of a `beforeShellExecution` hook of Cursor, with the directory it runs in.
+fn shell_call(input: &str) -> Option<ToolCall> {
+    let call: Value = serde_json::from_str(input).ok()?;
+    Some(ToolCall {
+        command: call["command"].as_str()?.to_owned(),
+        cwd: call["cwd"].as_str().map(PathBuf::from),
+    })
+}
+
+/// What the Guard of `agent` prints to let a command through: nothing for Claude Code and Codex, which read an empty
+/// answer as an allow, and an explicit allow for Cursor, which blocks the command on an answer that is not JSON.
+pub(crate) fn allowance(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Claude | Agent::Codex => None,
+        Agent::Cursor => Some(r#"{"permission":"allow"}"#),
+    }
+}
+
+/// The answer that makes `agent` refuse the call and tell the agent why, `reason` being what [`reason`] gives.
+pub(crate) fn render(agent: Agent, reason: &str) -> String {
+    match agent {
+        Agent::Claude | Agent::Codex => answer(reason),
+        Agent::Cursor => json!({
+            "permission": "deny",
+            "user_message": reason,
+            "agent_message": reason,
+        })
+        .to_string(),
+    }
+}
+
 /// The Bash call in `input`, `None` for any other tool and for input that is not a tool call.
 pub(crate) fn tool_call(input: &str) -> Option<ToolCall> {
     let call: Value = serde_json::from_str(input).ok()?;
@@ -49,14 +89,26 @@ pub(crate) fn tool_call(input: &str) -> Option<ToolCall> {
     })
 }
 
-/// The answer that makes Claude Code refuse the call and tell the agent why, with the Procly command to run instead:
+/// The answer that makes Claude Code refuse the call, with the reason [`reason`] gives.
+#[cfg(test)]
+pub(crate) fn denial(
+    recognized: &Recognized,
+    services: &[GuardService],
+    directory: Option<&Path>,
+    root: &Path,
+    compose_file: Option<&Path>,
+) -> String {
+    answer(&reason(recognized, services, directory, root, compose_file))
+}
+
+/// Why the Guard refuses the call, with the Procly command to run instead:
 /// the one of the declared Service the blocked command starts, `procly up` for a dev command of the whole Repository
 /// run at the root of its Worktree, or else `procly up <service>` for the agent to pick among `services`. `directory`
 /// is where the command line was run, relative to the root of the Worktree, `None` when it is not known, and `root` is
 /// the root of the Worktree itself, which a compose file given with an absolute path is placed against.
 /// `compose_file` is the compose file `settings.compose_file` declares, relative to `root`, `None` when the Worktree
 /// declares none and Procly runs the compose file at its root.
-pub(crate) fn denial(
+pub(crate) fn reason(
     recognized: &Recognized,
     services: &[GuardService],
     directory: Option<&Path>,
@@ -99,7 +151,7 @@ pub(crate) fn denial(
                      Worktree, so no Procly command starts it."
                 ),
             };
-            return answer(&format!("`{command}` {why} {reason}"));
+            return format!("`{command}` {why} {reason}");
         }
         (None, Kind::DevServer) => "Run `procly up <service>` instead.".to_owned(),
         (None, Kind::Compose) => "Run `procly up <service>` for the Compose service instead.".to_owned(),
@@ -110,7 +162,7 @@ pub(crate) fn denial(
         let names: Vec<&str> = services.iter().map(|service| service.name.as_str()).collect();
         format!("Declared Services: {}.", names.join(", "))
     };
-    answer(&format!("`{command}` {why} {instead} {declared}"))
+    format!("`{command}` {why} {instead} {declared}")
 }
 
 /// The answer that makes Claude Code refuse the call, with `reason` for the agent.
@@ -663,6 +715,44 @@ mod tests {
 
     fn kind(command: &str) -> Option<Kind> {
         recognize(command).map(|recognized| recognized.kind)
+    }
+
+    #[test]
+    fn each_agent_gets_the_shell_command_of_its_own_input() {
+        let claude = r#"{"tool_name":"Bash","tool_input":{"command":"npm run dev"},"cwd":"/p/work/acme"}"#;
+        let codex = r#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t","tool_input":{"command":"npm run dev"},"cwd":"/p/work/acme"}"#;
+        let cursor = r#"{"command":"npm run dev","cwd":"/p/work/acme","hook_event_name":"beforeShellExecution"}"#;
+        let expected = ToolCall {
+            command: "npm run dev".to_owned(),
+            cwd: Some(PathBuf::from("/p/work/acme")),
+        };
+
+        assert_eq!(call_of(Agent::Claude, claude).as_ref(), Some(&expected));
+        assert_eq!(call_of(Agent::Codex, codex).as_ref(), Some(&expected));
+        assert_eq!(call_of(Agent::Cursor, cursor).as_ref(), Some(&expected));
+        assert_eq!(call_of(Agent::Cursor, claude), None);
+        assert_eq!(
+            call_of(Agent::Codex, r#"{"tool_name":"apply_patch","tool_input":{}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn each_agent_gets_a_refusal_and_an_allow_in_its_own_words() {
+        let claude: Value = serde_json::from_str(&render(Agent::Claude, "use procly up web")).unwrap();
+        let codex: Value = serde_json::from_str(&render(Agent::Codex, "use procly up web")).unwrap();
+        let cursor: Value = serde_json::from_str(&render(Agent::Cursor, "use procly up web")).unwrap();
+
+        assert_eq!(claude["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(codex, claude);
+        assert_eq!(
+            cursor,
+            json!({ "permission": "deny", "user_message": "use procly up web", "agent_message": "use procly up web" })
+        );
+        assert_eq!(allowance(Agent::Claude), None);
+        assert_eq!(allowance(Agent::Codex), None);
+        let allow: Value = serde_json::from_str(allowance(Agent::Cursor).unwrap()).unwrap();
+        assert_eq!(allow, json!({ "permission": "allow" }));
     }
 
     #[test]
