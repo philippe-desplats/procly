@@ -65,6 +65,8 @@ pub(super) const EXCLUSIONS: &str = "exclusions";
 pub(super) const EXCLUDE_FILE: &str = "info/exclude";
 /// The file `up --gitignore` writes to instead, relative to the root of the Worktree.
 pub(super) const GITIGNORE_FILE: &str = ".gitignore";
+/// The name of the Managed block excluding the files of a local install from git, in the shared exclude file only.
+pub(super) const LOCAL_EXCLUSIONS: &str = "local-exclusions";
 
 /// A Service declared in a Worktree, with what working out its environment takes.
 #[derive(Debug, Clone, Copy)]
@@ -719,11 +721,59 @@ pub(super) fn exclusion_lines() -> [String; 2] {
     [format!("/{ENV_FILE}"), format!("/{}", config::LOCAL_FILE)]
 }
 
+/// The line excluding the personal Claude Code settings, which every local install writes the Guard into.
+pub(super) fn local_settings_line() -> String {
+    format!("/{}", super::agent::SETTINGS_LOCAL)
+}
+
+/// The pattern of a git exclude file that matches the file `relative`, a path from the root of a Worktree, and only
+/// it: the wildcards, the backslash and the trailing spaces are escaped. `None` for a name with a line break, which no
+/// pattern can hold.
+pub(super) fn exclusion_pattern(relative: &str) -> Option<String> {
+    if relative.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut pattern = String::from("/");
+    for character in relative.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    // Trailing spaces are dropped by git unless escaped.
+    let spaces = pattern.len() - pattern.trim_end_matches(' ').len();
+    if spaces > 0 {
+        pattern.truncate(pattern.len() - spaces);
+        pattern.push_str(&"\\ ".repeat(spaces));
+    }
+    Some(pattern)
+}
+
+/// The lines of the Managed block excluding the files of a local install: the ones it already holds, `content` as
+/// read between its markers, and `added`, each relative to the root of the Worktree, in order and without
+/// duplicates. A line is kept once written, so that a later install naming no instruction file does not bring back
+/// into git one that an earlier install excluded.
+pub(super) fn local_exclusion_lines(content: Option<&str>, added: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = content
+        .into_iter()
+        .flat_map(str::lines)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for line in added {
+        if !lines.contains(line) {
+            lines.push(line.clone());
+        }
+    }
+    lines
+}
+
 /// Excludes the generated files from git, in the shared exclude file of the Repository, or in the `.gitignore` of the
 /// Worktree on request. A `.gitignore` that already holds the block keeps it, so that a later `up` without the flag
 /// does not add the block to the exclude file as well. The reverse is not undone, an earlier block stays in the
 /// exclude file.
-fn exclude(registry: &Registry, topology: &Topology, gitignore: bool) -> Result<(), EnvironmentError> {
+pub(super) fn exclude(registry: &Registry, topology: &Topology, gitignore: bool) -> Result<(), EnvironmentError> {
     let gitignore_file = topology.worktree.path.join(GITIGNORE_FILE);
     let file = if gitignore || ManagedBlocks::holds(&gitignore_file, EXCLUSIONS)? {
         gitignore_file
@@ -737,4 +787,43 @@ fn exclude(registry: &Registry, topology: &Topology, gitignore: bool) -> Result<
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_exclusion_pattern_matches_the_file_and_nothing_else() {
+        assert_eq!(
+            exclusion_pattern("CLAUDE.local.md").as_deref(),
+            Some("/CLAUDE.local.md")
+        );
+        assert_eq!(exclusion_pattern("#notes.md").as_deref(), Some("/#notes.md"));
+        assert_eq!(exclusion_pattern("a*b?[c]\\d").as_deref(), Some("/a\\*b\\?\\[c]\\\\d"));
+        assert_eq!(exclusion_pattern("notes  ").as_deref(), Some("/notes\\ \\ "));
+        assert_eq!(exclusion_pattern("two\nlines"), None);
+    }
+
+    #[test]
+    fn a_first_local_install_excludes_what_it_adds() {
+        assert_eq!(
+            local_exclusion_lines(None, &lines(&["/.claude/settings.local.json"])),
+            lines(&["/.claude/settings.local.json"])
+        );
+    }
+
+    #[test]
+    fn a_later_local_install_keeps_the_lines_already_written() {
+        let written = "/.claude/settings.local.json\n/CLAUDE.local.md\n";
+
+        assert_eq!(
+            local_exclusion_lines(Some(written), &lines(&["/.claude/settings.local.json", "/NOTES.md"])),
+            lines(&["/.claude/settings.local.json", "/CLAUDE.local.md", "/NOTES.md"])
+        );
+    }
 }

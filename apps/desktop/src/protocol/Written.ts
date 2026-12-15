@@ -3,4 +3,4 @@
 /**
  * What kind of file or text Procly wrote into a Repository.
  */
-export type Written = "rules" | "guard" | "exclusions" | "env_file" | "worktrunk_hooks";
+export type Written = "rules" | "guard" | "exclusions" | "local_exclusions" | "env_file" | "worktrunk_hooks";

@@ -180,6 +180,10 @@ _Avoid_: managed rule, injected rules
 Any text Procly writes into a file it does not own, delimited by markers and recorded with the fingerprint of its content.
 _Avoid_: marker section, snippet
 
+**Local install**:
+An `agent install --local` that writes nothing git tracks: the Guard goes into the personal Claude Code settings, the Rules reach the agents through the instructions of the MCP server, and the files written are excluded from git in the shared exclude file.
+_Avoid_: private mode, personal install
+
 **Off**:
 The per-Repository switch that makes Guards and Rules blocks stand aside without removing anything.
 _Avoid_: disable, pause

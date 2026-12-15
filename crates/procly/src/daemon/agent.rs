@@ -7,18 +7,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::hook::{self, HookError};
-use super::managed::{ManagedBlocks, ManagedError, Outcome};
+use super::environment::{self, EXCLUDE_FILE, EXCLUSIONS, EnvironmentError, GITIGNORE_FILE, LOCAL_EXCLUSIONS};
+use super::hook::{self, HookError, Standing};
+use super::managed::{Content, ManagedBlocks, ManagedError, Outcome};
 use super::store::StoreError;
 use super::{Registry, blocking, read_config};
-use crate::config;
 use crate::protocol::{BlockOutcome, BlockReport, GuardService, InstallReport, Request, Response, SwitchReport};
 use crate::topology::{self, Topology, TopologyError};
+use crate::{config, printable};
 
 /// The name of the Managed block holding the Rules block.
 pub(super) const RULES: &str = "rules";
 /// The Claude Code settings of a Worktree, relative to its root.
 pub(super) const SETTINGS: &str = ".claude/settings.json";
+/// The personal Claude Code settings of a Worktree, relative to its root, which a local install writes the Guard into.
+pub(crate) const SETTINGS_LOCAL: &str = ".claude/settings.local.json";
 /// The instruction files Procly looks for, in order, when no file is named.
 pub(super) const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
@@ -32,8 +35,20 @@ pub(super) enum AgentError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Hook(#[from] HookError),
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
     #[error("{file} is outside the Worktree {worktree}, and Procly writes no instruction file outside it")]
     OutsideWorktree { file: PathBuf, worktree: PathBuf },
+    #[error(
+        "{} is tracked by git, and a local install writes nothing git tracks, name a file git does not track",
+        printable::path_line(file)
+    )]
+    TrackedByLocalInstall { file: PathBuf },
+    #[error(
+        "{} holds a line break, which the git exclude file cannot match",
+        printable::path_line(file)
+    )]
+    NotExcludable { file: PathBuf },
     #[error("cannot resolve {path}")]
     Resolve {
         path: PathBuf,
@@ -57,9 +72,14 @@ impl From<Outcome> for BlockOutcome {
 pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Response {
     let registry = Arc::clone(registry);
     let work = move || match request {
-        Request::AgentInstall { cwd, file } => install(&registry, &cwd, file.as_deref()).map(Response::AgentInstall),
+        Request::AgentInstall { cwd, file, local } => {
+            install(&registry, &cwd, file.as_deref(), local).map(Response::AgentInstall)
+        }
         Request::Switch { cwd, off } => switch(&registry, &cwd, off).map(Response::Switched),
         Request::Guard { cwd } => guard(&registry, &cwd),
+        Request::Steering { cwd } => Ok(Response::Steering {
+            lines: steering(&registry, &cwd),
+        }),
         other => unreachable!("only agent requests are handed to the agent module, not {other:?}"),
     };
     blocking("the agent request could not be answered", move || Ok(work()?))
@@ -183,34 +203,178 @@ fn versioned_services(text: &str) -> Vec<(String, Option<Vec<String>>)> {
 /// Writes the Rules block into the instruction file and the Guard into the Claude Code settings of the Worktree
 /// holding `cwd`. Without `file`, the instruction file is the `AGENTS.md` of the Worktree, or its `CLAUDE.md` when
 /// that is the only one, and `AGENTS.md` is created when there is neither.
-pub(super) fn install(registry: &Registry, cwd: &Path, file: Option<&Path>) -> Result<InstallReport, AgentError> {
+///
+/// A `local` install writes nothing git tracks. The Guard goes into the personal settings, the Rules block only into
+/// the file `file` names, since the agents get it from the MCP server otherwise, and the files it writes are added to
+/// the shared git exclude file of the Repository.
+pub(super) fn install(
+    registry: &Registry,
+    cwd: &Path,
+    file: Option<&Path>,
+    local: bool,
+) -> Result<InstallReport, AgentError> {
     let _installing = registry
         .agent
         .lock()
         .expect("the agent mutex is never poisoned, no code panics while holding it");
     let topology = topology_in(cwd)?;
     let worktree = &topology.worktree.path;
-    let instructions = contained(worktree, &instruction_file(worktree, file))?;
+    let instructions = match (file, local) {
+        (None, true) => None,
+        (requested, _) => Some(contained(worktree, &instruction_file(worktree, requested))?),
+    };
     let off = registry.offs.is_off(&topology.git_common_dir)?;
 
     // The settings first, since a file that is not JSON is the likelier failure and nothing is written then.
-    let settings = contained(worktree, &worktree.join(SETTINGS))?;
+    // The CLI tells the developer when the Guard stays where it was, from the file it gets back.
+    let settings = contained(worktree, &guard_file(&registry.managed, worktree, local)?)?;
+    if local {
+        let mut added = Vec::new();
+        if settings.ends_with(SETTINGS_LOCAL) {
+            added.push(environment::local_settings_line());
+        }
+        if let Some(instructions) = &instructions {
+            added.push(local_pattern(worktree, instructions)?);
+        }
+        // Before the Guard and the Rules, so that what they write never shows in `git status`, even for a moment.
+        exclude_local(registry, &topology, &added)?;
+    }
     let guard = hook::install(&registry.managed, &settings)?;
-    let services = services_line(worktree);
-    let rules = registry
-        .managed
-        .write_apart(&instructions, RULES, &rules(off, services.as_deref()))?;
+    let rules = match instructions {
+        None => None,
+        Some(instructions) => {
+            let services = services_line(worktree);
+            let outcome = registry
+                .managed
+                .write_apart(&instructions, RULES, &rules(off, services.as_deref()))?;
+            Some(BlockReport {
+                file: instructions,
+                outcome: outcome.into(),
+            })
+        }
+    };
     Ok(InstallReport {
-        rules: BlockReport {
-            file: instructions,
-            outcome: rules.into(),
-        },
+        rules,
         guard: BlockReport {
             file: settings,
             outcome: guard.into(),
         },
         off,
+        local,
     })
+}
+
+/// The settings file of the Worktree `worktree` the Guard belongs in. A Guard the settings hold stays in its file,
+/// whatever `local` asks for, so that installing again never moves it, never adds a second one, and never writes into
+/// a file the team versions without being asked. Otherwise a `local` install picks the personal settings, and the
+/// other one the settings of the Repository. A Guard that left its file, as after a `git checkout` of the settings,
+/// holds no place: it is written where the flag says.
+pub(super) fn guard_file(managed: &ManagedBlocks, worktree: &Path, local: bool) -> Result<PathBuf, AgentError> {
+    let (asked, other) = if local {
+        (worktree.join(SETTINGS_LOCAL), worktree.join(SETTINGS))
+    } else {
+        (worktree.join(SETTINGS), worktree.join(SETTINGS_LOCAL))
+    };
+    if !holds_guard(hook::standing(managed, &asked)?) && holds_guard(hook::standing(managed, &other)?) {
+        return Ok(other);
+    }
+    Ok(asked)
+}
+
+/// The settings file of the Worktree `worktree` whose Guard `doctor` checks: the one that holds a Guard, the
+/// settings of the Repository first, else the personal settings when only they lost the Guard Procly wrote there,
+/// else the settings of the Repository.
+pub(super) fn checked_guard_file(managed: &ManagedBlocks, worktree: &Path) -> Result<PathBuf, AgentError> {
+    let (shared, personal) = (worktree.join(SETTINGS), worktree.join(SETTINGS_LOCAL));
+    let (in_shared, in_personal) = (hook::standing(managed, &shared)?, hook::standing(managed, &personal)?);
+    let personal_wins = !holds_guard(in_shared)
+        && (holds_guard(in_personal) || (in_personal == Standing::Missing && in_shared != Standing::Missing));
+    Ok(if personal_wins { personal } else { shared })
+}
+
+/// Whether a settings file in `standing` holds a Guard, whoever wrote it.
+fn holds_guard(standing: Standing) -> bool {
+    matches!(standing, Standing::Intact | Standing::Edited)
+}
+
+/// The exclusion pattern of the instruction file `instructions` of a local install, which git must not track already,
+/// since excluding a tracked file changes nothing and the Rules block would show in `git status`.
+fn local_pattern(worktree: &Path, instructions: &Path) -> Result<String, AgentError> {
+    let relative = instructions
+        .strip_prefix(worktree)
+        .map_err(|_| AgentError::OutsideWorktree {
+            file: instructions.to_owned(),
+            worktree: worktree.to_owned(),
+        })?
+        .to_string_lossy()
+        .into_owned();
+    if !topology::tracked(worktree, &format!(":(literal){relative}"))?.is_empty() {
+        return Err(AgentError::TrackedByLocalInstall {
+            file: instructions.to_owned(),
+        });
+    }
+    environment::exclusion_pattern(&relative).ok_or_else(|| AgentError::NotExcludable {
+        file: instructions.to_owned(),
+    })
+}
+
+/// Adds `added`, paths relative to the root of the Worktree, to the Managed block excluding the files of a local
+/// install, in the shared git exclude file of the Repository, and makes sure the generated files are excluded too.
+/// Never the `.gitignore`, which git tracks: one that already holds the block of the generated files is left as it is.
+fn exclude_local(registry: &Registry, topology: &Topology, added: &[String]) -> Result<(), AgentError> {
+    if !ManagedBlocks::holds(&topology.worktree.path.join(GITIGNORE_FILE), EXCLUSIONS)? {
+        environment::exclude(registry, topology, false)?;
+    }
+    let file = topology.git_common_dir.join(EXCLUDE_FILE);
+    let content = match ManagedBlocks::content(&file, LOCAL_EXCLUSIONS)? {
+        Content::Closed(content) => Some(content),
+        Content::Absent | Content::Unclosed => None,
+    };
+    let lines = environment::local_exclusion_lines(content.as_deref(), added);
+    if registry.managed.write(&file, LOCAL_EXCLUSIONS, &lines)? == Outcome::Edited {
+        eprintln!(
+            "the local exclusion block in {} was edited, left as it is, check that it still excludes {}",
+            printable::path_line(&file),
+            printable::line(&added.join(", "))
+        );
+    }
+    Ok(())
+}
+
+/// The lines of the Rules block the MCP server gives an agent working in `cwd`, `None` when nothing is to be steered
+/// there: outside a git Repository, in a Repository that is Off, and in a Worktree whose configuration cannot be read
+/// or declares no Service. Unlike the Rules block of an instruction file, which may be committed, the Services come
+/// from the whole configuration, `procly.local.toml` included, since the instructions are never written anywhere.
+pub(super) fn steering(registry: &Registry, cwd: &Path) -> Option<Vec<String>> {
+    let topology = topology_in(cwd).ok()?;
+    if registry.offs.is_off(&topology.git_common_dir).ok()? {
+        return None;
+    }
+    let config = read_config(&topology.worktree.path).ok()?;
+    let declared: Vec<(&str, Option<&[String]>)> = config
+        .services
+        .iter()
+        .map(|(name, service)| (name.as_str(), service.covers.as_deref()))
+        .collect();
+    let services = naming(&declared)?;
+    Some(steering_lines(&services))
+}
+
+/// The Rules block as the instructions of the MCP server: no heading, no blank line, and the rule not to start a dev
+/// server right after the opening sentence, since a client may keep only the start of the instructions.
+fn steering_lines(services: &str) -> Vec<String> {
+    let lines = rules(false, Some(services));
+    let is_rule = |line: &str| line.starts_with("- Never");
+    let opening = lines
+        .iter()
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("- "));
+    let never = lines.iter().filter(|line| is_rule(line));
+    let rest = lines.iter().filter(|line| line.starts_with("- ") && !is_rule(line));
+    opening
+        .chain(never)
+        .chain(rest)
+        .map(|line| (*line).to_owned())
+        .collect()
 }
 
 /// Switches the Repository holding `cwd` Off or back On, and rewrites the Rules blocks Procly wrote in its Worktrees
@@ -387,6 +551,29 @@ mod tests {
                 ("api".to_owned(), None),
             ]
         );
+    }
+
+    #[test]
+    fn the_steering_lines_open_with_the_rule_not_to_start_a_dev_server() {
+        let services = "- The services of this repository: `web`.";
+        let lines = steering_lines(services);
+
+        assert!(
+            lines[0].starts_with("Dev servers, queue workers and containers"),
+            "{lines:?}"
+        );
+        assert!(lines[1].starts_with("- Never start a dev server"), "{lines:?}");
+        assert_eq!(lines[2], "- The services of this repository: `web`.");
+        assert!(
+            lines.iter().all(|line| !line.is_empty() && !line.starts_with('#')),
+            "{lines:?}"
+        );
+        // The opening sentence and every rule, none lost in the reordering.
+        let bullets = rules(false, Some(services))
+            .iter()
+            .filter(|line| line.starts_with("- "))
+            .count();
+        assert_eq!(lines.len(), bullets + 1);
     }
 
     #[test]

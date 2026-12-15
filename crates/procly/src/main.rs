@@ -408,9 +408,15 @@ enum AgentCommand {
                       JSON or an instruction file outside the Worktree. See docs/agents.md and docs/exit-codes.md."
     )]
     Install {
-        /// The instruction file for the Rules block, inside the Worktree. Defaults to `AGENTS.md`, then `CLAUDE.md`.
+        /// The instruction file for the Rules block, inside the Worktree. Defaults to `AGENTS.md`, then `CLAUDE.md`,
+        /// and to none with `--local`.
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Write nothing git tracks: the Guard goes into `.claude/settings.local.json`, no instruction file is written
+        /// unless `--file` names one, since agents get the Rules from `procly mcp`, and the files written are excluded
+        /// from git in the shared exclude file.
+        #[arg(long)]
+        local: bool,
         #[command(flatten)]
         json: JsonFlag,
     },
@@ -605,8 +611,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         } => worktree_hooks(&state, json.json),
         Command::Unit { command } => unit(&state, &command),
         Command::Agent {
-            command: AgentCommand::Install { file, json },
-        } => agent_install(&state, file, json.json),
+            command: AgentCommand::Install { file, local, json },
+        } => agent_install(&state, file, local, json.json),
         Command::Off { json } => switch(&state, true, json.json),
         Command::On { json } => switch(&state, false, json.json),
         Command::Eject {
@@ -1187,24 +1193,41 @@ fn let_go(released: &Released, dry_run: bool) -> String {
 }
 
 /// Runs `agent install`, printing what became of the Rules block and of the Guard.
-fn agent_install(state: &StateDir, file: Option<PathBuf>, json: bool) -> anyhow::Result<ExitCode> {
+fn agent_install(state: &StateDir, file: Option<PathBuf>, local: bool, json: bool) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
     let file = file.map(|file| cwd.join(file));
-    match client::send(state, &Request::AgentInstall { cwd, file })? {
-        Response::AgentInstall(report) if json => {
-            json::print(&report)?;
-            Ok(ExitCode::SUCCESS)
-        }
+    match client::send(state, &Request::AgentInstall { cwd, file, local })? {
         Response::AgentInstall(report) => {
-            print_block("rules", &report.rules);
-            print_block("guard", &report.guard);
-            if report.off {
-                eprintln!("procly: this Repository is off, the Rules block says so, `procly on` turns it back on");
+            // A Guard already installed stays in its file, which may not be the one the flag asks for.
+            let personal = report.guard.file.ends_with(daemon::SETTINGS_LOCAL);
+            if personal != local {
+                eprintln!(
+                    "procly: the Guard stays in {}, where it was installed, run `procly eject` then `procly agent \
+                     install{}` to move it",
+                    printable::path_line(&report.guard.file),
+                    if local { " --local" } else { "" }
+                );
             }
-            Ok(ExitCode::SUCCESS)
+            agent_install_report(&report, json)
         }
         other => unexpected(other),
     }
+}
+
+/// Prints what `agent install` did, as text or as the JSON document.
+fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow::Result<ExitCode> {
+    if json {
+        json::print(report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(rules) = &report.rules {
+        print_block("rules", rules);
+    }
+    print_block("guard", &report.guard);
+    if report.off && report.rules.is_some() {
+        eprintln!("procly: this Repository is off, the Rules block says so, `procly on` turns it back on");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Runs `off` or `on`, printing the new state and what became of the Rules blocks.

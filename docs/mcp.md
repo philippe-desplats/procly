@@ -17,7 +17,15 @@ Any other MCP client takes the same command and arguments in its server list:
 
 A tool runs its command with the environment of the `procly mcp` process, so the Jobs and Services it starts get that environment and not the one of the shell of your agent. Set what they need in the `env` block of the server entry of your agent.
 
-The server starts the Daemon on demand, on the first tool call, like any other command. It ends when the client closes its input. It gives a client no ownership of the Services it starts, see ADR 0010.
+Started in a git Repository, the server asks the Daemon for its instructions, and starts it on demand for that, like any other command. Elsewhere it starts the Daemon on the first tool call. It ends when the client closes its input. It gives a client no ownership of the Services it starts, see ADR 0010.
+
+## Instructions
+
+The answer to `initialize` carries instructions, which a client such as Claude Code or Codex hands to its model. In a Worktree that declares Services, in `procly.toml` or in `procly.local.toml`, they start with the Rules block: the rule not to start a dev server yourself, the Services of the Worktree and the commands to use. How the tools work comes after. This is how a [local install](agents.md#a-local-install) steers your agents without an instruction file.
+
+They are worked out once, when the server starts, for the directory it starts in. A Service declared later is named by the next session. Outside a git Repository, in a Repository that is [Off](agents.md#procly-off-and-procly-on), in a Worktree that declares no Service or whose configuration cannot be read, and when the Daemon cannot answer, they only say how the tools work.
+
+The rule not to start a dev server comes right after the opening sentence, within the first 512 characters, since a client may keep only the start of the instructions. The whole stays within 4,096 characters, where Claude Code cuts them: a list of Services too long to fit is left out, and the `status` tool lists them.
 
 ## Tools
 

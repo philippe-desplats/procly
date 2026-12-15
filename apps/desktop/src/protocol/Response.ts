@@ -80,7 +80,7 @@ root: string, services: Array<GuardService>,
  * The compose file `settings.compose_file` declares, relative to `root`, `None` when the Worktree declares
  * none and Procly runs the compose file at its root.
  */
-compose_file?: string | null, } | { "response": "eject" } & EjectReport | { "response": "gc" } & GcReport | { "response": "worktree_release" } & ReleaseReport | { "response": "doctor" } & DaemonChecks | { "response": "worktree_hooks" } & HooksReport | { "response": "error", message: string, 
+compose_file?: string | null, } | { "response": "steering", lines: Array<string> | null, } | { "response": "eject" } & EjectReport | { "response": "gc" } & GcReport | { "response": "worktree_release" } & ReleaseReport | { "response": "doctor" } & DaemonChecks | { "response": "worktree_hooks" } & HooksReport | { "response": "error", message: string, 
 /**
  * What kind of refusal the error is, when the caller can act on it rather than Procly having failed. Left out
  * for a failure of Procly itself, and absent from the answers of a Daemon that predates it, which read the

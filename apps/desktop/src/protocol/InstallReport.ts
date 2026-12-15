@@ -4,8 +4,17 @@ import type { BlockReport } from "./BlockReport";
 /**
  * What `agent install` wrote.
  */
-export type InstallReport = { rules: BlockReport, guard: BlockReport, 
+export type InstallReport = { 
+/**
+ * `None` for a local install that names no instruction file, since the Rules reach the agents through the MCP
+ * server then.
+ */
+rules: BlockReport | null, guard: BlockReport, 
 /**
  * Whether the Repository is Off, in which case the Rules block says so.
  */
-off: boolean, };
+off: boolean, 
+/**
+ * Whether the install is local, writing nothing git tracks.
+ */
+local: boolean, };

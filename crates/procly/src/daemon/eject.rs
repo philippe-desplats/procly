@@ -17,9 +17,12 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use super::agent::{INSTRUCTION_FILES, RULES, SETTINGS, contained, rules, services_line};
+use super::agent::{INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, contained, rules, services_line};
 use super::compose::ComposeError;
-use super::environment::{ENV_BLOCK, ENV_FILE, EXCLUDE_FILE, EXCLUSIONS, GITIGNORE_FILE, exclusion_lines};
+use super::environment::{
+    ENV_BLOCK, ENV_FILE, EXCLUDE_FILE, EXCLUSIONS, GITIGNORE_FILE, LOCAL_EXCLUSIONS, exclusion_lines,
+    local_settings_line,
+};
 use super::hook::{self, HookError, Standing};
 use super::job::Job;
 use super::managed::{self, ManagedBlocks, ManagedError, Removal};
@@ -300,17 +303,25 @@ enum Block {
     Rules,
     Guard,
     WorktrunkHooks,
+    LocalExclusions,
     Exclusions,
 }
 
 impl Block {
-    const ALL: [Self; 4] = [Self::Rules, Self::Guard, Self::WorktrunkHooks, Self::Exclusions];
+    const ALL: [Self; 5] = [
+        Self::Rules,
+        Self::Guard,
+        Self::WorktrunkHooks,
+        Self::LocalExclusions,
+        Self::Exclusions,
+    ];
 
     fn written(self) -> Written {
         match self {
             Self::Rules => Written::Rules,
             Self::Guard => Written::Guard,
             Self::WorktrunkHooks => Written::WorktrunkHooks,
+            Self::LocalExclusions => Written::LocalExclusions,
             Self::Exclusions => Written::Exclusions,
         }
     }
@@ -320,6 +331,7 @@ impl Block {
             Self::Rules => RULES,
             Self::Guard => hook::BLOCK,
             Self::WorktrunkHooks => worktrunk::BLOCK,
+            Self::LocalExclusions => LOCAL_EXCLUSIONS,
             Self::Exclusions => EXCLUSIONS,
         }
     }
@@ -328,8 +340,9 @@ impl Block {
     fn defaults(self, worktree: &Path, git_common_dir: &Path) -> Vec<PathBuf> {
         match self {
             Self::Rules => INSTRUCTION_FILES.iter().map(|name| worktree.join(name)).collect(),
-            Self::Guard => vec![worktree.join(SETTINGS)],
+            Self::Guard => vec![worktree.join(SETTINGS), worktree.join(SETTINGS_LOCAL)],
             Self::WorktrunkHooks => vec![worktree.join(worktrunk::CONFIG)],
+            Self::LocalExclusions => vec![git_common_dir.join(EXCLUDE_FILE)],
             Self::Exclusions => vec![worktree.join(GITIGNORE_FILE), git_common_dir.join(EXCLUDE_FILE)],
         }
     }
@@ -338,7 +351,9 @@ impl Block {
     fn held(self, managed: &ManagedBlocks, file: &Path) -> Result<bool, EjectError> {
         Ok(match self {
             Self::Guard => hook::standing(managed, file)? != Standing::Absent,
-            Self::Rules | Self::WorktrunkHooks | Self::Exclusions => ManagedBlocks::holds(file, self.name())?,
+            Self::Rules | Self::WorktrunkHooks | Self::LocalExclusions | Self::Exclusions => {
+                ManagedBlocks::holds(file, self.name())?
+            }
         })
     }
 
@@ -364,6 +379,8 @@ impl Block {
             }
             Self::Guard => hook::remove(managed, file)?,
             Self::WorktrunkHooks => managed.remove(file, worktrunk::BLOCK, &worktrunk::known())?,
+            // Its lines depend on the files installed, so only the shortest is known without a fingerprint.
+            Self::LocalExclusions => managed.remove(file, LOCAL_EXCLUSIONS, &[local_settings_line()])?,
             Self::Exclusions => managed.remove(file, EXCLUSIONS, &[managed::joined(&exclusion_lines())])?,
         })
     }
@@ -670,6 +687,14 @@ fn undo(item: &Left) -> String {
                 "the Managed block that excludes the files Procly generates from git. Delete the line `{open}`, the \
                  line `{close}` and the lines `{env_file}` and `{local_file}` between them. Keep every line that is \
                  yours."
+            )
+        }
+        Written::LocalExclusions => {
+            let (open, close) = markers(LOCAL_EXCLUSIONS);
+            format!(
+                "the Managed block that excludes the files of a local install from git. Delete the line `{open}`, the \
+                 line `{close}` and the lines between them, `{}` among them. Keep every line that is yours.",
+                local_settings_line()
             )
         }
         Written::WorktrunkHooks => {

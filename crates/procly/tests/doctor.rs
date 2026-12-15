@@ -1461,3 +1461,37 @@ fn without_the_setting_a_repository_whose_compose_file_comes_from_compose_file_i
         "{document}"
     );
 }
+
+#[test]
+fn the_guard_of_a_local_install_is_checked_in_the_personal_settings() {
+    let setup = Setup::healthy();
+    // The healthy setup installs the Guard in the settings of the Repository, where it would stay.
+    assert_success(&setup.run(&setup.main_worktree, &["eject"]));
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "install", "--local"]));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "guard"), "passed", "{document}");
+    assert!(
+        message(&document, "guard").contains(".claude/settings.local.json"),
+        "{}",
+        message(&document, "guard")
+    );
+}
+
+#[test]
+fn a_guard_gone_from_the_personal_settings_fails_with_the_local_install_as_fix() {
+    let setup = Setup::healthy();
+    assert_success(&setup.run(&setup.main_worktree, &["eject"]));
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "install", "--local"]));
+    std::fs::remove_file(setup.main_worktree.join(".claude/settings.local.json")).expect("remove the settings");
+
+    let document = json_document(&setup.doctor());
+
+    assert_eq!(status(&document, "guard"), "failed", "{document}");
+    assert_eq!(
+        check(&document, "guard")["fix"],
+        "procly agent install --local",
+        "{document}"
+    );
+}

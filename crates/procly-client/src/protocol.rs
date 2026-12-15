@@ -19,7 +19,7 @@ pub struct Worktree {
 }
 
 /// Bumped on any incompatible change, the Daemon refuses a request carrying another version.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -85,13 +85,20 @@ pub enum Request {
     /// Code settings.
     AgentInstall {
         cwd: PathBuf,
-        /// The instruction file for the Rules block, inside the Worktree. Without it, `AGENTS.md` or `CLAUDE.md`.
+        /// The instruction file for the Rules block, inside the Worktree. Without it, `AGENTS.md` or `CLAUDE.md`, and
+        /// no instruction file at all with `local`.
         file: Option<PathBuf>,
+        /// A local install, that writes nothing git tracks: the Guard goes into the personal Claude Code settings,
+        /// and the files it writes are excluded from git. False when absent.
+        #[serde(default)]
+        local: bool,
     },
     /// Makes the Guards and Rules blocks of the Repository holding `cwd` stand aside, or stand again with `off` unset.
     Switch { cwd: PathBuf, off: bool },
     /// Asks whether the Guard of the Repository holding `cwd` stands, once it met a command it knows.
     Guard { cwd: PathBuf },
+    /// Asks for the Rules block the MCP server hands an agent as its instructions, for the Worktree holding `cwd`.
+    Steering { cwd: PathBuf },
     /// Stops the Services, Jobs and Isolated containers of the Worktree holding `cwd` and removes what Procly wrote
     /// into that Worktree, apart from the Managed blocks that were edited. What every Worktree shares and what belongs
     /// to another Worktree is left, and reported as spared. With `repository`, it does the same for every Worktree of
@@ -228,6 +235,11 @@ pub enum Response {
         /// none and Procly runs the compose file at its root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compose_file: Option<PathBuf>,
+    },
+    /// The lines of the Rules block for the Worktree asked about, `None` when nothing is to be steered there: outside
+    /// a Repository, in a Repository that is Off, or in a Worktree that declares no Service.
+    Steering {
+        lines: Option<Vec<String>>,
     },
     /// The Worktree, or with `repository` the Repository, is ejected.
     Eject(EjectReport),
@@ -378,10 +390,15 @@ pub struct BlockReport {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct InstallReport {
-    pub rules: BlockReport,
+    /// `None` for a local install that names no instruction file, since the Rules reach the agents through the MCP
+    /// server then.
+    pub rules: Option<BlockReport>,
     pub guard: BlockReport,
     /// Whether the Repository is Off, in which case the Rules block says so.
     pub off: bool,
+    /// Whether the install is local, writing nothing git tracks.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// What `off` and `on` did to the Rules blocks of the Repository.
@@ -403,6 +420,8 @@ pub enum Written {
     Guard,
     /// The Managed block excluding the generated files from git.
     Exclusions,
+    /// The Managed block excluding the files of a local install from git.
+    LocalExclusions,
     /// The Env file of a Worktree.
     EnvFile,
     /// The Managed block of the Worktrunk config that runs `worktree init` and `worktree release`.
@@ -416,6 +435,7 @@ impl Written {
             Self::Rules => "rules",
             Self::Guard => "guard",
             Self::Exclusions => "exclusions",
+            Self::LocalExclusions => "local exclusions",
             Self::EnvFile => "env file",
             Self::WorktrunkHooks => "worktrunk hooks",
         }
@@ -1248,7 +1268,7 @@ mod tests {
             job: "3f9a1c2e".to_owned(),
         })
         .unwrap();
-        assert_eq!(line, "{\"version\":24,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
+        assert_eq!(line, "{\"version\":25,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
         assert!(matches!(decode::<Request>(&line), Ok(Request::Wait { job }) if job == "3f9a1c2e"));
     }
 
@@ -1261,14 +1281,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             covered,
-            "{\"version\":24,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
+            "{\"version\":25,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
         );
         let alone = encode(Response::Logs {
             output: "a\n".to_owned(),
             group: None,
         })
         .unwrap();
-        assert_eq!(alone, "{\"version\":24,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
+        assert_eq!(alone, "{\"version\":25,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
         assert!(matches!(
             decode::<Response>(&alone),
             Ok(Response::Logs { group: None, .. })
@@ -1284,7 +1304,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             conflict,
-            "{\"version\":24,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
+            "{\"version\":25,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
         );
         assert!(matches!(
             decode::<Response>(&conflict),
@@ -1300,7 +1320,7 @@ mod tests {
             kind: None,
         })
         .unwrap();
-        let before = "{\"version\":24,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
+        let before = "{\"version\":25,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
         assert_eq!(failure, before);
         assert!(matches!(
             decode::<Response>(before),
@@ -1317,7 +1337,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":24,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
+            "{\"version\":25,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1334,7 +1354,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":24,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
+            "{\"version\":25,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1342,7 +1362,7 @@ mod tests {
         ));
 
         // A request from a client that never heard of the flag is a real release.
-        let absent = "{\"version\":24,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
+        let absent = "{\"version\":25,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
         assert!(matches!(
             decode::<Request>(absent),
             Ok(Request::WorktreeRelease { dry_run: false, .. })
@@ -1558,7 +1578,7 @@ mod tests {
 
     #[test]
     fn a_logs_request_without_follow_asks_for_the_backlog_only() {
-        let line = r#"{"version":24,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
+        let line = r#"{"version":25,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
         assert!(matches!(
             decode::<Request>(line),
             Ok(Request::Logs { follow: false, .. })
@@ -1573,20 +1593,20 @@ mod tests {
         .unwrap();
         assert_eq!(
             output,
-            "{\"version\":24,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
+            "{\"version\":25,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
         );
         assert!(matches!(decode::<Response>(&output), Ok(Response::Output { text }) if text == "ready\n"));
         let dropped = encode(Response::OutputDropped { bytes: 4096 }).unwrap();
         assert_eq!(
             dropped,
-            "{\"version\":24,\"response\":\"output_dropped\",\"bytes\":4096}\n"
+            "{\"version\":25,\"response\":\"output_dropped\",\"bytes\":4096}\n"
         );
         assert!(matches!(
             decode::<Response>(&dropped),
             Ok(Response::OutputDropped { bytes: 4096 })
         ));
         let ended = encode(Response::LogsEnded).unwrap();
-        assert_eq!(ended, "{\"version\":24,\"response\":\"logs_ended\"}\n");
+        assert_eq!(ended, "{\"version\":25,\"response\":\"logs_ended\"}\n");
         assert!(matches!(decode::<Response>(&ended), Ok(Response::LogsEnded)));
     }
 
