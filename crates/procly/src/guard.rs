@@ -556,6 +556,14 @@ fn compose_services(words: &[String]) -> Vec<&str> {
 pub(crate) fn recognize(command_line: &str) -> Option<Recognized> {
     let mut moved_to: Option<String> = None;
     segments(command_line).into_iter().find_map(|segment| {
+        // What the shell runs inside the double quotes of the command, before the command:
+        // ``git commit -m "keep `npm run dev` working"``.
+        if let Some(recognized) = segment.substitutions.iter().find_map(|line| recognize(line)) {
+            return Some(Recognized {
+                moved_to: recognized.moved_to.or_else(|| moved_to.clone()),
+                ..recognized
+            });
+        }
         let words = strip_launchers(&segment.words);
         if matches!(words.first().map(|word| basename(word)), Some("cd" | "pushd")) {
             let to = words.get(1).map_or("~", String::as_str);
@@ -992,6 +1000,51 @@ mod tests {
             "   ",
         ] {
             assert_eq!(kind(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_substitution_the_shell_runs_is_read_and_text_it_only_writes_is_not() {
+        let dev = Some(Kind::DevServer);
+        for (command, expected) in [
+            // The body of a heredoc is text, whose substitutions the shell runs unless its delimiter is quoted.
+            ("cat > f <<'EOF'\n`bun run dev` keeps working.\nEOF", None),
+            ("cat > f <<'EOF'\nbun run dev\nEOF", None),
+            ("cat > f <<EOF\n$(bun run dev)\nEOF", dev),
+            ("cat > f <<EOF\nkeep `bun run dev` working\nEOF", dev),
+            // A shell fed the body runs it.
+            ("bash <<'EOF'\nbun run dev\nEOF", dev),
+            ("cat <<'EOF' | bash\nbun run dev\nEOF", dev),
+            ("bash -euo pipefail <<'EOF'\nbun run dev\nEOF", dev),
+            ("bash <<'EOF' 2>&1\nbun run dev\nEOF", dev),
+            ("cat <<'EOF' |\nbun run dev\nEOF\nsh", dev),
+            // A `<<` in a comment opens no heredoc.
+            ("ls # see <<EOF\nbun run dev\nEOF", dev),
+            // What follows the closing delimiter is a command again.
+            ("cat > f <<'EOF'\nnotes\nEOF\nbun run dev", dev),
+            ("cat > f <<-'EOF'\n\tbun run dev\n\tEOF", None),
+            ("cat > f <<-'EOF'\n\tnotes\n\tEOF\nbun run dev", dev),
+            ("cat > a <<'A'; cat > b <<'B'\nbun run dev\nA\nnext dev\nB", None),
+            (
+                "cat > a <<'A'; cat > b <<'B'\nbun run dev\nA\nnext dev\nB\nbun run dev",
+                dev,
+            ),
+            // A delimiter never found leaves the line read as before.
+            ("cat > f <<'EOF'\nbun run dev", dev),
+            // Double quotes hide no substitution, single quotes and an escaped backtick do.
+            ("echo \"`bun run dev`\"", dev),
+            ("echo \"$(bun run dev)\"", dev),
+            ("git commit -m \"keep `bun run dev` working\"", dev),
+            ("echo \"$(echo \"x\" && bun run dev)\"", dev),
+            ("echo \"$(cd web && pwd)\" && bun run dev", dev),
+            ("echo \"\\`bun run dev\\`\"", None),
+            ("echo '`bun run dev`'", None),
+            ("echo `bun run dev`", dev),
+            ("git commit -m 'bun run dev'", None),
+            ("echo \"a && npm run dev\"", None),
+            ("cat <<< 'bun run dev'", None),
+        ] {
+            assert_eq!(kind(command), expected, "{command}");
         }
     }
 

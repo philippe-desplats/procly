@@ -151,7 +151,15 @@ The Guard never breaks the agent. It exits with 0 whatever happens, and lets the
 
 ### Recognized commands
 
-The Guard reads each simple command of the line, so `cd apps/web && PORT=3000 npm run dev`, `nohup next dev &`, `npx vite` and `bash -c 'bun run dev'` are recognized, while a command that only appears inside quotes, as in `git commit -m 'npm run dev'`, is not.
+The Guard reads each simple command of the line, so `cd apps/web && PORT=3000 npm run dev`, `nohup next dev &`, `npx vite` and `bash -c 'bun run dev'` are recognized.
+
+It reads text the way the shell does, so that a command written in text is let through and a command the shell runs is not:
+
+- Inside single quotes nothing runs: `git commit -m 'npm run dev'` is let through.
+- Inside double quotes a separator splits nothing, so `echo "a && npm run dev"` is let through, but the shell runs a `$(...)` or a backtick substitution: ``git commit -m "keep `npm run dev` working"`` starts `npm run dev` and is recognized. An escaped backtick, `` \` ``, is text.
+- The body of a heredoc is text, so a commit message or a file written with `cat > notes.md <<'EOF'` may name any command. With an unquoted delimiter, as in `<<EOF`, the shell still runs the substitutions of the body, which are read as above. `<<-` and several heredocs on one line are read too, and the line after the closing delimiter is a command again.
+- A heredoc given to a shell that is given no command line with `-c`, as in `bash <<'EOF'`, `bash -o pipefail <<'EOF'` or `cat <<'EOF' | sh`, is read as a command line, as the argument of `bash -c` is. Such a shell may read a script instead, which the Guard cannot always tell from the value of an option, so it errs on the side of reading the body.
+- A heredoc whose delimiter never comes is not one: its lines are read as commands. Neither is a `<<` in a comment.
 
 | What it starts | Recognized commands |
 | --- | --- |
