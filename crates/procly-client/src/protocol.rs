@@ -713,9 +713,15 @@ pub enum ServiceEnd {
     Signaled {
         signal: i32,
     },
-    /// The Service did not become healthy in time, and its whole process tree was stopped.
+    /// The Service did not become healthy within `timeout_ms`, the health timeout it declares, and its whole process
+    /// tree, or its container, was stopped.
     HealthTimeout {
         timeout_ms: u64,
+        /// For a Compose service, how much of `timeout_ms` starting its container took, `docker compose up --wait` and
+        /// the checks before it, at most `timeout_ms`, until the probes began. Absent for a Process service, and from a
+        /// Daemon older than the key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starting_ms: Option<u64>,
     },
     /// `down` stopped the Service.
     Stopped,

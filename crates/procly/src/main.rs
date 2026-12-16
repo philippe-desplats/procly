@@ -980,10 +980,13 @@ fn unhealthy(service: &str, end: &ServiceEnd) -> (String, u8) {
             "ended when the Daemon restarted, before it became healthy".to_owned(),
             EXIT_SERVICE_ENDED,
         ),
-        ServiceEnd::HealthTimeout { timeout_ms } => (
+        ServiceEnd::HealthTimeout {
+            timeout_ms,
+            starting_ms,
+        } => (
             format!(
-                "did not become healthy within {}, its process tree was stopped",
-                duration::format(Duration::from_millis(timeout_ms))
+                "did not become healthy within {}",
+                status::health_timeout(timeout_ms, starting_ms)
             ),
             EXIT_TIMEOUT,
         ),

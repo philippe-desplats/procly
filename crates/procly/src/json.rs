@@ -384,8 +384,18 @@ mod tests {
             (ServiceEnd::Idle { timeout_ms: 5 }, r#"{"kind":"idle","timeout_ms":5}"#),
             (ServiceEnd::Failed { restarts: 2 }, r#"{"kind":"failed","restarts":2}"#),
             (
-                ServiceEnd::HealthTimeout { timeout_ms: 5 },
+                ServiceEnd::HealthTimeout {
+                    timeout_ms: 5,
+                    starting_ms: None,
+                },
                 r#"{"kind":"health_timeout","timeout_ms":5}"#,
+            ),
+            (
+                ServiceEnd::HealthTimeout {
+                    timeout_ms: 5,
+                    starting_ms: Some(3),
+                },
+                r#"{"kind":"health_timeout","timeout_ms":5,"starting_ms":3}"#,
             ),
             (
                 ServiceEnd::PortMismatch {

@@ -1210,6 +1210,7 @@ async fn check_health(
                 }
                 Verdict::Listening | Verdict::Pending => service.request_stop(ServiceEnd::HealthTimeout {
                     timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    starting_ms: None,
                 }),
             }
             return None;

@@ -481,7 +481,10 @@ mod tests {
             ServiceEnd::Exited { code: 1 },
             ServiceEnd::Exited { code: -1 },
             ServiceEnd::Signaled { signal: 9 },
-            ServiceEnd::HealthTimeout { timeout_ms: 30_000 },
+            ServiceEnd::HealthTimeout {
+                timeout_ms: 30_000,
+                starting_ms: None,
+            },
             ServiceEnd::Failed { restarts: 3 },
             ServiceEnd::PortMismatch {
                 leased: 24_000,

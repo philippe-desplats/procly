@@ -1897,16 +1897,27 @@ fn docker_up_leaves_the_wait_out_of_the_health_timeout() {
         return;
     };
     // Shorter than the wait the start goes through. The service answers only after its start, so a health timeout
-    // the wait had spent leaves no time for it, while `docker compose up --wait` and this delay fit in it.
-    let fixture = fixture("health = { path = \"/\", timeout = \"8s\" }\n");
+    // the wait had spent leaves no time for it, while `docker compose up --wait` on a loaded machine and this delay fit
+    // in it.
+    let fixture = fixture("health = { path = \"/\", timeout = \"18s\" }\n");
     std::fs::write(
         fixture.main.join("compose.yaml"),
         slow_http_compose_file(&fixture.project.name),
     )
     .expect("write the compose file");
     let port = fixture.port;
-    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
-    let _forward = Holder::start(ENGINE, port, Duration::from_millis(8500));
+    // The Daemon this starts waits for a port being closed longer than the 10 s of `CLOSING_BOUND`, so that the port can
+    // be held longer than the health timeout.
+    let env = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PROCLY_TEST_CLOSING_BOUND_MS", "30000")
+        .args(["env", "db"])
+        .output()
+        .expect("the procly binary runs");
+    assert_success(&env);
+    let _forward = Holder::start(ENGINE, port, Duration::from_secs(20));
 
     let output = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
 
@@ -1914,6 +1925,37 @@ fn docker_up_leaves_the_wait_out_of_the_health_timeout() {
     assert_eq!(
         stdout(&output),
         format!("db started http://localhost:{port} port {port}\n")
+    );
+}
+
+#[test]
+fn docker_up_of_a_compose_service_that_never_answers_reports_the_timeout_declared() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    // The service echoes what it reads, never an HTTP answer. The timeout leaves `docker compose up --wait` the time to
+    // create the container on a loaded runner: a `docker compose up` cut short leaves the engine creating it.
+    let fixture = fixture("health = { path = \"/\", timeout = \"10s\" }\n");
+
+    let output = fixture.procly.procly_in(&fixture.main, &["up", "--json", "db"]);
+
+    assert_eq!(output.status.code(), Some(124), "stderr: {}", stderr(&output));
+    let document = common::json_document(&output);
+    assert_eq!(document["result"], serde_json::json!("unhealthy"), "{document}");
+    let end = &document["end"];
+    assert_eq!(end["kind"], serde_json::json!("health_timeout"), "{document}");
+    assert_eq!(end["timeout_ms"], serde_json::json!(10000), "{document}");
+    let starting = end["starting_ms"].as_u64().expect("the time the start took");
+    assert!(starting > 0 && starting <= 10000, "{document}");
+
+    let text = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_eq!(text.status.code(), Some(124), "stderr: {}", stderr(&text));
+    let error = stderr(&text);
+    assert!(
+        error.contains("service db did not become healthy within 10s, ")
+            && error.contains(" of it spent starting its container, its container was stopped"),
+        "{error}"
     );
 }
 

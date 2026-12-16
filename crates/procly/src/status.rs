@@ -202,15 +202,29 @@ fn ports(ports: &[u16]) -> String {
     }
 }
 
+/// The health timeout a Service did not become healthy within, then what was stopped: `8s, 3856ms of it spent starting
+/// its container, its container was stopped` for a Compose service, whose start took part of it, `1s, its process tree
+/// was stopped` for a Process service.
+pub(crate) fn health_timeout(timeout_ms: u64, starting_ms: Option<u64>) -> String {
+    let timeout = duration::format(Duration::from_millis(timeout_ms));
+    match starting_ms {
+        Some(starting_ms) => format!(
+            "{timeout}, {} of it spent starting its container, its container was stopped",
+            duration::format(Duration::from_millis(starting_ms))
+        ),
+        None => format!("{timeout}, its process tree was stopped"),
+    }
+}
+
 /// How the Service `service` ended, after `ended: `.
 fn ended(service: &str, end: &ServiceEnd) -> String {
     match end {
         ServiceEnd::Exited { code } => format!("exited with code {code}"),
         ServiceEnd::Signaled { signal } => format!("killed by signal {signal}"),
-        ServiceEnd::HealthTimeout { timeout_ms } => format!(
-            "not healthy within {}, its process tree was stopped",
-            duration::format(Duration::from_millis(*timeout_ms))
-        ),
+        ServiceEnd::HealthTimeout {
+            timeout_ms,
+            starting_ms,
+        } => format!("not healthy within {}", health_timeout(*timeout_ms, *starting_ms)),
         ServiceEnd::Stopped => "stopped by procly down".to_owned(),
         ServiceEnd::Idle { timeout_ms } => format!(
             "stopped after {} idle",
@@ -276,6 +290,15 @@ mod tests {
     use super::*;
     use crate::protocol::{CoveredService, RepositoryStatus, WorktreeStatus};
     use crate::topology::Worktree;
+
+    #[test]
+    fn a_health_timeout_names_the_timeout_declared_and_what_the_start_of_a_compose_service_took() {
+        assert_eq!(
+            health_timeout(8000, Some(3856)),
+            "8s, 3856ms of it spent starting its container, its container was stopped"
+        );
+        assert_eq!(health_timeout(1000, None), "1s, its process tree was stopped");
+    }
 
     fn job(id: &str, command: &str, cwd: &str, state: JobState) -> JobStatus {
         JobStatus {

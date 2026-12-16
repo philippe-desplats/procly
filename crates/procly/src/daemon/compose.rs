@@ -59,6 +59,21 @@ const READY_INTERVAL: Duration = Duration::from_millis(250);
 /// more than 5 s. A later run saw 1 closing of 10.9 s in 88 under 16 busy loops, so the bound covers nearly all of
 /// them, not all.
 const CLOSING_BOUND: Duration = Duration::from_secs(10);
+
+/// Set to a number of milliseconds, it replaces [`CLOSING_BOUND`] in the Daemon that reads it, so that a test can hold a
+/// port longer than a health timeout that still leaves a loaded machine the time to run `docker compose up --wait`.
+const TEST_CLOSING_BOUND_ENV: &str = "PROCLY_TEST_CLOSING_BOUND_MS";
+
+/// [`CLOSING_BOUND`], or the span [`TEST_CLOSING_BOUND_ENV`] sets, read once.
+fn closing_bound() -> Duration {
+    static BOUND: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *BOUND.get_or_init(|| {
+        std::env::var(TEST_CLOSING_BOUND_ENV)
+            .ok()
+            .and_then(|milliseconds| milliseconds.parse().ok())
+            .map_or(CLOSING_BOUND, Duration::from_millis)
+    })
+}
 /// How long a start waits before it looks again at a port being closed.
 const CLOSING_INTERVAL: Duration = Duration::from_millis(200);
 /// How many characters of the output of a failed command an error shows, its end being where the cause is.
@@ -478,7 +493,7 @@ impl Composes {
             Begun::Started { waited_out, closing } => (waited_out, closing),
             Begun::Adopted(adopted) => {
                 // Not adopted until it answers, so that a container Procly does not own is never stopped.
-                if wait_healthy(&spec.health, spec.health_timeout).await.is_err() {
+                if !healthy_within(&spec.health, spec.health_timeout).await {
                     return Err(ComposeError::AdoptedUnhealthy {
                         service: spec.name.clone(),
                         container: adopted.name,
@@ -508,7 +523,12 @@ impl Composes {
             // The health timeout covers `docker compose up --wait` and the probes together, and not the wait for a port
             // the Docker engine was still closing.
             let spent = began.elapsed().saturating_sub(closing);
-            wait_healthy(&spec.health, spec.health_timeout.saturating_sub(spent)).await
+            if healthy_within(&spec.health, spec.health_timeout.saturating_sub(spent)).await {
+                Ok(())
+            } else {
+                // The timeout declared, not what was left of it, with how much of it the start took.
+                Err(health_timeout(spec.health_timeout, spent))
+            }
         };
         if health.is_ok() {
             let created = match planned(plan).await {
@@ -1373,7 +1393,8 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
             let _ = docker.stop().await;
             return Err(error);
         }
-        Err(_) => Some(health_timeout(spec.health_timeout)),
+        // `docker compose up --wait` took the whole health timeout.
+        Err(_) => Some(health_timeout(spec.health_timeout, spec.health_timeout)),
     };
     Ok((docker, Begun::Started { waited_out, closing }))
 }
@@ -1539,22 +1560,25 @@ fn tail(text: &str) -> String {
     text.chars().skip(skip).collect()
 }
 
-fn health_timeout(timeout: Duration) -> ServiceEnd {
+/// The end of a Compose service that did not become healthy within `timeout`, the health timeout it declares, its start
+/// having taken `starting` of it. The steps before `docker compose up --wait` count in the start, while the command
+/// itself is given the whole timeout, so a start that took longer than the timeout is told as having taken all of it.
+fn health_timeout(timeout: Duration, starting: Duration) -> ServiceEnd {
+    let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
     ServiceEnd::HealthTimeout {
-        timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        timeout_ms: millis(timeout),
+        starting_ms: Some(millis(starting.min(timeout))),
     }
 }
 
-/// Probes the health check of the Service until it passes, or `timeout` has passed.
-async fn wait_healthy(health: &HealthCheck, timeout: Duration) -> Result<(), ServiceEnd> {
+/// Probes the health check of the Service until it passes, `true`, or `timeout` has passed, `false`.
+async fn healthy_within(health: &HealthCheck, timeout: Duration) -> bool {
     let probing = async {
         while !health.passes().await {
             tokio::time::sleep(HEALTH_INTERVAL).await;
         }
     };
-    tokio::time::timeout(timeout, probing)
-        .await
-        .map_err(|_| health_timeout(timeout))
+    tokio::time::timeout(timeout, probing).await.is_ok()
 }
 
 impl Docker {
@@ -1677,7 +1701,7 @@ impl Docker {
                 _ => None,
             }));
             let since = *since.get_or_insert_with(Instant::now);
-            let left = CLOSING_BOUND.saturating_sub(since.elapsed());
+            let left = closing_bound().saturating_sub(since.elapsed());
             if left.is_zero() {
                 break (Occupants::Conflicts(conflicts), true);
             }
@@ -2126,6 +2150,24 @@ fn trimmed_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_health_timeout_keeps_the_timeout_declared_and_tells_what_the_start_took() {
+        assert_eq!(
+            health_timeout(Duration::from_secs(8), Duration::from_millis(3856)),
+            ServiceEnd::HealthTimeout {
+                timeout_ms: 8000,
+                starting_ms: Some(3856),
+            }
+        );
+        assert_eq!(
+            health_timeout(Duration::from_secs(8), Duration::from_millis(8500)),
+            ServiceEnd::HealthTimeout {
+                timeout_ms: 8000,
+                starting_ms: Some(8000),
+            }
+        );
+    }
 
     #[test]
     fn a_container_that_does_not_run_names_the_drop_to_run_again() {
