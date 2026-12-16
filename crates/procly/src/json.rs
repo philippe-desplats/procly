@@ -440,9 +440,17 @@ mod tests {
         );
         assert_eq!(
             json(&Occupant::Unknown {
-                find: "lsof".to_owned()
+                find: "lsof".to_owned(),
+                container: false,
             }),
             r#"{"kind":"unknown","find":"lsof"}"#
+        );
+        assert_eq!(
+            json(&Occupant::Unknown {
+                find: "docker ps --filter publish=5432".to_owned(),
+                container: true,
+            }),
+            r#"{"kind":"unknown","find":"docker ps --filter publish=5432","container":true}"#
         );
         assert_eq!(json(&Written::EnvFile), r#""env_file""#);
         assert_eq!(json(&Written::WorktrunkHooks), r#""worktrunk_hooks""#);

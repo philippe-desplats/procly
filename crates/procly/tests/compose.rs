@@ -768,20 +768,28 @@ fn docker_a_container_holding_the_lease_without_matching_labels_is_a_conflict_pr
 
     assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
     let error = stderr(&output);
-    assert!(
-        error.contains(&format!(
-            "port {port} of its Lease is held by container {} started outside Procly, stop it with `docker stop {}`",
-            foreign.name, foreign.name
-        )),
-        "{error}"
+    let named = format!(
+        "port {port} of its Lease is held by container {} started outside Procly, stop it with `docker stop {}`",
+        foreign.name, foreign.name
     );
+    // A busy engine may not name it in time, which Procly says, with the command that finds it.
+    let unnamed = format!(
+        "port {port} of its Lease is held by a container Docker did not name in time, find it with `docker ps \
+         --filter publish={port}`"
+    );
+    assert!(error.contains(&named) || error.contains(&unnamed), "{error}");
     assert!(foreign.is_running(), "Procly stopped a container it does not own");
     assert!(
         fixture.project.container().is_empty(),
         "Procly created the container anyway"
     );
 
-    run_stop_command(&error);
+    let stop = if error.contains(&named) {
+        error.clone()
+    } else {
+        format!("stop it with `docker stop {}`", foreign.name)
+    };
+    run_stop_command(&stop);
     assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
 }
 
@@ -1977,4 +1985,118 @@ fn doctor_reports_a_lease_only_the_engine_listens_on_without_waiting() {
         stderr(&output)
     );
     assert_reported_without_waiting(elapsed);
+}
+
+/// A stand-in `docker` for a Compose service that needs no Docker engine: `compose version` and `compose config`
+/// answer for the service `db` of [`fixture`], publishing `$DB_PORT`, and `ps` lists nothing. While a `ps-hangs` file
+/// sits next to it, a `ps` looking for what publishes a port runs past the time limit of the lookup, as a slow engine
+/// does.
+const STAND_IN_DOCKER: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+    *"version --short"*) echo 2.29.1 ;;
+    *"config --format json"*) printf '{"name":"stand-in","services":{"db":{"ports":[{"published":"%s"}]}}}\n' "$DB_PORT" ;;
+    "ps "*publish=*) [ ! -f "$dir/ps-hangs" ] || exec sleep 8 ;;
+esac
+exit 0
+"#;
+
+/// The directory of a [`STAND_IN_DOCKER`], whose `ps` runs past the time limit of the lookup when `ps_hangs`.
+fn stand_in_docker(fixture: &Fixture, ps_hangs: bool) -> PathBuf {
+    let bin = fixture.procly.scratch().join("bin");
+    std::fs::create_dir_all(&bin).expect("create the bin directory");
+    let docker = bin.join("docker");
+    std::fs::write(&docker, STAND_IN_DOCKER).expect("write the stand-in docker");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    if ps_hangs {
+        std::fs::write(bin.join("ps-hangs"), "").expect("make ps hang");
+    }
+    bin
+}
+
+/// Runs `procly` in the Main worktree with the stand-in `docker` of `bin` first on the `PATH`. The Daemon it starts
+/// keeps that `PATH` and waits for no port the engine may be closing.
+fn procly_with_docker(fixture: &Fixture, bin: &Path, args: &[&str]) -> std::process::Output {
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PATH", path)
+        .env("PROCLY_TEST_CLOSING_BOUND_MS", "1")
+        .args(args)
+        .output()
+        .expect("the procly binary runs")
+}
+
+#[test]
+fn a_lease_only_the_engine_listens_on_while_docker_does_not_answer_is_held_by_a_container_docker_did_not_name() {
+    let fixture = fixture("");
+    let port = fixture.port;
+    let bin = stand_in_docker(&fixture, true);
+    assert_success(&procly_with_docker(&fixture, &bin, &["env", "db"]));
+    let _forward = Holder::start(ENGINE, port, NEVER);
+
+    let output = procly_with_docker(&fixture, &bin, &["up", "--json", "db"]);
+
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let document = common::json_document(&output);
+    assert_eq!(
+        document["conflicts"][0]["occupant"],
+        serde_json::json!({ "kind": "unknown", "find": format!("docker ps --filter publish={port}"), "container": true }),
+        "{document}"
+    );
+
+    let text = procly_with_docker(&fixture, &bin, &["up", "db"]);
+
+    assert_eq!(text.status.code(), Some(5), "stderr: {}", stderr(&text));
+    assert!(
+        stderr(&text).contains(&format!(
+            "port {port} of its Lease is held by a container Docker did not name in time, find it with `docker ps \
+             --filter publish={port}`"
+        )),
+        "{}",
+        stderr(&text)
+    );
+
+    let doctor = procly_with_docker(&fixture, &bin, &["doctor"]);
+
+    assert!(
+        stdout(&doctor).contains(&format!("port {port} of "))
+            && stdout(&doctor).contains("is held by a container Docker did not name in time")
+            && stdout(&doctor).contains(&format!("docker ps --filter publish={port}")),
+        "{}\n{}",
+        stdout(&doctor),
+        stderr(&doctor)
+    );
+}
+
+#[test]
+fn a_lease_only_the_engine_listens_on_while_docker_lists_no_container_is_held_by_something_procly_cannot_name() {
+    let fixture = fixture("");
+    let port = fixture.port;
+    let bin = stand_in_docker(&fixture, false);
+    assert_success(&procly_with_docker(&fixture, &bin, &["env", "db"]));
+    let _forward = Holder::start(ENGINE, port, NEVER);
+
+    let output = procly_with_docker(&fixture, &bin, &["up", "--json", "db"]);
+
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let document = common::json_document(&output);
+    assert_eq!(
+        document["conflicts"][0]["occupant"],
+        serde_json::json!({ "kind": "unknown", "find": format!("lsof -nP -iTCP:{port} -sTCP:LISTEN") }),
+        "{document}"
+    );
+
+    let text = procly_with_docker(&fixture, &bin, &["up", "db"]);
+
+    assert!(
+        stderr(&text).contains(&format!(
+            "port {port} of its Lease is held by something Procly cannot name started outside Procly, find it with \
+             `lsof -nP -iTCP:{port} -sTCP:LISTEN`"
+        )),
+        "{}",
+        stderr(&text)
+    );
 }

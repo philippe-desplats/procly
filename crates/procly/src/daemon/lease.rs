@@ -149,7 +149,9 @@ impl Holder {
                 ),
             },
             Self::Process(Some((_, Some(stop)))) => format!("{release}, or stop it with `{stop}`"),
-            Self::Process(Some((Occupant::Unknown { find }, None))) => format!("{release}, or find it with `{find}`"),
+            Self::Process(Some((Occupant::Unknown { find, .. }, None))) => {
+                format!("{release}, or find it with `{find}`")
+            }
             // A process found on the port listens there, it never frees the port by itself.
             Self::Process(Some((_, None))) => {
                 format!("{release}, or find it with `lsof -nP -iTCP:{port} -sTCP:LISTEN`")
@@ -1836,6 +1838,7 @@ mod tests {
             Holder::Process(Some((
                 Occupant::Unknown {
                     find: "lsof -nP -iTCP:3000 -sTCP:LISTEN".to_owned(),
+                    container: false,
                 },
                 None,
             ))),

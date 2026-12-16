@@ -75,6 +75,20 @@ impl Container {
 /// environment of the Daemon otherwise. `None` when Docker cannot tell, as when it is not installed or not running.
 /// Blocking.
 pub(super) fn containers(args: &[&str], env: Option<&[(String, String)]>) -> Option<Vec<Container>> {
+    listed(args, env).ok()
+}
+
+/// Why `docker ps` listed no containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unlisted {
+    /// It ran past the time limit of a lookup, as it does when the engine is slow.
+    TimedOut,
+    /// It could not run or failed, as when Docker is not installed or not running.
+    Failed,
+}
+
+/// [`containers`], telling why Docker could not tell. Blocking.
+fn listed(args: &[&str], env: Option<&[(String, String)]>) -> Result<Vec<Container>, Unlisted> {
     let mut command = spawn::command("docker");
     command
         .arg("ps")
@@ -85,16 +99,15 @@ pub(super) fn containers(args: &[&str], env: Option<&[(String, String)]>) -> Opt
     if let Some(env) = env {
         command.env_clear().envs(env.iter().map(|(name, value)| (name, value)));
     }
-    let output = listeners::bounded_output(&mut command).ok()??;
-    if !output.status.success() {
-        return None;
-    }
-    Some(
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(parse_container)
-            .collect(),
-    )
+    let output = match listeners::bounded_output(&mut command) {
+        Ok(Some(output)) if output.status.success() => output,
+        Ok(None) => return Err(Unlisted::TimedOut),
+        _ => return Err(Unlisted::Failed),
+    };
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(parse_container)
+        .collect())
 }
 
 /// What holds a port that answers.
@@ -105,6 +118,9 @@ pub(super) enum Holding {
     /// Only processes of the Docker engine listen, as they do for a while on a published port whose container has
     /// stopped.
     EngineOnly,
+    /// Only processes of the Docker engine listen, and `docker ps` ran past its time limit when asked what publishes
+    /// the port: a container very likely does, which Docker did not name in time.
+    Unnamed,
     /// Something answers and `lsof` sees no listener, such as a process of another user.
     Unseen,
     /// Something answers and `lsof` could not tell what listens: it could not run, or ran past its time limit.
@@ -115,16 +131,24 @@ impl Holding {
     /// Whether the port may be one being closed, so that looking again can find it free: only the Docker engine
     /// listens on it, or `lsof` could not tell.
     pub(super) fn may_be_closing(&self) -> bool {
-        matches!(self, Self::EngineOnly | Self::Unread)
+        matches!(self, Self::EngineOnly | Self::Unnamed | Self::Unread)
     }
 
     /// The occupant of `port` with the command that stops it, as Procly reports it.
     pub(super) fn into_occupant(self, port: u16) -> (Occupant, Option<String>) {
         match self {
             Self::Named { occupant, stop } => (occupant, Some(stop)),
+            Self::Unnamed => (
+                Occupant::Unknown {
+                    find: format!("docker ps --filter publish={port}"),
+                    container: true,
+                },
+                None,
+            ),
             Self::EngineOnly | Self::Unseen | Self::Unread => (
                 Occupant::Unknown {
                     find: format!("lsof -nP -iTCP:{port} -sTCP:LISTEN"),
+                    container: false,
                 },
                 None,
             ),
@@ -165,7 +189,10 @@ fn holding_besides(
         return None;
     }
     let filter = format!("publish={port}");
-    if let Some(container) = containers(&["--filter", &filter], env).and_then(|found| found.into_iter().next()) {
+    let publishing = listed(&["--filter", &filter], env);
+    if let Ok(found) = &publishing
+        && let Some(container) = found.first()
+    {
         return Some(Holding::Named {
             stop: format!("docker stop {}", container.name),
             occupant: container.occupant(),
@@ -179,7 +206,18 @@ fn holding_besides(
             return None;
         }
     }
-    of_listeners(listeners, || answers(port))
+    let holding = of_listeners(listeners, || answers(port))?;
+    Some(with_docker_ps(holding, publishing.err()))
+}
+
+/// `holding` once `docker ps` was asked what publishes the port and could not tell when `unlisted`: a port only the
+/// Docker engine listens on is held by a container Docker did not name in time when `docker ps` ran past its time
+/// limit. A `docker ps` that failed names nothing: Docker may not run at all.
+fn with_docker_ps(holding: Holding, unlisted: Option<Unlisted>) -> Holding {
+    match (holding, unlisted) {
+        (Holding::EngineOnly, Some(Unlisted::TimedOut)) => Holding::Unnamed,
+        (holding, _) => holding,
+    }
 }
 
 /// What holds a port that answered, from the `listeners` `lsof` found on it, `None` when `lsof` could not tell. With
@@ -579,6 +617,54 @@ mod tests {
         let holding = of_listeners(Some(listeners), || true);
         assert_eq!(holding, Some(Holding::EngineOnly));
         assert!(holding.unwrap().may_be_closing());
+    }
+
+    #[test]
+    fn a_port_only_the_engine_listens_on_while_docker_ps_ran_past_its_time_is_held_by_a_container_docker_did_not_name()
+    {
+        let holding = with_docker_ps(Holding::EngineOnly, Some(Unlisted::TimedOut));
+
+        assert_eq!(holding, Holding::Unnamed);
+        assert!(holding.may_be_closing());
+        assert_eq!(
+            holding.into_occupant(5432),
+            (
+                Occupant::Unknown {
+                    find: "docker ps --filter publish=5432".to_owned(),
+                    container: true,
+                },
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn a_port_only_the_engine_listens_on_is_named_by_lsof_when_docker_ps_failed_or_listed_nothing() {
+        for unlisted in [Some(Unlisted::Failed), None] {
+            let holding = with_docker_ps(Holding::EngineOnly, unlisted);
+
+            assert_eq!(holding, Holding::EngineOnly);
+            assert_eq!(
+                holding.into_occupant(5432).0,
+                Occupant::Unknown {
+                    find: "lsof -nP -iTCP:5432 -sTCP:LISTEN".to_owned(),
+                    container: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_process_that_is_not_of_the_engine_is_named_among_those_that_are_whatever_docker_ps_did() {
+        let holding = Holding::Named {
+            occupant: Occupant::Process {
+                pid: 10,
+                command: "node".to_owned(),
+            },
+            stop: "kill 10".to_owned(),
+        };
+
+        assert_eq!(with_docker_ps(holding.clone(), Some(Unlisted::TimedOut)), holding);
     }
 
     #[test]

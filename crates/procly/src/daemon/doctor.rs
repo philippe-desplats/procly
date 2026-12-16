@@ -168,7 +168,7 @@ fn leased_ports(registry: &Registry) -> Check {
         ));
         match (stop, &occupant) {
             (Some(stop), _) => fixes.push(stop),
-            (None, Occupant::Unknown { find }) => fixes.push(find.clone()),
+            (None, Occupant::Unknown { find, .. }) => fixes.push(find.clone()),
             (None, _) => {}
         }
     }
@@ -193,6 +193,7 @@ pub(super) fn occupant_text(occupant: &Occupant) -> String {
     match occupant {
         Occupant::Container { name, .. } => format!("container {name}"),
         Occupant::Process { pid, command } => format!("process {pid} {command}"),
+        Occupant::Unknown { container: true, .. } => "a container Docker did not name in time".to_owned(),
         Occupant::Unknown { .. } => "something Procly cannot name".to_owned(),
     }
 }
