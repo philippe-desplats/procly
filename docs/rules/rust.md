@@ -101,6 +101,8 @@ How Rust code is written in this repository. Process and PTY handling has its ow
   - A machine without `docker compose` v2 skips these slow tests and prints why, so the suite stays green there.
   - The named binding holds the Docker turn of the test until the test ends. Declared first, it is dropped after everything else the test holds, once its Daemon and Compose projects are gone, while `_` would release the turn at once.
   - Name every container, network and volume of the test after a per-test prefix, remove them when the test ends, and never touch anything else in the shared engine.
+  - Put the pid of the test process right after one of the prefixes `common::remains::owner_pid` knows, as in `pcl-<pid>-<n>`, so that the remains of a test process killed before its `Drop` ran are swept by a later one.
+  - The sweep of `tests/common/remains.rs` is the one place that removes objects a test did not create, and only those of a test process that is gone. It assumes every test process using the engine runs on this host, in its pid namespace.
   - Example: `docker_2_worktrees_share_one_container_on_one_port` in `crates/procly/tests/compose.rs`.
 
 - **ALWAYS** isolate a test that touches the filesystem or a socket in its own temporary directory, and never read or write the user's real state directory.

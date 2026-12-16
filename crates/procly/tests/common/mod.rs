@@ -6,12 +6,13 @@
     reason = "each integration test binary compiles this module and uses a different part of it"
 )]
 
+use std::ffi::OsStr;
 use std::fs::TryLockError;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -20,6 +21,7 @@ use nix::unistd::Pid;
 use tempfile::TempDir;
 
 pub mod port_holders;
+pub mod remains;
 
 /// How long a test waits for an asynchronous effect before failing.
 pub const DEADLINE: Duration = Duration::from_secs(10);
@@ -31,6 +33,9 @@ pub const DOCKER_DEADLINE: Duration = Duration::from_mins(1);
 /// A temporary state directory, so the Daemon started by the first command never touches the user's real one.
 ///
 /// Dropping it stops the Daemon, which kills every Job it still runs.
+///
+/// Its directories are recorded in the shared lock directory, so that a later test process stops the Daemon and
+/// removes them when this one dies without dropping it, see [`remains`].
 #[derive(Debug)]
 pub struct Procly {
     state_dir: TempDir,
@@ -38,10 +43,17 @@ pub struct Procly {
     scratch: TempDir,
     /// The file the Daemon reads its clock from, set by [`Procly::with_clock`].
     clock: Option<PathBuf>,
+    /// The record of the directories, last so that it goes once they are gone.
+    record: remains::Record,
 }
 
 impl Procly {
     pub fn new() -> Self {
+        static SWEPT: Once = Once::new();
+        let locks = shared_locks();
+        remains::hold_owner_lock(&locks);
+        // Before this process records anything, so that a record of its pid is one a dead process left.
+        SWEPT.call_once(|| remains::print_report(&remains::sweep_records(&locks, remains::OwnPid::Swept)));
         // A short prefix under the system temp dir keeps the socket path below the 104-byte limit of macOS.
         let state_dir = tempfile::Builder::new()
             .prefix("pcl")
@@ -55,11 +67,13 @@ impl Procly {
             .prefix("pcl-work")
             .tempdir()
             .expect("create scratch dir");
+        let record = remains::Record::write(&locks, [state_dir.path(), config_dir.path(), scratch.path()]);
         Self {
             state_dir,
             config_dir,
             scratch,
             clock: None,
+            record,
         }
     }
 
@@ -429,7 +443,7 @@ fn next_slot(counter: &str, slots: u32) -> u32 {
 ///
 /// Its path keeps the name it had when it held the ports only, so that a run of an older branch and a run of a newer
 /// one on the same machine still share their locks.
-fn shared_locks() -> PathBuf {
+pub fn shared_locks() -> PathBuf {
     let directory = PathBuf::from(format!("/tmp/procly-test-ports-{}", nix::unistd::getuid()));
     std::fs::create_dir_all(&directory).expect("create the shared test lock directory");
     directory
@@ -607,7 +621,11 @@ pub fn wait_until_host_port_answers(port: u16) {
 ///
 /// A Docker test starts with `let Some(_docker) = require_docker() else { return };`, so that its turn is dropped
 /// after everything else it holds, once its Daemon and Compose projects are gone.
+///
+/// The first Docker test of a test process also removes the Docker objects dead test processes left, see
+/// [`remains`].
 pub fn require_docker() -> Option<DockerTurn> {
+    static SWEPT: Once = Once::new();
     let works = |args: &[&str]| {
         Command::new("docker")
             .args(args)
@@ -620,8 +638,18 @@ pub fn require_docker() -> Option<DockerTurn> {
         return None;
     }
     let directory = shared_locks();
+    remains::hold_owner_lock(&directory);
     loop {
         if let Some(turn) = try_docker_turn(&directory) {
+            // Before any test of this process gets its turn, so that an object named after its pid is one a dead
+            // process left.
+            SWEPT.call_once(|| {
+                remains::print_report(&remains::sweep_docker(
+                    &directory,
+                    OsStr::new("docker"),
+                    remains::OwnPid::Swept,
+                ));
+            });
             return Some(turn);
         }
         std::thread::sleep(Duration::from_millis(100));
