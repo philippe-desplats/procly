@@ -278,7 +278,8 @@ enum Command {
     },
     /// List the Orphans of every Repository, what removed Worktrees left behind: the Leases, the Logical resources,
     /// the output directories, the setup directories, the Isolated containers and their volumes of each Worktree git
-    /// no longer lists. Nothing is deleted without `--apply`.
+    /// no longer lists. `--repository` limits it to the Repository of this Worktree. Nothing is deleted without
+    /// `--apply`.
     #[command(
         after_help = "A Worktree git still lists, even one marked prunable, never counts as removed, and nothing a Pinned \
                       branch holds is an Orphan. Exit codes: 0 when every Orphan is listed, or deleted with \
@@ -291,6 +292,10 @@ enum Command {
         /// deletion and who asked.
         #[arg(long)]
         apply: bool,
+        /// List, and delete with `--apply`, only the Orphans of the Repository holding the current directory, from its
+        /// Main worktree or any other. Outside a git Repository it fails with 125 and deletes nothing.
+        #[arg(long)]
+        repository: bool,
         #[command(flatten)]
         json: JsonFlag,
     },
@@ -612,22 +617,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         Command::Env { json, service } => env(&state, &service, json.json),
         Command::Down { json, service } => down(&state, service, json.json),
         Command::Restart { json, service } => restart(&state, service, json.json),
-        Command::Wait { json, job } => match client::send(&state, &Request::Wait { job: job.clone() })? {
-            Response::Ended { output, end } => {
-                if json.json {
-                    json::print(&json::Wait {
-                        job: &job,
-                        exit_code: job_exit_code(end),
-                        end,
-                        output: &output,
-                    })?;
-                } else {
-                    print(&output)?;
-                }
-                Ok(exit_code(&job, end))
-            }
-            other => unexpected(other),
-        },
+        Command::Wait { json, job } => wait(&state, &job, json.json),
         Command::Logs(args) => logs(&state, &args),
         Command::Status { all, json } => status_report(&state, all, json),
         Command::Worktree {
@@ -656,7 +646,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             agent,
             json,
         } => eject(&state, repository, agent, json.json),
-        Command::Gc { apply, json } => gc(&state, apply, json.json),
+        Command::Gc {
+            apply,
+            repository,
+            json,
+        } => gc(&state, apply, repository, json.json),
         Command::Doctor {
             agent,
             no_shell_env,
@@ -1337,10 +1331,37 @@ fn proposal_file_line(file: &Path, written: bool) -> String {
     }
 }
 
-/// Runs `gc`, printing each Orphan, or with `apply` each deletion on stdout and each failure on stderr.
-fn gc(state: &StateDir, apply: bool, json: bool) -> anyhow::Result<ExitCode> {
+/// Runs `wait`, printing the output of the Job once it ends and exiting with its exit code.
+fn wait(state: &StateDir, job: &str, json: bool) -> anyhow::Result<ExitCode> {
+    match client::send(state, &Request::Wait { job: job.to_owned() })? {
+        Response::Ended { output, end } => {
+            if json {
+                json::print(&json::Wait {
+                    job,
+                    exit_code: job_exit_code(end),
+                    end,
+                    output: &output,
+                })?;
+            } else {
+                print(&output)?;
+            }
+            Ok(exit_code(job, end))
+        }
+        other => unexpected(other),
+    }
+}
+
+/// Runs `gc`, printing each Orphan, or with `apply` each deletion on stdout and each failure on stderr. With
+/// `repository`, only those of the Repository holding the current directory.
+fn gc(state: &StateDir, apply: bool, repository: bool, json: bool) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
-    let report = match client::send(state, &Request::Gc { cwd, apply, only: None })? {
+    let request = Request::Gc {
+        cwd,
+        apply,
+        repository,
+        only: None,
+    };
+    let report = match client::send(state, &request)? {
         Response::Gc(report) => report,
         other => return unexpected(other),
     };
@@ -1362,15 +1383,27 @@ fn gc(state: &StateDir, apply: bool, json: bool) -> anyhow::Result<ExitCode> {
     }
     warn_all(&report.warnings);
     if report.orphans.is_empty() {
-        println!("no Orphans");
+        println!(
+            "{}",
+            if repository {
+                "no Orphans in this Repository"
+            } else {
+                "no Orphans"
+            }
+        );
         return Ok(code);
     }
     if !report.applied {
         for orphan in &report.orphans {
             println!("{}", orphan.describe());
         }
+        let (of, command) = if repository {
+            (" of this Repository", "procly gc --repository --apply")
+        } else {
+            ("", "procly gc --apply")
+        };
         eprintln!(
-            "procly: {}, `procly gc --apply` deletes {}",
+            "procly: {}{of}, `{command}` deletes {}",
             orphans_count(report.orphans.len()),
             if report.orphans.len() == 1 { "it" } else { "them" }
         );
@@ -1910,7 +1943,7 @@ fn release_summary(report: &ReleaseReport, dry_run: bool) -> String {
     for resource in &report.logical_resources {
         let _ = writeln!(
             text,
-            "Logical resource {} of {} ({}) kept, `procly gc` lists it once the Worktree is removed",
+            "Logical resource {} of {} ({}) kept, `procly gc --repository` lists it once the Worktree is removed",
             resource.name, resource.service, resource.driver
         );
     }

@@ -19,7 +19,7 @@ pub struct Worktree {
 }
 
 /// Bumped on any incompatible change, the Daemon refuses a request carrying another version.
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -110,12 +110,16 @@ pub enum Request {
     /// Answers with an [`EjectReport`] that lists, in `stopped` and `jobs`, the Services and Jobs of the Worktrees other
     /// than the one holding `cwd` that an `Eject` with `repository` would stop, and stops and changes nothing.
     EjectPreview { cwd: PathBuf },
-    /// Lists the Orphans of every Repository, and deletes them with `apply`. `cwd` only names the requester in the
-    /// Daemon log. With `only`, absent when not given, it is limited to the Orphans it lists: the Daemon deletes those
-    /// that still are Orphans, and reports the others as not deleted, with the reason in their `error`.
+    /// Lists the Orphans of every Repository, and deletes them with `apply`. `cwd` names the requester in the Daemon
+    /// log. With `repository`, false when absent, it is limited to the Orphans of the Repository holding `cwd`, and
+    /// fails when no Repository holds it. With `only`, absent when not given, it is limited to the Orphans it lists:
+    /// the Daemon deletes those that still are Orphans, and reports the others as not deleted, with the reason in their
+    /// `error`.
     Gc {
         cwd: PathBuf,
         apply: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repository: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only: Option<Vec<OrphanId>>,
     },
@@ -1309,7 +1313,7 @@ mod tests {
             job: "3f9a1c2e".to_owned(),
         })
         .unwrap();
-        assert_eq!(line, "{\"version\":26,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
+        assert_eq!(line, "{\"version\":27,\"request\":\"wait\",\"job\":\"3f9a1c2e\"}\n");
         assert!(matches!(decode::<Request>(&line), Ok(Request::Wait { job }) if job == "3f9a1c2e"));
     }
 
@@ -1322,14 +1326,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             covered,
-            "{\"version\":26,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
+            "{\"version\":27,\"response\":\"logs\",\"output\":\"a\\n\",\"group\":\"dev\"}\n"
         );
         let alone = encode(Response::Logs {
             output: "a\n".to_owned(),
             group: None,
         })
         .unwrap();
-        assert_eq!(alone, "{\"version\":26,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
+        assert_eq!(alone, "{\"version\":27,\"response\":\"logs\",\"output\":\"a\\n\"}\n");
         assert!(matches!(
             decode::<Response>(&alone),
             Ok(Response::Logs { group: None, .. })
@@ -1345,7 +1349,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             conflict,
-            "{\"version\":26,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
+            "{\"version\":27,\"response\":\"error\",\"message\":\"cannot start group dev\",\"kind\":\"conflict\"}\n"
         );
         assert!(matches!(
             decode::<Response>(&conflict),
@@ -1361,7 +1365,7 @@ mod tests {
             kind: None,
         })
         .unwrap();
-        let before = "{\"version\":26,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
+        let before = "{\"version\":27,\"response\":\"error\",\"message\":\"no job 3f9a1c2e\"}\n";
         assert_eq!(failure, before);
         assert!(matches!(
             decode::<Response>(before),
@@ -1378,7 +1382,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":26,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
+            "{\"version\":27,\"request\":\"restart\",\"service\":\"web\",\"cwd\":\"/src/app\"}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1395,7 +1399,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             line,
-            "{\"version\":26,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
+            "{\"version\":27,\"request\":\"worktree_release\",\"path\":\"/src/app\",\"dry_run\":true}\n"
         );
         assert!(matches!(
             decode::<Request>(&line),
@@ -1403,7 +1407,7 @@ mod tests {
         ));
 
         // A request from a client that never heard of the flag is a real release.
-        let absent = "{\"version\":26,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
+        let absent = "{\"version\":27,\"request\":\"worktree_release\",\"path\":\"/src/app\"}\n";
         assert!(matches!(
             decode::<Request>(absent),
             Ok(Request::WorktreeRelease { dry_run: false, .. })
@@ -1544,14 +1548,44 @@ mod tests {
     fn a_gc_request_without_only_lists_or_deletes_every_orphan() {
         let absent = format!(r#"{{"version":{PROTOCOL_VERSION},"request":"gc","cwd":"/src/app","apply":true}}"#);
 
-        assert!(matches!(decode::<Request>(&absent), Ok(Request::Gc { only: None, .. })));
+        assert!(matches!(
+            decode::<Request>(&absent),
+            Ok(Request::Gc {
+                repository: false,
+                only: None,
+                ..
+            })
+        ));
         let line = encode(Request::Gc {
             cwd: PathBuf::from("/src/app"),
             apply: true,
+            repository: false,
             only: None,
         })
         .unwrap();
         assert!(!line.contains("only"), "{line}");
+        assert!(!line.contains("repository"), "{line}");
+    }
+
+    #[test]
+    fn a_gc_request_limited_to_the_repository_carries_it() {
+        let line = encode(Request::Gc {
+            cwd: PathBuf::from("/src/app"),
+            apply: true,
+            repository: true,
+            only: None,
+        })
+        .unwrap();
+
+        assert!(line.contains(r#""repository":true"#), "{line}");
+        assert!(matches!(
+            decode::<Request>(&line),
+            Ok(Request::Gc {
+                repository: true,
+                apply: true,
+                ..
+            })
+        ));
     }
 
     fn worktree_status(branch: Option<&str>, listed: bool) -> WorktreeStatus {
@@ -1619,7 +1653,7 @@ mod tests {
 
     #[test]
     fn a_logs_request_without_follow_asks_for_the_backlog_only() {
-        let line = r#"{"version":26,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
+        let line = r#"{"version":27,"request":"logs","name":"api","cwd":"/src/app","env":[]}"#;
         assert!(matches!(
             decode::<Request>(line),
             Ok(Request::Logs { follow: false, .. })
@@ -1634,20 +1668,20 @@ mod tests {
         .unwrap();
         assert_eq!(
             output,
-            "{\"version\":26,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
+            "{\"version\":27,\"response\":\"output\",\"text\":\"ready\\n\"}\n"
         );
         assert!(matches!(decode::<Response>(&output), Ok(Response::Output { text }) if text == "ready\n"));
         let dropped = encode(Response::OutputDropped { bytes: 4096 }).unwrap();
         assert_eq!(
             dropped,
-            "{\"version\":26,\"response\":\"output_dropped\",\"bytes\":4096}\n"
+            "{\"version\":27,\"response\":\"output_dropped\",\"bytes\":4096}\n"
         );
         assert!(matches!(
             decode::<Response>(&dropped),
             Ok(Response::OutputDropped { bytes: 4096 })
         ));
         let ended = encode(Response::LogsEnded).unwrap();
-        assert_eq!(ended, "{\"version\":26,\"response\":\"logs_ended\"}\n");
+        assert_eq!(ended, "{\"version\":27,\"response\":\"logs_ended\"}\n");
         assert!(matches!(decode::<Response>(&ended), Ok(Response::LogsEnded)));
     }
 

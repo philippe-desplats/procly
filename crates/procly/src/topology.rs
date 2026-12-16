@@ -70,16 +70,9 @@ impl Topology {
 /// A directory inside a Repository but in no Worktree, a git directory or a bare Repository, is an error:
 /// [`TopologyError::NotInWorktree`].
 pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
-    let options = ["--show-cdup", "--path-format=absolute", "--git-common-dir"];
-    let output = match rev_parse(dir, &options) {
-        Ok(output) => output,
-        Err(TopologyError::NotARepository { .. }) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some((git_common_dir, toplevel)) = common_dir_and_toplevel(dir)? else {
+        return Ok(None);
     };
-    let (cdup, git_common_dir) =
-        split_cdup(&output).ok_or_else(|| TopologyError::NotInWorktree { dir: dir.to_owned() })?;
-    let git_common_dir = canonicalize(Path::new(OsStr::from_bytes(git_common_dir)))?;
-    let toplevel = canonicalize(&dir.join(OsStr::from_bytes(cdup)))?;
     let worktree = worktrees(&git_common_dir)?
         .into_iter()
         .find(|worktree| worktree.path == toplevel)
@@ -93,6 +86,29 @@ pub(crate) fn resolve(dir: &Path) -> Result<Option<Topology>, TopologyError> {
         git_common_dir,
         worktree,
     }))
+}
+
+/// The common git directory identifying the Repository of `dir`, as [`resolve`] tells it, without listing its
+/// Worktrees: `None` when `dir` is not inside a git Repository, and [`TopologyError::NotInWorktree`] when it is in no
+/// Worktree.
+pub(crate) fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, TopologyError> {
+    Ok(common_dir_and_toplevel(dir)?.map(|(git_common_dir, _)| git_common_dir))
+}
+
+/// The common git directory of `dir` and the root of the Worktree holding it, both canonical, `None` when `dir` is not
+/// inside a git Repository.
+fn common_dir_and_toplevel(dir: &Path) -> Result<Option<(PathBuf, PathBuf)>, TopologyError> {
+    let options = ["--show-cdup", "--path-format=absolute", "--git-common-dir"];
+    let output = match rev_parse(dir, &options) {
+        Ok(output) => output,
+        Err(TopologyError::NotARepository { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (cdup, git_common_dir) =
+        split_cdup(&output).ok_or_else(|| TopologyError::NotInWorktree { dir: dir.to_owned() })?;
+    let git_common_dir = canonicalize(Path::new(OsStr::from_bytes(git_common_dir)))?;
+    let toplevel = canonicalize(&dir.join(OsStr::from_bytes(cdup)))?;
+    Ok(Some((git_common_dir, toplevel)))
 }
 
 /// The `--show-cdup` value and the common directory in the output of

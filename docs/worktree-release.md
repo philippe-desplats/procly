@@ -10,10 +10,10 @@ job 3f9a1c2e stopped
 db released, 1 other Worktree still needs it
 lease web.http port 24001 released
 output directory /home/me/.local/state/procly/output/app_feature-5c2e0d6b8a41f7e3 deleted
-Logical resource app__app_feature of db (postgres) kept, `procly gc` lists it once the Worktree is removed
+Logical resource app__app_feature of db (postgres) kept, `procly gc --repository` lists it once the Worktree is removed
 $ procly worktree release
 nothing to release
-Logical resource app__app_feature of db (postgres) kept, `procly gc` lists it once the Worktree is removed
+Logical resource app__app_feature of db (postgres) kept, `procly gc --repository` lists it once the Worktree is removed
 ```
 
 ## What it does
@@ -60,7 +60,7 @@ job 3f9a1c2e would stop
 db would release, 1 other Worktree still needs it
 lease web.http port 24001 would release
 output directory /home/me/.local/state/procly/output/app_feature-5c2e0d6b8a41f7e3 would delete
-Logical resource app__app_feature of db (postgres) kept, `procly gc` lists it once the Worktree is removed
+Logical resource app__app_feature of db (postgres) kept, `procly gc --repository` lists it once the Worktree is removed
 Retention policy delete of db would apply to the Isolated container of the removed Worktree /home/me/app-login
 ```
 

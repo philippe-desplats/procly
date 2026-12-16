@@ -30,7 +30,7 @@ use super::store::StoreError;
 use super::worktree_dir::{self, WorktreeDir};
 use super::{Registry, blocking, foreign, listeners, read_config, requester};
 use crate::config::{Config, Settings};
-use crate::protocol::{GcReport, Orphan, OrphanId, OrphanKind, Response, SkippedRepository};
+use crate::protocol::{GcReport, Orphan, OrphanId, OrphanKind, Request, Response, SkippedRepository};
 use crate::spawn;
 use crate::topology::{self, TopologyError};
 
@@ -40,19 +40,39 @@ const COLLECT_FAILED: &str = "the orphans could not be collected";
 /// Why an Orphan a client listed in `only` is not deleted: it is not one by the time `gc` runs.
 const NO_LONGER_AN_ORPHAN: &str = "no longer an Orphan";
 
-/// Answers a `Gc` request, logging who asked for every deletion. With `only`, it is limited to the Orphans it lists, and
-/// reports each one that is no longer an Orphan as not deleted.
-pub(super) async fn run(
+/// Answers a `Gc` request, see [`run`].
+pub(super) async fn answer(registry: &Arc<Registry>, request: Request, peer: Option<i32>) -> Response {
+    let Request::Gc {
+        cwd,
+        apply,
+        repository,
+        only,
+    } = request
+    else {
+        unreachable!("only Gc requests are handed to the gc module, not {request:?}");
+    };
+    run(registry, cwd, apply, repository, only, peer).await
+}
+
+/// Lists the Orphans, and deletes them when `apply`, logging who asked for every deletion. With `repository`, it is
+/// limited to the Orphans of the Repository holding `cwd`, and fails when none holds it. With `only`, it is limited to
+/// the Orphans it lists, and reports each one that is no longer an Orphan as not deleted.
+async fn run(
     registry: &Arc<Registry>,
     cwd: PathBuf,
     apply: bool,
+    repository: bool,
     only: Option<Vec<OrphanId>>,
     peer: Option<i32>,
 ) -> Response {
     let collected = {
         let registry = Arc::clone(registry);
         // Listing the Worktrees runs git, naming the requester runs ps, and the rest reads the disk.
-        blocking(COLLECT_FAILED, move || collect(&registry, &cwd, apply, peer)).await
+        blocking(COLLECT_FAILED, move || {
+            let scope = if repository { Some(repository_of(&cwd)?) } else { None };
+            collect(&registry, &cwd, apply, scope.as_deref(), peer)
+        })
+        .await
     };
     let mut collected = match collected {
         Ok(collected) => collected,
@@ -80,7 +100,7 @@ pub(super) async fn run(
                 .get(&orphan.id.repository)
                 .copied()
                 .unwrap_or_else(|| Settings::default().driver_timeout);
-            match delete(registry, &collected.found, &orphan, timeout).await {
+            match delete(registry, &collected.found, &orphan, timeout, repository).await {
                 Ok((Dropped::Dropped, kept)) => {
                     orphan.deleted = true;
                     eprintln!("gc deleted {}, requested by {who}", orphan.describe());
@@ -166,7 +186,32 @@ struct Collected {
     found: Arc<Vec<Found>>,
 }
 
-fn collect(registry: &Registry, cwd: &Path, apply: bool, peer: Option<i32>) -> anyhow::Result<Collected> {
+/// The command that deletes the Orphans again, in the scope of the request: limited to the Repository when
+/// `repository`.
+fn apply_again(repository: bool) -> &'static str {
+    if repository {
+        "procly gc --repository --apply"
+    } else {
+        "procly gc --apply"
+    }
+}
+
+/// The common git directory of the Repository holding `cwd`, which identifies it. Its Worktrees are not listed here,
+/// so that a Repository whose Worktrees git cannot list is reported in `skipped`, as without a scope. Blocking, it runs
+/// git.
+fn repository_of(cwd: &Path) -> Result<PathBuf, TopologyError> {
+    let cwd = topology::canonicalize(cwd)?;
+    topology::git_common_dir(&cwd)?.ok_or(TopologyError::NotARepository { dir: cwd })
+}
+
+/// The Orphans as they are now, of the Repository `scope` only when given, and who asked to delete them.
+fn collect(
+    registry: &Registry,
+    cwd: &Path,
+    apply: bool,
+    scope: Option<&Path>,
+    peer: Option<i32>,
+) -> anyhow::Result<Collected> {
     let leases = registry.leases.bound_to_worktrees()?;
     let resources = registry.resources.all()?;
     let outputs = worktree_dir::list(registry.services.outputs().dir());
@@ -184,6 +229,8 @@ fn collect(registry: &Registry, cwd: &Path, apply: bool, peer: Option<i32>) -> a
                 .filter_map(|dir| Some(dir.owner.as_ref()?.repository.clone())),
         )
         .chain(isolated.iter().map(|record| record.repository.clone()))
+        // Nothing of a Repository git does not list the Worktrees of is an Orphan, so the others drop out with it.
+        .filter(|repository| scope.is_none_or(|scope| repository == scope))
         .collect();
     let (worktrees, skipped) = Removed::list(registry, repositories);
     let listed = &worktrees.listed;
@@ -263,7 +310,7 @@ fn collect(registry: &Registry, cwd: &Path, apply: bool, peer: Option<i32>) -> a
 /// The Orphans of every Repository as they are now, deleting nothing: what `procly doctor` reports. Blocking.
 pub(super) fn orphans(registry: &Registry) -> anyhow::Result<GcReport> {
     // The directory only names the requester of a deletion, and nothing is deleted.
-    collect(registry, Path::new("/"), false, None).map(|collected| collected.report)
+    collect(registry, Path::new("/"), false, None, None).map(|collected| collected.report)
 }
 
 /// The Worktrees git no longer lists, as it lists them now, with nothing in use in them.
@@ -761,13 +808,15 @@ pub(super) enum DeleteError {
 /// Deletes `orphan`, a Logical resource with Driver commands that may run for `timeout`, or an Isolated container or
 /// volume as `found` holds it. A directory, a container or a volume already gone counts as deleted, as does a resource
 /// the Driver no longer finds. A Logical resource that is no longer an Orphan by the time its container is held is
-/// left as it is, [`Dropped::Held`]. Returns with it the warnings about what the deletion keeps, see
+/// left as it is, [`Dropped::Held`]. A container that does not run is told with the command to run again, limited to
+/// the Repository when `repository`. Returns with it the warnings about what the deletion keeps, see
 /// [`delete_blocking`].
 async fn delete(
     registry: &Arc<Registry>,
     found: &Arc<Vec<Found>>,
     orphan: &Orphan,
     timeout: Duration,
+    repository: bool,
 ) -> Result<(Dropped, Vec<String>), DeleteError> {
     if let OrphanKind::LogicalResource {
         service,
@@ -798,6 +847,7 @@ async fn delete(
             service,
             name,
             driver,
+            retry: apply_again(repository),
         };
         return registry
             .composes
@@ -907,5 +957,16 @@ pub(super) fn delete_blocking(
                 .ok_or(DeleteError::Unrecorded)?;
             remove(&["volume", "rm", volume], &found.record.env).map(|()| Vec::new())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_to_run_again_keeps_the_scope_of_the_request() {
+        assert_eq!(apply_again(true), "procly gc --repository --apply");
+        assert_eq!(apply_again(false), "procly gc --apply");
     }
 }
