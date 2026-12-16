@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{Procly, assert_success, git_repository, git_worktree_add, stderr, stdout};
+use common::{CURSOR_RULE, Procly, assert_success, git_repository, git_worktree_add, stderr, stdout};
 
 const RULES_OPEN: &str = "<!-- >>> procly managed block: rules >>> -->";
 const RULES_CLOSE: &str = "<!-- <<< procly managed block: rules <<< -->";
@@ -1585,4 +1585,154 @@ fn a_hooks_file_of_the_wrong_shape_stops_the_install_before_anything_is_written(
     assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
     assert!(!main.join(".claude/settings.json").exists());
     assert_eq!(read(&main.join(".cursor/hooks.json")), "[]");
+}
+
+#[test]
+fn a_local_install_for_cursor_writes_a_rule_cursor_always_applies_naming_the_local_services() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor", "--json"]);
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert_eq!(report["cursor_rules"]["outcome"], "written", "{report}");
+    let rule = read(&main.join(CURSOR_RULE));
+    assert!(
+        rule.starts_with("---\n") && rule.contains("\nalwaysApply: true\n---\n"),
+        "{rule}"
+    );
+    let block = rules_block(&rule);
+    assert!(block.contains("`procly up <service>`"), "{rule}");
+    assert!(
+        block.contains("`web`"),
+        "the Services of procly.local.toml are named: {rule}"
+    );
+    let exclude = exclude_file(&main);
+    assert!(exclude.contains(&format!("/{CURSOR_RULE}")), "{exclude}");
+    assert_eq!(git_status(&main), "", "git sees no change");
+
+    let again = procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]);
+
+    assert_success(&again);
+    assert!(
+        stdout(&again).contains(&format!("rules {} unchanged", main.join(CURSOR_RULE).display())),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(read(&main.join(CURSOR_RULE)), rule);
+}
+
+#[test]
+fn a_local_install_that_leaves_cursor_out_writes_no_cursor_rule() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--json"]);
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert!(report.get("cursor_rules").is_none(), "{report}");
+    assert!(!main.join(".cursor").exists());
+}
+
+#[test]
+fn a_local_install_refuses_a_cursor_rule_git_tracks() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    write(&main.join(CURSOR_RULE), "# The rule of the team\n");
+    common::git(&main, &["add", CURSOR_RULE]);
+    common::git(&main, &["commit", "--quiet", "--message", "cursor rule"]);
+    let before = git_status(&main);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    assert_eq!(read(&main.join(CURSOR_RULE)), "# The rule of the team\n");
+    assert_eq!(git_status(&main), before, "nothing was written");
+    assert!(!exclude_file(&main).contains(CURSOR_RULE), "{}", exclude_file(&main));
+}
+
+#[test]
+fn off_and_on_rewrite_the_cursor_rule_and_keep_its_frontmatter() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]));
+    let on = read(&main.join(CURSOR_RULE));
+
+    assert_success(&procly.procly_in(&main, &["off"]));
+
+    let off = read(&main.join(CURSOR_RULE));
+    assert!(rules_block(&off).contains("## Procly (off)"), "{off}");
+    assert!(off.contains("\nalwaysApply: true\n"), "{off}");
+
+    assert_success(&procly.procly_in(&main, &["on"]));
+
+    assert_eq!(
+        read(&main.join(CURSOR_RULE)),
+        on,
+        "the rule names the same Services again"
+    );
+}
+
+#[test]
+fn a_cursor_rule_a_plain_install_writes_names_only_the_versioned_services() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--file", CURSOR_RULE]);
+
+    assert_success(&output);
+    // Not excluded from git, so it may be committed: what procly.local.toml declares stays out of it.
+    let rule = read(&main.join(CURSOR_RULE));
+    assert!(rules_block(&rule).contains("`procly up <service>`"), "{rule}");
+    assert!(!rule.contains("`web`"), "{rule}");
+
+    assert_success(&procly.procly_in(&main, &["off"]));
+    assert_success(&procly.procly_in(&main, &["on"]));
+
+    assert_eq!(read(&main.join(CURSOR_RULE)), rule);
+}
+
+#[test]
+fn a_local_install_refuses_a_cursor_rule_cursor_would_not_always_apply() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    let own = "---\ndescription: mine\nalwaysApply: false\n---\n\nUse tabs.\n";
+    write(&main.join(CURSOR_RULE), own);
+
+    let output = procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    assert!(stderr(&output).contains("alwaysApply: true"), "{}", stderr(&output));
+    assert_eq!(read(&main.join(CURSOR_RULE)), own);
+    assert!(!main.join(".cursor/hooks.json").exists(), "nothing was written");
+}
+
+#[test]
+fn a_cursor_rule_named_with_file_too_is_written_once_with_its_metadata() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+
+    let output = procly.procly_in(
+        &main,
+        &[
+            "agent",
+            "install",
+            "--local",
+            "--agent",
+            "cursor",
+            "--file",
+            CURSOR_RULE,
+            "--json",
+        ],
+    );
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    assert_eq!(report["rules"], serde_json::Value::Null, "{report}");
+    assert_eq!(report["cursor_rules"]["outcome"], "written", "{report}");
+    let rule = read(&main.join(CURSOR_RULE));
+    assert!(rule.starts_with("---\n"), "{rule}");
+    assert_eq!(rule.matches("procly managed block: rules >>>").count(), 1, "{rule}");
 }

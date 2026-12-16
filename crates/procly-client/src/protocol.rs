@@ -450,6 +450,10 @@ pub struct InstallReport {
     /// Whether the install is local, writing nothing git tracks.
     #[serde(default)]
     pub local: bool,
+    /// The Rules block in the rule Cursor always applies, `.cursor/rules/procly.mdc`, which only a local install
+    /// writes, for Cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_rules: Option<BlockReport>,
 }
 
 /// What `off` and `on` did to the Rules blocks of the Repository.

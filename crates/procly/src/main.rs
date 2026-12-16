@@ -1274,7 +1274,7 @@ fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow:
         json::print(report)?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Some(rules) = &report.rules {
+    for rules in report.rules.iter().chain(&report.cursor_rules) {
         print_block("rules", rules);
     }
     for guard in &report.guards {
@@ -1286,7 +1286,7 @@ fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow:
             },
         );
     }
-    if report.off && report.rules.is_some() {
+    if report.off && (report.rules.is_some() || report.cursor_rules.is_some()) {
         eprintln!("procly: this Repository is off, the Rules block says so, `procly on` turns it back on");
     }
     Ok(ExitCode::SUCCESS)

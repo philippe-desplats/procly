@@ -30,6 +30,9 @@ pub const DEADLINE: Duration = Duration::from_secs(10);
 /// seconds on an idle machine and much longer while other test runs keep the engine busy.
 pub const DOCKER_DEADLINE: Duration = Duration::from_mins(1);
 
+/// The rule Cursor always applies that a local install for Cursor writes, relative to the root of the Worktree.
+pub const CURSOR_RULE: &str = ".cursor/rules/procly.mdc";
+
 /// A temporary state directory, so the Daemon started by the first command never touches the user's real one.
 ///
 /// Dropping it stops the Daemon, which kills every Job it still runs.

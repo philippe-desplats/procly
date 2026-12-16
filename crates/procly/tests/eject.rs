@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::{
-    Procly, assert_success, eventually, free_port, git, git_output, git_repository, git_worktree_add, json_document,
-    json_schema_version, json_succeeded, listens, stderr, stdout, test_server,
+    CURSOR_RULE, Procly, assert_success, eventually, free_port, git, git_output, git_repository, git_worktree_add,
+    json_document, json_schema_version, json_succeeded, listens, stderr, stdout, test_server,
 };
 
 const RULES_OPEN: &str = "<!-- >>> procly managed block: rules >>> -->";
@@ -982,4 +982,52 @@ fn eject_json_with_an_agent_keeps_stdout_to_the_document_and_names_the_agent() {
     assert_eq!(document["prompt"], serde_json::json!(null));
     assert_eq!(document["left"][0]["kind"], serde_json::json!("rules"));
     assert!(stderr(&output).contains("the agent talks"), "{}", stderr(&output));
+}
+
+#[test]
+fn eject_removes_the_cursor_rule_of_a_local_install_and_the_directories_it_leaves_empty() {
+    let procly = Procly::new();
+    let (main, _, before) = repository(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]));
+    assert!(main.join(CURSOR_RULE).exists());
+
+    eject(&procly, &main);
+
+    assert!(
+        !main.join(".cursor").exists(),
+        "the Cursor rule and its directories are left"
+    );
+    assert_eq!(read(&main.join(".git/info/exclude")), before.exclude);
+    assert_eq!(git_output(&main, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn eject_keeps_what_was_added_to_the_cursor_rule_outside_its_block() {
+    let procly = Procly::new();
+    let (main, _, _) = repository(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]));
+    let file = main.join(CURSOR_RULE);
+    write(&file, &format!("{}\nAlso run the linter.\n", read(&file)));
+
+    eject(&procly, &main);
+
+    let left = read(&file);
+    assert!(!left.contains(RULES_OPEN), "{left}");
+    assert!(
+        left.contains("alwaysApply: true") && left.contains("Also run the linter."),
+        "{left}"
+    );
+}
+
+#[test]
+fn the_cursor_rule_is_recognised_and_removed_after_a_lost_state() {
+    let procly = Procly::new();
+    let (main, _, _) = repository(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--local", "--agent", "cursor"]));
+    procly.stop_daemon();
+    fs::remove_file(procly.state_dir().join("managed-blocks.json")).expect("remove the fingerprints");
+
+    eject(&procly, &main);
+
+    assert!(!main.join(".cursor/rules").exists(), "the Cursor rule is left");
 }
