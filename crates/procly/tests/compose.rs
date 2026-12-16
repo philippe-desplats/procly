@@ -1933,8 +1933,9 @@ fn docker_up_of_a_compose_service_that_never_answers_reports_the_timeout_declare
     let Some(_docker) = require_docker() else {
         return;
     };
-    // The service echoes what it reads, never an HTTP answer.
-    let fixture = fixture("health = { path = \"/\", timeout = \"3s\" }\n");
+    // The service echoes what it reads, never an HTTP answer. The timeout leaves `docker compose up --wait` the time to
+    // create the container on a loaded runner: a `docker compose up` cut short leaves the engine creating it.
+    let fixture = fixture("health = { path = \"/\", timeout = \"10s\" }\n");
 
     let output = fixture.procly.procly_in(&fixture.main, &["up", "--json", "db"]);
 
@@ -1943,16 +1944,16 @@ fn docker_up_of_a_compose_service_that_never_answers_reports_the_timeout_declare
     assert_eq!(document["result"], serde_json::json!("unhealthy"), "{document}");
     let end = &document["end"];
     assert_eq!(end["kind"], serde_json::json!("health_timeout"), "{document}");
-    assert_eq!(end["timeout_ms"], serde_json::json!(3000), "{document}");
+    assert_eq!(end["timeout_ms"], serde_json::json!(10000), "{document}");
     let starting = end["starting_ms"].as_u64().expect("the time the start took");
-    assert!(starting > 0 && starting <= 3000, "{document}");
+    assert!(starting > 0 && starting <= 10000, "{document}");
 
     let text = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
 
     assert_eq!(text.status.code(), Some(124), "stderr: {}", stderr(&text));
     let error = stderr(&text);
     assert!(
-        error.contains("service db did not become healthy within 3s, ")
+        error.contains("service db did not become healthy within 10s, ")
             && error.contains(" of it spent starting its container, its container was stopped"),
         "{error}"
     );
