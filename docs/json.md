@@ -171,6 +171,8 @@ $ procly gc --json
 
 The kinds `isolated_container` and `isolated_volume` were added without a change of the schema version: a reader that does not know a `kind` should skip that Orphan.
 
+`gc --repository --json` prints the same document, holding only the Orphans of the Repository holding the current directory, and `skipped` only names that Repository. Outside a git Repository it prints no document and exits with 125.
+
 `gc --apply --json` exits with 6 when some `error` is not `null`, as without `--json`, and prints none of the lines of stderr, which the document carries.
 
 ## `doctor`

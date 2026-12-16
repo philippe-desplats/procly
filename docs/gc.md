@@ -24,6 +24,27 @@ $ procly gc
 no Orphans
 ```
 
+## One Repository
+
+`procly gc --repository` limits `gc` to the Repository holding the current directory, from its Main worktree or from any other of its Worktrees, as `procly eject --repository` does. It lists only the Orphans of that Repository, and with `--apply` deletes only those, so that the Orphans other Repositories left stay where they are:
+
+```console
+$ cd /home/me/app
+$ procly gc --repository
+lease web.http port 24081 of /home/me/app-login
+logical resource db.dev app__app_login (driver postgres) of /home/me/app-login
+procly: 2 Orphans of this Repository, `procly gc --repository --apply` deletes them
+$ procly gc --repository --apply
+deleted lease web.http port 24081 of /home/me/app-login
+deleted logical resource db.dev app__app_login (driver postgres) of /home/me/app-login
+$ procly gc --repository
+no Orphans in this Repository
+```
+
+A Repository other than the current one is neither listed, nor deleted from, nor named on stderr when git cannot list its Worktrees. Outside a git Repository, `gc --repository` fails with 125 and deletes nothing, with or without `--apply`. To collect the Orphans of another Repository, run it from there, or pass its directory as the `cwd` of the `gc` tool of [`procly mcp`](mcp.md). Without the flag, `gc` covers every Repository the Daemon knows.
+
+`procly worktree release` names `procly gc --repository` for a Logical resource it keeps, since it runs in a Worktree of that Repository. The `orphans` check of [`procly doctor`](doctor.md) names `procly gc`, since it counts the Orphans of every Repository.
+
 ## What is an Orphan
 
 `gc` collects 6 kinds of Orphans:
@@ -67,7 +88,7 @@ $ echo $?
 
 Removing the last container of a compose project also removes the networks compose created for it, such as `app-app_login_default`, which are not listed as Orphans. A network another container is still attached to is kept, and `gc --apply` reports it in the `warnings` of the report instead of failing, so that it exits with 0.
 
-A Logical resource is dropped in the container its Worktrees shared, which must run: `gc` never starts a container. When the container does not run, the resource is reported as not deleted, and `procly up <service>` in the Main worktree starts it for the next `gc --apply`. The Driver is read from the Main worktree, and each of its commands may run for `settings.driver_timeout` of the Main worktree. When the Driver has a `ready` command, `gc` runs it first, then `check`: a resource `check` no longer finds counts as dropped, and is only forgotten. When `drop` fails, the error carries what it printed and the command to drop the resource by hand:
+A Logical resource is dropped in the container its Worktrees shared, which must run: `gc` never starts a container. When the container does not run, the resource is reported as not deleted, and `procly up <service>` in the Main worktree starts it for the next `gc --apply`. The error names the command to run again, `procly gc --repository --apply` when `gc` was limited to the Repository, `procly gc --apply` otherwise. The Driver is read from the Main worktree, and each of its commands may run for `settings.driver_timeout` of the Main worktree. When the Driver has a `ready` command, `gc` runs it first, then `check`: a resource `check` no longer finds counts as dropped, and is only forgotten. When `drop` fails, the error carries what it printed and the command to drop the resource by hand:
 
 ```console
 $ procly gc --apply

@@ -76,6 +76,7 @@ fn gc_report(procly: &Procly, apply: bool, only: Option<Vec<OrphanId>>) -> GcRep
     let request = Request::Gc {
         cwd: procly.scratch().to_owned(),
         apply,
+        repository: false,
         only,
     };
     let answer = procly_client::connect(&state)
@@ -443,4 +444,107 @@ fn only_lists_nothing_to_delete_when_none_of_its_orphans_remains() {
 
     assert!(none.orphans.is_empty(), "{none:?}");
     assert_eq!(gc_report(&procly, false, None).orphans.len(), 2);
+}
+
+/// 2 Repositories, `app` and `other`, each with a Worktree removed after leaving a Lease and an output directory
+/// behind, and `app` with a Worktree git still lists. Returns the Main worktree of `app`, its Worktree still listed,
+/// and the expected listing of the Orphans of each Repository.
+fn orphans_in_2_repositories(procly: &Procly) -> (PathBuf, PathBuf, String, String) {
+    let mut listings = Vec::new();
+    let mut app = None;
+    for name in ["app", "other"] {
+        let main = git_repository(procly.scratch(), name);
+        let gone = common::git_worktree_add(&main, &format!("{name}-gone"));
+        let port = leave_behind(procly, &gone, &web(""));
+        let output_dir = worktree_dir(procly, "output", &format!("{name}_gone"));
+        remove_worktree(&main, &gone);
+        listings.push(format!(
+            "lease web.http port {port} of {gone}\noutput directory {} of {gone}\n",
+            output_dir.display(),
+            gone = gone.display()
+        ));
+        if app.is_none() {
+            let kept = common::git_worktree_add(&main, "app-kept");
+            app = Some((main, kept));
+        }
+    }
+    let (main, kept) = app.expect("the app Repository");
+    let other = listings.pop().expect("the listing of other");
+    (main, kept, listings.pop().expect("the listing of app"), other)
+}
+
+#[test]
+fn gc_repository_lists_and_deletes_only_the_orphans_of_the_current_repository() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let (main, kept, app, other) = orphans_in_2_repositories(&procly);
+
+    for dir in [&main, &kept] {
+        let listed = procly.procly_in(dir, &["gc", "--repository"]);
+
+        assert_success(&listed);
+        assert_eq!(stdout(&listed), app, "from {}", dir.display());
+        assert_eq!(
+            stderr(&listed),
+            "procly: 2 Orphans of this Repository, `procly gc --repository --apply` deletes them\n"
+        );
+    }
+
+    let applied = procly.procly_in(&kept, &["gc", "--repository", "--apply"]);
+
+    assert_success(&applied);
+    let deleted: String = app.lines().flat_map(|line| ["deleted ", line, "\n"]).collect();
+    assert_eq!(stdout(&applied), deleted);
+    let everywhere = procly.procly(&["gc"]);
+    assert_success(&everywhere);
+    assert_eq!(stdout(&everywhere), other);
+    let again = procly.procly_in(&main, &["gc", "--repository"]);
+    assert_success(&again);
+    assert_eq!(stdout(&again), "no Orphans in this Repository\n");
+}
+
+#[test]
+fn gc_repository_outside_a_git_repository_fails_with_125_and_deletes_nothing() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let (_, _, app, other) = orphans_in_2_repositories(&procly);
+
+    for args in [&["gc", "--repository"][..], &["gc", "--repository", "--apply"]] {
+        let refused = procly.procly(args);
+
+        assert_eq!(refused.status.code(), Some(125), "{args:?}: {}", stderr(&refused));
+        assert_eq!(stdout(&refused), "", "{args:?}");
+        assert!(
+            stderr(&refused).contains("is not in a git repository"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    let listed = procly.procly(&["gc"]);
+    assert_success(&listed);
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(sorted(&stdout(&listed)), sorted(&format!("{app}{other}")));
+}
+
+#[test]
+fn gc_repository_json_holds_only_the_orphans_of_the_current_repository() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let (main, _, _, _) = orphans_in_2_repositories(&procly);
+
+    let listed = common::json_succeeded(&procly.procly_in(&main, &["gc", "--repository", "--json"]));
+
+    assert_eq!(listed["applied"], false);
+    let orphans = listed["orphans"].as_array().expect("orphans is a list");
+    assert_eq!(orphans.len(), 2, "{listed}");
+    assert!(
+        orphans
+            .iter()
+            .all(|orphan| orphan["repository"] == serde_json::json!(main.join(".git"))),
+        "{listed}"
+    );
 }

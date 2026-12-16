@@ -313,7 +313,7 @@ fn the_argument_schemas_mirror_the_arguments_of_the_cli() {
     assert_eq!(properties("status", false), set(&["all", "cwd"]));
     assert_eq!(properties("worktree_init", false), set(&["path", "cwd"]));
     assert_eq!(properties("worktree_release", false), set(&["path", "cwd"]));
-    assert_eq!(properties("gc", false), set(&["apply", "cwd"]));
+    assert_eq!(properties("gc", false), set(&["apply", "cwd", "repository"]));
     assert_eq!(properties("gc", true), set(&[]));
     assert_eq!(properties("doctor", false), set(&["cwd"]));
 }
@@ -582,6 +582,26 @@ fn gc_lists_the_orphans_and_deletes_them_only_with_apply() {
     let after = procly.procly_in(&main, &["gc", "--json"]);
     assert_success(&after);
     assert!(stdout(&after).contains("\"orphans\":[]"), "{}", stdout(&after));
+}
+
+#[test]
+fn gc_with_repository_is_procly_gc_repository() {
+    let procly = Procly::new();
+    let (main, worktree) = running_worktree(&procly);
+    assert_success(&procly.procly_in(&worktree, &["down", "web"]));
+    git(&main, &["worktree", "remove", "--force", &worktree.to_string_lossy()]);
+    let mut server = McpServer::start_in(&procly, &main);
+
+    let listed = server.text("gc", json!({ "repository": true }));
+
+    let cli = procly.procly_in(&main, &["gc", "--repository", "--json"]);
+    assert_success(&cli);
+    assert_eq!(listed, stdout(&cli));
+    assert!(listed.contains("\"kind\":\"lease\""), "{listed}");
+
+    let outside = server.call("gc", json!({ "repository": true, "cwd": procly.scratch() }));
+    assert_eq!(outside["isError"], json!(true), "{outside}");
+    assert_eq!(outside["structuredContent"]["exit_code"], json!(125), "{outside}");
 }
 
 #[test]

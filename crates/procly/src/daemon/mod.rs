@@ -443,7 +443,7 @@ async fn dispatch(
         Request::Eject { cwd, repository } => eject::run(registry, cwd, repository, peer).await,
         Request::EjectPreview { cwd } => eject::preview(registry, cwd).await,
         Request::Doctor => doctor::run(registry).await,
-        Request::Gc { cwd, apply, only } => gc::run(registry, cwd, apply, only, peer).await,
+        request @ Request::Gc { .. } => gc::answer(registry, request, peer).await,
         Request::WorktreeRelease { path, dry_run } => answer(
             worktree_release::run(Arc::clone(registry), path, dry_run, peer)
                 .await

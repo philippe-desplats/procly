@@ -21,6 +21,7 @@ impl DaemonClient {
             // The directory only names the requester in the log of the Daemon.
             cwd: PathBuf::from("/"),
             apply: false,
+            repository: false,
             only: None,
         })
         .await
@@ -36,6 +37,7 @@ impl DaemonClient {
         self.send(Request::Gc {
             cwd: PathBuf::from("/"),
             apply: true,
+            repository: false,
             only: Some(only),
         })
         .await

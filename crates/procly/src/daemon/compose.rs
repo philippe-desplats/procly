@@ -174,9 +174,9 @@ pub(crate) enum ComposeError {
 pub(crate) enum DropError {
     #[error(
         "the container of service {service} does not run, start it with `procly up {service}` in the Main worktree \
-         and run `procly gc --apply` again"
+         and run `{retry}` again"
     )]
-    NotRunning { service: String },
+    NotRunning { service: String, retry: &'static str },
     #[error(transparent)]
     Driver(#[from] DriverError),
     #[error("the {driver} Driver could not {step} it: {reason}, drop it by hand with `{by_hand}`")]
@@ -198,6 +198,8 @@ pub(crate) struct ToDrop<'a> {
     pub(crate) service: &'a str,
     pub(crate) name: &'a str,
     pub(crate) driver: &'a str,
+    /// The command that runs the drop again, named when the container does not run.
+    pub(crate) retry: &'static str,
 }
 
 /// What [`Composes::drop_resource`] did with a Logical resource.
@@ -819,9 +821,11 @@ impl Composes {
             service,
             name,
             driver,
+            retry,
         } = orphan;
         let not_running = || DropError::NotRunning {
             service: service.to_owned(),
+            retry,
         };
         let key = (repository.to_owned(), service.to_owned(), None);
         let container = self.table().get(&key).cloned().ok_or_else(not_running)?;
@@ -2122,6 +2126,25 @@ fn trimmed_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_that_does_not_run_names_the_drop_to_run_again() {
+        let not_running = |retry| {
+            DropError::NotRunning {
+                service: "db".to_owned(),
+                retry,
+            }
+            .to_string()
+        };
+
+        assert!(not_running("procly gc --repository --apply").ends_with(
+            "start it with `procly up db` in the Main worktree and run `procly gc --repository --apply` again"
+        ),);
+        assert!(
+            not_running("procly gc --apply")
+                .ends_with("start it with `procly up db` in the Main worktree and run `procly gc --apply` again"),
+        );
+    }
 
     /// Whether the look at one Lease held as `holding` asks for another one.
     fn looks_again(conflicts: Vec<Conflict>, holding: Holding) -> bool {

@@ -189,6 +189,9 @@ struct WorktreeReleaseArguments {
 struct GcArguments {
     /// Delete the Orphans instead of listing them. Without it nothing is deleted.
     apply: Option<bool>,
+    /// Only the Orphans of the Repository holding `cwd`, for the list and for `apply`. Outside a git Repository the
+    /// call fails and deletes nothing.
+    repository: Option<bool>,
     /// The directory to run in. Defaults to the directory `procly mcp` was started from.
     cwd: Option<PathBuf>,
 }
@@ -490,18 +493,19 @@ impl McpServer {
         description = "List the Orphans, what removed Worktrees left behind: Leases, Logical resources, Isolated \
                        containers and volumes, and output and setup directories. With `apply`, delete them all, \
                        going on after a failure, which is a tool error with exit code 6 carrying the report. Without \
-                       it nothing is deleted. Same as `procly gc --json`."
+                       it nothing is deleted. With `repository`, only the Orphans of the Repository holding `cwd`. \
+                       Same as `procly gc --json`."
     )]
     async fn gc(
         &self,
         Parameters(arguments): Parameters<GcArguments>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let flags = if arguments.apply == Some(true) {
-            vec!["--apply".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let flags = [(arguments.apply, "--apply"), (arguments.repository, "--repository")]
+            .into_iter()
+            .filter(|(given, _)| *given == Some(true))
+            .map(|(_, flag)| flag.to_owned())
+            .collect();
         self.invoke(&context, &["gc"], flags, Vec::new(), arguments.cwd).await
     }
 

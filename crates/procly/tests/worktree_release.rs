@@ -205,8 +205,8 @@ fn a_worktree_release_names_the_logical_resources_it_keeps_and_the_command_that_
     assert_eq!(
         stdout(&output),
         "nothing to release\n\
-         Logical resource app__app_other of db (postgres) kept, `procly gc` lists it once the Worktree is removed\n\
-         Logical resource app_test__app_other of db (postgres) kept, `procly gc` lists it once the Worktree is removed\n"
+         Logical resource app__app_other of db (postgres) kept, `procly gc --repository` lists it once the Worktree is removed\n\
+         Logical resource app_test__app_other of db (postgres) kept, `procly gc --repository` lists it once the Worktree is removed\n"
     );
 }
 
@@ -241,7 +241,7 @@ fn a_logical_resource_of_a_driver_that_numbers_them_is_named_once_the_worktree_h
         stdout(&output),
         format!(
             "lease api.http port {start} released\n\
-             Logical resource 1 of cache (redis) kept, `procly gc` lists it once the Worktree is removed\n"
+             Logical resource 1 of cache (redis) kept, `procly gc --repository` lists it once the Worktree is removed\n"
         )
     );
     let output = procly.procly_in(&unused, &["worktree", "release"]);
@@ -452,7 +452,7 @@ fn a_dry_run_leaves_a_lease_of_a_running_service_of_another_worktree_and_the_num
         stdout(&output),
         format!(
             "lease api.http port {start} would release\n\
-             Logical resource 1 of cache (redis) kept, `procly gc` lists it once the Worktree is removed\n"
+             Logical resource 1 of cache (redis) kept, `procly gc --repository` lists it once the Worktree is removed\n"
         )
     );
     assert_eq!(documents(&procly), before, "a dry run wrote a state file");
