@@ -4,7 +4,13 @@ import type { ServicePorts } from "./ServicePorts";
 /**
  * Why a Service ended.
  */
-export type ServiceEnd = { "kind": "exited", code: number, } | { "kind": "signaled", signal: number, } | { "kind": "health_timeout", timeout_ms: number, } | { "kind": "stopped" } | { "kind": "idle", timeout_ms: number, } | { "kind": "failed", restarts: number, } | { "kind": "port_mismatch", leased: number, actual: number, 
+export type ServiceEnd = { "kind": "exited", code: number, } | { "kind": "signaled", signal: number, } | { "kind": "health_timeout", timeout_ms: number, 
+/**
+ * For a Compose service, how much of `timeout_ms` starting its container took, `docker compose up --wait` and
+ * the checks before it, at most `timeout_ms`, until the probes began. Absent for a Process service, and from a
+ * Daemon older than the key.
+ */
+starting_ms?: number | null, } | { "kind": "stopped" } | { "kind": "idle", timeout_ms: number, } | { "kind": "failed", restarts: number, } | { "kind": "port_mismatch", leased: number, actual: number, 
 /**
  * The Service, or each Service a Group covers, with its Lease and the ports seen for it. Empty when sent by
  * a Daemon from before it was added.
