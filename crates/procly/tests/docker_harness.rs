@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::{
-    DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, try_docker_turn, wait_until_host_port_answers,
+    DOCKER_TESTS_AT_ONCE, DockerTurn, eventually, listens, try_docker_turn, wait_until_host_port_answers,
     wait_until_host_port_closes,
 };
 use nix::libc;
@@ -52,7 +52,7 @@ fn a_docker_turn_is_free_again_once_it_is_dropped() {
 fn a_test_process_holds_its_docker_turns_until_it_is_killed() {
     let directory = tempfile::tempdir().unwrap();
     let mut holder = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "hold_every_docker_turn_when_asked"])
+        .args(["--exact", "--ignored", "hold_every_docker_turn_when_asked"])
         .env(HOLD_IN, directory.path())
         // It exits once this pipe closes, so it never outlives a failure of this test.
         .stdin(Stdio::piped())
@@ -77,6 +77,7 @@ fn a_test_process_holds_its_docker_turns_until_it_is_killed() {
 
 /// Not a test of its own: the other test process of [`a_test_process_holds_its_docker_turns_until_it_is_killed`].
 #[test]
+#[ignore = "the holder process that a_test_process_holds_its_docker_turns_until_it_is_killed starts"]
 fn hold_every_docker_turn_when_asked() {
     let Some(directory) = std::env::var_os(HOLD_IN) else {
         return;
@@ -178,9 +179,6 @@ fn the_wait_for_a_host_port_ends_once_it_closed() {
 
     wait_until_host_port_closes(port);
 
-    assert!(
-        TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "port {port} still listens"
-    );
+    assert!(!listens(port), "port {port} still listens");
     closing.join().unwrap();
 }

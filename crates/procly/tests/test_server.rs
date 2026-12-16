@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Procly, assert_success, free_port, http_get, http_response, stdout, test_server};
+use common::{Procly, assert_success, free_port, http_get, http_response, listens, stdout, test_server};
 
 #[test]
 fn the_test_server_listens_on_port_and_exits_on_request() {
@@ -45,10 +45,7 @@ fn the_test_server_listens_on_an_extra_port_first_and_on_its_port_once_the_delay
     )]);
 
     assert_eq!(http_get(extra, "/"), "ok\n");
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "the main port waits for the delay"
-    );
+    assert!(!listens(port), "the main port waits for the delay");
     assert_eq!(http_get(port, "/exit/0"), "ok\n");
     let output = procly.procly(&["wait", &job]);
     assert_success(&output);

@@ -9,7 +9,6 @@ mod common;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpStream;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -17,7 +16,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 use common::{
     Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_document,
-    json_schema_version, json_succeeded, stderr, stdout, test_server,
+    json_schema_version, json_succeeded, listens, stderr, stdout, test_server,
 };
 use serde_json::{Value, json};
 
@@ -958,9 +957,7 @@ impl ForeignServer {
             .stdout(Stdio::null())
             .spawn()
             .expect("the test server starts");
-        eventually("the dev server to listen", || {
-            TcpStream::connect(("127.0.0.1", port)).is_ok()
-        });
+        eventually("the dev server to listen", || listens(port));
         Self(child)
     }
 }

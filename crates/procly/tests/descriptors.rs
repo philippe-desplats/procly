@@ -114,9 +114,7 @@ fn no_process_a_daemon_starts_holds_a_descriptor_of_the_daemon() {
             .spawn()
             .expect("the Foreign process starts"),
     );
-    common::eventually("the Foreign process to listen", || {
-        std::net::TcpStream::connect(("127.0.0.1", foreign_port)).is_ok()
-    });
+    common::eventually("the Foreign process to listen", || common::listens(foreign_port));
     // Started here and not by a command of the CLI, which hands the Daemon no descriptor of its own.
     let (mut daemon, end) = with_inherited_pipe(&procly, &["daemon"]);
     let mut running = daemon.env("PATH", &path).spawn().expect("the Daemon starts");

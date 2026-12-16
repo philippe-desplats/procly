@@ -4,14 +4,13 @@
 mod common;
 
 use std::fs;
-use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::{
     Procly, assert_success, eventually, free_port, git, git_output, git_repository, git_worktree_add, json_document,
-    json_schema_version, json_succeeded, stderr, stdout, test_server,
+    json_schema_version, json_succeeded, listens, stderr, stdout, test_server,
 };
 
 const RULES_OPEN: &str = "<!-- >>> procly managed block: rules >>> -->";
@@ -73,10 +72,6 @@ fn eject_repository(procly: &Procly, dir: &Path) -> Output {
     let output = procly.procly_in(dir, &["eject", "--repository"]);
     assert_success(&output);
     output
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 #[test]

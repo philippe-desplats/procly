@@ -1,10 +1,9 @@
 mod common;
 
-use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Procly, assert_success, free_port, git_repository, stderr, stdout, test_server};
+use common::{Procly, assert_success, free_port, git_repository, listens, stderr, stdout, test_server};
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -17,10 +16,6 @@ fn lines(path: &Path) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 #[test]

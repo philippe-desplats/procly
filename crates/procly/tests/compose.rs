@@ -4,7 +4,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader};
-use std::net::{Ipv6Addr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     DEADLINE, DOCKER_DEADLINE, Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add,
-    json_succeeded, require_docker, stderr, stdout, test_server, wait_until_host_port_answers,
+    json_succeeded, listens, require_docker, stderr, stdout, test_server, wait_until_host_port_answers,
     wait_until_host_port_closes,
 };
 
@@ -114,10 +114,6 @@ fn fixture(extra: &str) -> Fixture {
         other,
         port,
     }
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 #[test]

@@ -3,10 +3,9 @@
 
 mod common;
 
-use std::net::TcpStream;
 use std::path::Path;
 
-use common::{Procly, assert_success, free_port, git_repository, read_pid, test_server, wait_until_gone};
+use common::{Procly, assert_success, free_port, git_repository, listens, read_pid, test_server, wait_until_gone};
 use nix::unistd::getpgid;
 
 /// Writes `content` to `name` in `dir`.
@@ -151,10 +150,7 @@ fn a_service_whose_listening_task_moves_to_a_group_of_its_own_turns_healthy_and_
     assert_success(&procly.procly_in(&main, &["down", "web"]));
 
     wait_until_gone(task);
-    assert!(
-        TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "the task still listens"
-    );
+    assert!(!listens(port), "the task still listens");
 }
 
 #[test]
@@ -506,9 +502,7 @@ mod without_the_process_list {
                 .spawn()
                 .expect("the test server starts");
             let stranger = Self(child);
-            common::eventually("the stranger to listen", || {
-                std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-            });
+            common::eventually("the stranger to listen", || common::listens(port));
             stranger
         }
 
@@ -790,9 +784,7 @@ mod without_the_process_list {
             // The listener ends while no Daemon runs, a process that has nothing to do with the Service takes its port.
             killpg(kept.listener, Signal::SIGKILL).expect("end the listener");
             // Its parent, the sleeping leader, never reaps it: it is a zombie that holds nothing.
-            common::eventually("the port of the listener to be free", || {
-                std::net::TcpStream::connect(("127.0.0.1", kept.port)).is_err()
-            });
+            common::eventually("the port of the listener to be free", || !common::listens(kept.port));
             Stranger::listen(kept.port)
         });
         listing.refuse();
@@ -1079,7 +1071,7 @@ mod without_the_process_list {
             || procly.daemon_log(),
         );
         assert!(
-            std::net::TcpStream::connect(("127.0.0.1", kept.port)).is_err(),
+            !common::listens(kept.port),
             "the listener still holds its port after down ({order:?}): {}",
             procly.daemon_log()
         );

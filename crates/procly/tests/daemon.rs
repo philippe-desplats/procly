@@ -3,7 +3,7 @@ mod common;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::process::{Command, Stdio};
 
-use common::{Procly, assert_success, stderr, stdout};
+use common::{Procly, assert_success, listens, stderr, stdout};
 
 /// The environment of the Daemon of `procly`, as the system tells it: one `NAME=value` after the other, separated by
 /// spaces.
@@ -199,10 +199,7 @@ fn daemon_stop_stops_the_daemon_with_its_services_and_reports_how_long_it_waited
     // be exiting, or be a zombie not yet reaped, when `daemon stop` answers (#240).
     common::wait_until_gone(nix::unistd::Pid::from_raw(pid));
     assert!(!procly.state_dir().join("procly.sock").exists());
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "the Service the Daemon supervised was stopped with it"
-    );
+    assert!(!listens(port), "the Service the Daemon supervised was stopped with it");
     let again = procly.procly(&["daemon", "stop"]);
     assert_success(&again);
     assert_eq!(stderr(&again), "procly: no Daemon running\n");

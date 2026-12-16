@@ -3,14 +3,16 @@
 
 mod common;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Procly, assert_success, free_port, git_repository, http_get, json_document, stderr, stdout, test_server};
+use common::{
+    Procly, assert_success, free_port, git_repository, http_get, json_document, listens, stderr, stdout, test_server,
+};
 use serde_json::{Value, json};
 
 /// Far below the health timeout of 60 s the Services of these tests declare.
@@ -93,7 +95,7 @@ fn spawn_up(procly: &Procly, dir: &Path, args: &[&str]) -> Child {
 fn first_listened(up: &mut Child, port: u16) -> Instant {
     let started = Instant::now();
     loop {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if listens(port) {
             return Instant::now();
         }
         assert!(
@@ -632,7 +634,7 @@ fn the_wait_stops_once_each_covered_app_has_listened_even_one_that_exited_since(
     // Long enough for the Daemon to take the reading that decides on a loaded machine, before `web` binds.
     std::thread::sleep(Duration::from_secs(3));
     http_get(api, "/exit/0");
-    while TcpStream::connect(("127.0.0.1", api)).is_ok() {
+    while listens(api) {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_secs(4).saturating_sub(seen.elapsed()));

@@ -3,14 +3,14 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader};
-use std::net::TcpStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{
-    Procly, assert_success, eventually, free_port, git_repository, git_worktree_add, stderr, stdout, test_server,
+    Procly, assert_success, eventually, free_port, git_repository, git_worktree_add, listens, stderr, stdout,
+    test_server,
 };
 
 /// How long after a Foreign process starts or stops listening `procly status` shows it, as `docs/daemon.md` states.
@@ -164,9 +164,7 @@ fn a_service_procly_started_is_no_foreign_process() {
         &main,
         &["run", &format!("{} --port {job_port}", test_server().display())],
     ));
-    eventually("the job to listen", || {
-        TcpStream::connect(("127.0.0.1", job_port)).is_ok()
-    });
+    eventually("the job to listen", || listens(job_port));
 
     let status = stdout(&procly.procly_in(&main, &["status"]));
 

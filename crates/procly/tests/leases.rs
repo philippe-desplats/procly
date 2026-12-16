@@ -6,7 +6,7 @@ use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{Procly, assert_success, free_port, git, git_repository, stdout, test_server};
+use common::{Procly, assert_success, free_port, git, git_repository, listens, stdout, test_server};
 use tokio::net::TcpSocket;
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -491,7 +491,7 @@ fn a_service_listening_on_another_port_is_a_port_mismatch_exiting_4() {
         "{}",
         common::stderr(&output)
     );
-    assert!(std::net::TcpStream::connect(("127.0.0.1", actual)).is_err());
+    assert!(!listens(actual));
     // Seen at the health deadline, from the one reading that decided it.
     let status = procly.procly_in(&main, &["status", "--json"]);
     assert_success(&status);

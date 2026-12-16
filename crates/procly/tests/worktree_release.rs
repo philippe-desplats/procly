@@ -2,14 +2,13 @@
 
 mod common;
 
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
-    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, require_docker, stdout,
-    test_server,
+    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, listens, require_docker,
+    stdout, test_server,
 };
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -49,10 +48,6 @@ fn worktree_on(main: &Path, name: &str, branch: &str, create: bool) -> PathBuf {
         git(main, &["worktree", "add", "--quiet", &path_arg, branch]);
     }
     path.canonicalize().expect("canonicalize the worktree")
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 #[test]
