@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use super::agent::{INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, contained, rules, services_line};
+use super::agent::{INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, bare_rules, contained, rules, services_line};
 use super::compose::ComposeError;
 use super::environment::{
     ENV_BLOCK, ENV_FILE, EXCLUDE_FILE, EXCLUSIONS, GITIGNORE_FILE, LOCAL_EXCLUSIONS, exclusion_lines,
@@ -375,12 +375,15 @@ impl Block {
                     // The deepest one, since a Worktree may sit inside another one.
                     .max_by_key(|worktree| worktree.path.components().count())
                     .and_then(|worktree| services_line(&worktree.path));
-                let known = [
-                    managed::joined(&rules(false, services.as_deref())),
-                    managed::joined(&rules(false, None)),
-                    managed::joined(&rules(true, None)),
-                ];
-                managed.remove_apart(file, RULES, &known)?
+                // In the layout of today and in the one of 0.5.6 and earlier releases.
+                let known = [rules, bare_rules].map(|layout| {
+                    [
+                        managed::joined(&layout(false, services.as_deref())),
+                        managed::joined(&layout(false, None)),
+                        managed::joined(&layout(true, None)),
+                    ]
+                });
+                managed.remove_apart(file, RULES, known.as_flattened())?
             }
             Self::Guard => hook::remove(managed, file)?,
             Self::WorktrunkHooks => managed.remove(file, worktrunk::BLOCK, &worktrunk::known())?,

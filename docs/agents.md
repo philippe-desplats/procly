@@ -37,10 +37,15 @@ The Rules block is a Managed block. In Markdown its markers are HTML comments, s
 
 ```markdown
 <!-- >>> procly managed block: rules >>> -->
+
 ## Procly
+
 (the instructions)
+
 <!-- <<< procly managed block: rules <<< -->
 ```
+
+A blank line follows the opening marker and another precedes the closing one, the layout Markdown formatters such as prettier and oxfmt give these lines. A Repository that checks the format of its Markdown passes with the block, and formatting the file leaves the block as Procly wrote it, so Procly still updates it. A block written by 0.5.6 or earlier without these blank lines is rewritten with them by the next `procly agent install`, `procly off` or `procly on`, unless you edited it, as long as Procly kept its fingerprint. A block of 0.5.6 a formatter already gave the blank lines counts as Procly's again, as long as it says what Procly would write now: the same Services, On or Off. A formatter set to wrap prose, as with `proseWrap: "always"`, still breaks the long lines of the block, and the block then counts as edited.
 
 A block added to a file that already holds text starts after a blank line, so that its heading stands apart from your last section. In an empty file, or one Procly creates, it starts on the first line.
 
