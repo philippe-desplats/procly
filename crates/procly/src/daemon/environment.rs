@@ -669,7 +669,10 @@ fn with_lease_request<T>(
     let held_by_container =
         |port: u16| compose.is_some_and(|compose| foreign::published_by_service(port, &project_dir, compose));
     let running = || {
-        let mut running = registry.running();
+        let mut running = match leasing {
+            Leasing::Starting => registry.running_besides(&topology.worktree.path, service),
+            Leasing::AsGranted => registry.running(),
+        };
         for name in stopping {
             running.remove(&(topology.worktree.path.clone(), name.clone()));
         }

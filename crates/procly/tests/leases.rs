@@ -281,6 +281,73 @@ fn a_service_started_while_a_request_waits_for_its_declared_port_keeps_the_lease
 }
 
 #[test]
+fn a_service_being_started_keeps_the_lease_it_starts_on_when_its_declared_port_frees() {
+    let procly = Procly::new();
+    let (start, _) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = free_port();
+    write(&main, "procly.toml", &web_declaring(declared));
+    let gate = procly.scratch().join("gate");
+    std::fs::create_dir(&gate).expect("create the gate");
+    // The Daemon reads the gate from the environment of the command that starts it.
+    let status = procly
+        .command()
+        .current_dir(&main)
+        .env("PROCLY_TEST_START_GATE", &gate)
+        .arg("status")
+        .output()
+        .expect("procly runs");
+    assert_success(&status);
+    let held = held_silently(declared);
+
+    let (during, up) = std::thread::scope(|scope| {
+        let up = scope.spawn(|| procly.procly_in(&main, &["up", "web"]));
+        // The Leases of web are granted and its start waits, before it is recorded.
+        common::eventually("the start of web to wait at the gate", || {
+            gate.join("web.waiting").exists() || up.is_finished()
+        });
+        assert!(
+            gate.join("web.waiting").exists(),
+            "the start of web never reached the gate"
+        );
+        drop(held);
+        let during = procly.procly_in(&main, &["env", "web"]);
+        std::fs::write(gate.join("web.go"), "").expect("open the gate");
+        (during, up.join().expect("procly runs"))
+    });
+
+    assert_eq!(
+        env_port(&during),
+        start,
+        "the Lease moved while its Service was being started"
+    );
+    assert_eq!(port_of(&up), start);
+    let after = procly.procly_in(&main, &["env", "web"]);
+    assert_eq!(env_port(&after), start, "the Lease moved while its Service runs on it");
+}
+
+#[test]
+fn the_lease_of_a_service_whose_start_failed_moves_to_its_declared_port_once_it_frees() {
+    let procly = Procly::new();
+    let (start, _) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let declared = free_port();
+    write(
+        &main,
+        "procly.toml",
+        &format!("[services.web]\nrun = 'exit 3'\nports = {{ http = {declared} }}\n"),
+    );
+    let held = held_silently(declared);
+    let failed = procly.procly_in(&main, &["up", "web"]);
+    assert!(!failed.status.success(), "{}", stdout(&failed));
+    assert_eq!(env_port(&procly.procly_in(&main, &["env", "web"])), start);
+
+    drop(held);
+
+    assert_eq!(env_port(&procly.procly_in(&main, &["env", "web"])), declared);
+}
+
+#[test]
 fn leases_stay_the_same_across_restarts_of_the_service_and_of_the_daemon() {
     let procly = Procly::new();
     procly.narrow_range();
