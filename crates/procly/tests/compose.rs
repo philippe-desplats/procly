@@ -809,6 +809,131 @@ fn docker_a_compose_service_being_started_keeps_the_lease_it_starts_on_when_its_
     assert_eq!(db_port(&after), started, "the Lease moved while its Service runs on it");
 }
 
+/// How a [`name_conflicting_docker`] answers `docker compose up`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameConflict {
+    /// The first `up` fails on the name of the container of the service, which the engine creates a second later, as
+    /// when it was still creating it for an `up` cut short. Later ones run.
+    Once,
+    /// Every `up` does.
+    Always,
+    /// The first `up` leaves a container that is not the service's own under its name, and fails on it.
+    Foreign,
+}
+
+/// A stand-in `docker` first on the `PATH`, passing every call to the real one but `docker compose up`, which it logs
+/// in `up-calls` next to it and answers as `conflict` says. Returns its directory.
+fn name_conflicting_docker(fixture: &Fixture, conflict: NameConflict) -> PathBuf {
+    let real = Command::new("sh")
+        .args(["-c", "command -v docker"])
+        .output()
+        .expect("sh runs");
+    let real = String::from_utf8(real.stdout).expect("a path").trim().to_owned();
+    let (project, name) = (&fixture.project.name, format!("{}-db-1", fixture.project.name));
+    let leave = match conflict {
+        NameConflict::Foreign => format!("\"{real}\" create --name {name} alpine >/dev/null"),
+        // In the background and late, so that the lookup after the failure finds nothing listed at first.
+        NameConflict::Once | NameConflict::Always => {
+            format!("(sleep 1 && \"{real}\" compose --project-name {project} create db) >/dev/null 2>&1 &")
+        }
+    };
+    let again = if conflict == NameConflict::Always {
+        "true"
+    } else {
+        "false"
+    };
+    let script = format!(
+        "#!/bin/sh\ndir=$(dirname \"$0\")\ncase \" $* \" in\n    *\" compose \"*\" up \"*)\n        echo up >> \"$dir/up-calls\"\n        \
+         if {again} || [ ! -f \"$dir/conflicted\" ]; then\n            touch \"$dir/conflicted\"\n            \
+         {leave}\n            \
+         echo 'Error response from daemon: Conflict. The container name \"/{name}\" is already in use by container \"0123\". You have to remove (or rename) that container to be able to reuse that name.' >&2\n            \
+         exit 1\n        fi\n        ;;\nesac\nexec \"{real}\" \"$@\"\n"
+    );
+    let bin = fixture.procly.scratch().join("bin");
+    std::fs::create_dir_all(&bin).expect("create the bin directory");
+    let docker = bin.join("docker");
+    std::fs::write(&docker, script).expect("write the stand-in docker");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    bin
+}
+
+/// Runs `procly up db` in the Main worktree with the stand-in `docker` of `bin` first on the `PATH`.
+fn up_through(fixture: &Fixture, bin: &Path) -> std::process::Output {
+    fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()),
+        )
+        .args(["up", "db"])
+        .output()
+        .expect("the procly binary runs")
+}
+
+/// How many `docker compose up` the stand-in `docker` of `bin` was asked for.
+fn up_calls(bin: &Path) -> usize {
+    std::fs::read_to_string(bin.join("up-calls")).map_or(0, |calls| calls.lines().count())
+}
+
+#[test]
+fn docker_up_starts_the_container_the_engine_was_still_creating_when_compose_met_its_name() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let bin = name_conflicting_docker(&fixture, NameConflict::Once);
+
+    let output = up_through(&fixture, &bin);
+
+    assert_success(&output);
+    assert!(stdout(&output).starts_with("db started"), "{}", stdout(&output));
+    assert_eq!(up_calls(&bin), 2);
+    assert!(fixture.project.is_running());
+}
+
+#[test]
+fn docker_up_tries_compose_up_again_only_once_on_the_name_of_its_own_container() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let bin = name_conflicting_docker(&fixture, NameConflict::Always);
+
+    let output = up_through(&fixture, &bin);
+
+    assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
+    let error = stderr(&output);
+    assert!(
+        error.contains("`docker compose up --detach --wait db` failed for service db: ")
+            && error.contains("is already in use"),
+        "{error}"
+    );
+    assert_eq!(up_calls(&bin), 2);
+}
+
+#[test]
+fn docker_up_reports_a_foreign_container_that_took_its_name_meanwhile_as_a_conflict() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let name = format!("{}-db-1", fixture.project.name);
+    let _removed = Foreign { name: name.clone() };
+    let bin = name_conflicting_docker(&fixture, NameConflict::Foreign);
+
+    let output = up_through(&fixture, &bin);
+
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains(&format!("stop and remove it with `docker rm --force {name}`")),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(up_calls(&bin), 1);
+}
+
 #[test]
 fn docker_a_container_holding_the_lease_without_matching_labels_is_a_conflict_procly_never_stops() {
     let Some(_docker) = require_docker() else {

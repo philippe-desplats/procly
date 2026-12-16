@@ -76,6 +76,8 @@ fn closing_bound() -> Duration {
 }
 /// How long a start waits before it looks again at a port being closed.
 const CLOSING_INTERVAL: Duration = Duration::from_millis(200);
+/// How long a start waits before it looks again for the container the engine is still creating.
+const CREATE_INTERVAL: Duration = Duration::from_millis(200);
 /// How many characters of the output of a failed command an error shows, its end being where the cause is.
 const OUTPUT_TAIL: usize = 2000;
 
@@ -1386,7 +1388,7 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
         up.push("--no-deps");
     }
     up.push(&spec.compose);
-    let waited_out = match tokio::time::timeout(spec.health_timeout, docker.project_command(&up)).await {
+    let waited_out = match tokio::time::timeout(spec.health_timeout, docker.up_retrying_on_its_name(&up, &name)).await {
         Ok(Ok(())) => None,
         Ok(Err(error)) => {
             // A container that started but never ran well would be left running with nobody counting it.
@@ -1560,6 +1562,29 @@ fn tail(text: &str) -> String {
     text.chars().skip(skip).collect()
 }
 
+/// The containers named `name`, running or not, in the environment `env`, at most one: empty when Docker lists none,
+/// and `None` when Docker cannot tell. Blocking.
+fn named(name: &str, env: &[(String, String)]) -> Option<Vec<ListedContainer>> {
+    let by_name = format!("name=^{name}$");
+    let listed = foreign::containers(&["--all", "--filter", &by_name], Some(env))?;
+    Some(listed.into_iter().filter(|container| container.name == name).collect())
+}
+
+/// The conflict of a container that compose did not create for the service holding its container name `name`.
+fn name_conflict(holder: &ListedContainer, name: &str) -> Conflict {
+    Conflict {
+        held: Held::ContainerName { name: name.to_owned() },
+        occupant: holder.occupant(),
+        stop: Some(format!("docker rm --force {name}")),
+    }
+}
+
+/// Whether the stderr of a failed `docker compose up` says that the container name `name` is already in use, as the
+/// Docker engine words it: `The container name "/<name>" is already in use`.
+fn name_in_use(stderr: &str, name: &str) -> bool {
+    stderr.contains(&format!("The container name \"/{name}\" is already in use"))
+}
+
 /// The end of a Compose service that did not become healthy within `timeout`, the health timeout it declares, its start
 /// having taken `starting` of it. The steps before `docker compose up --wait` count in the start, while the command
 /// itself is given the whole timeout, so a start that took longer than the timeout is told as having taken all of it.
@@ -1715,6 +1740,45 @@ impl Docker {
         (occupants, waited)
     }
 
+    /// The container holding the container name `name`, running or not, as [`named`] lists it.
+    async fn name_holder(&self, name: &str) -> Option<Vec<ListedContainer>> {
+        let (env, name) = (self.env.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || named(&name, &env))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Runs `docker compose up` with `up`, and runs it once more when it failed because the container name `name` of
+    /// the service is in use by the service's own container: the engine may still be creating it for an `up` a health
+    /// timeout cut short, which the lookup before `up` could not list yet. Until that container is listed, it looks
+    /// again every [`CREATE_INTERVAL`], under the health timeout that bounds the whole `up`. A container that is not
+    /// the service's own holding the name is a conflict, and `up` is not run again. When Docker cannot tell what holds
+    /// the name, the error of `docker compose up` stands.
+    async fn up_retrying_on_its_name(&self, up: &[&str], name: &str) -> Result<(), ComposeError> {
+        let first = self.project_command(up).await;
+        match &first {
+            Err(ComposeError::Command { stderr, .. }) if name_in_use(stderr, name) => {}
+            _ => return first,
+        }
+        loop {
+            let Some(listed) = self.name_holder(name).await else {
+                return first;
+            };
+            match listed.into_iter().next() {
+                Some(holder) if holder.is_service(&self.project, &self.compose) => break,
+                Some(holder) => {
+                    return Err(ComposeError::Conflict {
+                        service: self.service.clone(),
+                        conflicts: vec![name_conflict(&holder, name)],
+                    });
+                }
+                None => tokio::time::sleep(CREATE_INTERVAL).await,
+            }
+        }
+        self.project_command(up).await
+    }
+
     /// What holds the ports `leased` or the container name `name`, the container of the service included.
     ///
     /// The container of the service is the running one whose compose project and service labels are the expected ones
@@ -1750,17 +1814,12 @@ impl Docker {
                 }]));
             }
             let mut conflicts = Vec::new();
-            let by_name = format!("name=^{name}$");
-            let named = foreign::containers(&["--all", "--filter", &by_name], Some(&env)).unwrap_or_default();
-            if let Some(holder) = named
+            if let Some(holder) = named(&name, &env)
+                .unwrap_or_default()
                 .into_iter()
-                .find(|container| container.name == name && !container.is_service(&project, &compose))
+                .find(|container| !container.is_service(&project, &compose))
             {
-                conflicts.push(Conflict {
-                    held: Held::ContainerName { name: name.clone() },
-                    occupant: holder.occupant(),
-                    stop: Some(format!("docker rm --force {name}")),
-                });
+                conflicts.push(name_conflict(&holder, &name));
             }
             let holdings = leased
                 .into_iter()
@@ -2150,6 +2209,21 @@ fn trimmed_output(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_conflict_on_the_container_name_of_the_service_is_its_name_in_use() {
+        let stderr = "Container pcl-9288-40-db-1 Creating \nContainer pcl-9288-40-db-1 Error response from daemon: \
+                      Conflict. The container name \"/pcl-9288-40-db-1\" is already in use by container \
+                      \"663947f8e2ef\". You have to remove (or rename) that container to be able to reuse that name.";
+
+        assert!(name_in_use(stderr, "pcl-9288-40-db-1"));
+        assert!(!name_in_use(stderr, "pcl-9288-40-cache-1"));
+        assert!(!name_in_use(stderr, "db-1"));
+        assert!(!name_in_use(
+            "Error response from daemon: No such image: alpine:nope",
+            "pcl-9288-40-db-1"
+        ));
+    }
 
     #[test]
     fn a_health_timeout_keeps_the_timeout_declared_and_tells_what_the_start_took() {
