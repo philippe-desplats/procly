@@ -15,6 +15,7 @@ use common::{
 };
 
 const RULES_OPEN: &str = "<!-- >>> procly managed block: rules >>> -->";
+const RULES_CLOSE: &str = "<!-- <<< procly managed block: rules <<< -->";
 const INSTRUCTIONS: &str = "# App\n\nBuild with make.\n";
 
 fn write(path: &Path, text: &str) {
@@ -259,6 +260,26 @@ fn a_rules_block_is_recognised_after_a_lost_state_whatever_the_local_file_declar
     eject(&procly, &main);
 
     assert_eq!(read(&main.join("AGENTS.md")), before.instructions);
+}
+
+#[test]
+fn a_rules_block_of_0_5_6_is_recognised_after_a_lost_state() {
+    let procly = Procly::new();
+    let (main, _, before) = repository(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    // The layout of 0.5.6, without the blank lines next to the markers.
+    let file = main.join("AGENTS.md");
+    let earlier = read(&file)
+        .replace(&format!("{RULES_OPEN}\n\n"), &format!("{RULES_OPEN}\n"))
+        .replace(&format!("\n\n{RULES_CLOSE}"), &format!("\n{RULES_CLOSE}"));
+    assert_ne!(earlier, read(&file));
+    write(&file, &earlier);
+    procly.stop_daemon();
+    fs::remove_file(procly.state_dir().join("managed-blocks.json")).expect("remove the fingerprints");
+
+    eject(&procly, &main);
+
+    assert_eq!(read(&file), before.instructions);
 }
 
 #[test]

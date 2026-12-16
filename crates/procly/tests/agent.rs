@@ -867,6 +867,65 @@ fn repository_with_a_group(procly: &Procly) -> PathBuf {
     main
 }
 
+/// The oxfmt of the desktop app, a Markdown formatter, `None` when the dependencies of the app are not installed.
+fn oxfmt() -> Option<PathBuf> {
+    let oxfmt = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/node_modules/.bin/oxfmt");
+    if oxfmt.exists() {
+        return Some(oxfmt);
+    }
+    eprintln!("skipped: oxfmt is not installed, run `bun install` in apps/desktop");
+    None
+}
+
+#[test]
+fn a_rules_block_passes_a_markdown_formatter_and_stays_procly_s_once_formatted() {
+    let Some(oxfmt) = oxfmt() else {
+        return;
+    };
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    let file = main.join("AGENTS.md");
+    let check = || {
+        std::process::Command::new(&oxfmt)
+            .arg("--check")
+            .arg(&file)
+            .output()
+            .expect("oxfmt runs")
+    };
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    assert_success(&check());
+    assert_success(&procly.procly_in(&main, &["off"]));
+    assert_success(&check());
+    assert_success(&procly.procly_in(&main, &["on"]));
+    let written = read(&file);
+    // The layout of 0.5.6, which the formatter changes.
+    write(
+        &file,
+        &written
+            .replace(&format!("{RULES_OPEN}\n\n"), &format!("{RULES_OPEN}\n"))
+            .replace(&format!("\n\n{RULES_CLOSE}"), &format!("\n{RULES_CLOSE}")),
+    );
+    assert!(!check().status.success(), "the layout of 0.5.6 fails the check");
+
+    let formatted = std::process::Command::new(&oxfmt)
+        .arg(&file)
+        .output()
+        .expect("oxfmt runs");
+
+    assert_success(&formatted);
+    assert_eq!(
+        read(&file),
+        written,
+        "the formatter lays the block out as Procly writes it"
+    );
+    let install = procly.procly_in(&main, &["agent", "install"]);
+    assert!(
+        stdout(&install).contains(&format!("rules {} unchanged", file.display())),
+        "{}",
+        stdout(&install)
+    );
+}
+
 #[test]
 fn the_rules_block_names_the_declared_services_and_groups_in_the_order_of_the_file() {
     let procly = Procly::new();
@@ -927,8 +986,8 @@ fn the_off_rules_block_names_no_service_and_on_names_them_again() {
     let off_rules = read(&main.join("AGENTS.md"));
     assert_eq!(
         rules_block(&off_rules),
-        "\n## Procly (off)\n\nProcly is off for this repository. Start dev servers and containers with their usual \
-         commands, and do not run `procly up`.\n\nThe developer turns it back on with `procly on`.\n"
+        "\n\n## Procly (off)\n\nProcly is off for this repository. Start dev servers and containers with their usual \
+         commands, and do not run `procly up`.\n\nThe developer turns it back on with `procly on`.\n\n"
     );
     assert_success(&procly.procly_in(&main, &["on"]));
     assert_eq!(read(&main.join("AGENTS.md")), on_rules);

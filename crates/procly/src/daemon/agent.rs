@@ -94,7 +94,19 @@ pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Respon
 
 /// The Rules block, one line per element. When the Repository is Off it says so, and tells agents to leave Procly be.
 /// Otherwise it names the declared Services with `services`, the line [`services_line`] gives, when there is one.
+///
+/// A blank line opens and closes it, as Markdown formatters lay out the lines next to its markers, so that formatting
+/// the file neither fails a check nor changes the block Procly recognizes as its own.
 pub(super) fn rules(off: bool, services: Option<&str>) -> Vec<&str> {
+    let mut lines = vec![""];
+    lines.extend(bare_rules(off, services));
+    lines.push("");
+    lines
+}
+
+/// The lines of the Rules block without the blank lines next to its markers, as 0.5.6 and earlier releases wrote it,
+/// which `eject` still recognizes when the fingerprint was lost.
+pub(super) fn bare_rules(off: bool, services: Option<&str>) -> Vec<&str> {
     if off {
         vec![
             "## Procly (off)",
@@ -624,6 +636,33 @@ mod tests {
             .filter(|line| line.starts_with("- "))
             .count();
         assert_eq!(lines.len(), bullets + 1);
+    }
+
+    #[test]
+    fn a_rules_block_of_0_5_6_procly_wrote_is_rewritten_with_the_blank_lines_formatters_add() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = ManagedBlocks::new(dir.path().join("managed-blocks.json"));
+        let file = dir.path().join("AGENTS.md");
+        std::fs::write(&file, "# App\n").unwrap();
+        let services = Some("- The services of this repository: `web`.");
+        // Written by 0.5.6, which recorded its fingerprint.
+        let earlier = blocks.write_apart(&file, RULES, &bare_rules(false, services));
+        assert_eq!(earlier.unwrap(), Outcome::Written);
+
+        let rewritten = blocks.write_apart(&file, RULES, &rules(false, services));
+
+        assert_eq!(rewritten.unwrap(), Outcome::Written);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("<!-- >>> procly managed block: rules >>> -->\n\n## Procly\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("the Procly command to run instead.\n\n<!-- <<< procly managed block: rules <<< -->\n"),
+            "{text}"
+        );
+        let again = blocks.write_apart(&file, RULES, &rules(false, services));
+        assert_eq!(again.unwrap(), Outcome::Unchanged);
     }
 
     #[test]
