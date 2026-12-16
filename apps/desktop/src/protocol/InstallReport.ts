@@ -26,4 +26,9 @@ off: boolean,
 /**
  * Whether the install is local, writing nothing git tracks.
  */
-local: boolean, };
+local: boolean, 
+/**
+ * The Rules block in the rule Cursor always applies, `.cursor/rules/procly.mdc`, which only a local install
+ * writes, for Cursor.
+ */
+cursor_rules?: BlockReport | null, };

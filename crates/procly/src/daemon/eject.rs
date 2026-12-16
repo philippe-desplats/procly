@@ -17,7 +17,10 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use super::agent::{INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, bare_rules, contained, rules, services_line};
+use super::agent::{
+    CURSOR_FRONTMATTER, CURSOR_RULES, INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, bare_rules, contained, rules,
+    rules_services,
+};
 use super::compose::ComposeError;
 use super::environment::{
     ENV_BLOCK, ENV_FILE, EXCLUDE_FILE, EXCLUSIONS, GITIGNORE_FILE, LOCAL_EXCLUSIONS, exclusion_lines,
@@ -339,7 +342,11 @@ impl Block {
     /// The files Procly writes the block into by default for `worktree`.
     fn defaults(self, worktree: &Path, git_common_dir: &Path) -> Vec<PathBuf> {
         match self {
-            Self::Rules => INSTRUCTION_FILES.iter().map(|name| worktree.join(name)).collect(),
+            Self::Rules => INSTRUCTION_FILES
+                .iter()
+                .chain(&[CURSOR_RULES])
+                .map(|name| worktree.join(name))
+                .collect(),
             Self::Guard => vec![
                 worktree.join(SETTINGS),
                 worktree.join(SETTINGS_LOCAL),
@@ -374,7 +381,7 @@ impl Block {
                     .filter(|worktree| file.starts_with(&worktree.path))
                     // The deepest one, since a Worktree may sit inside another one.
                     .max_by_key(|worktree| worktree.path.components().count())
-                    .and_then(|worktree| services_line(&worktree.path));
+                    .and_then(|worktree| rules_services(&worktree.path, file));
                 // In the layout of today and in the one of 0.5.6 and earlier releases.
                 let known = [rules, bare_rules].map(|layout| {
                     [
@@ -383,7 +390,8 @@ impl Block {
                         managed::joined(&layout(true, None)),
                     ]
                 });
-                managed.remove_apart(file, RULES, known.as_flattened())?
+                let removal = managed.remove_apart(file, RULES, known.as_flattened())?;
+                delete_bare_cursor_rules(file, removal)?
             }
             Self::Guard => hook::remove(managed, file)?,
             Self::WorktrunkHooks => managed.remove(file, worktrunk::BLOCK, &worktrunk::known())?,
@@ -392,6 +400,22 @@ impl Block {
             Self::Exclusions => managed.remove(file, EXCLUSIONS, &[managed::joined(&exclusion_lines())])?,
         })
     }
+}
+
+/// Deletes the Cursor rule `file` when taking its Rules block out left nothing but the metadata Procly opened it with,
+/// so that it goes as a file Procly created goes. Any other file, and a rule holding anything else, stays.
+fn delete_bare_cursor_rules(file: &Path, removal: Removal) -> Result<Removal, EjectError> {
+    if removal != (Removal::Removed { deleted: false }) || !file.ends_with(CURSOR_RULES) {
+        return Ok(removal);
+    }
+    if read_if_any(file)?.as_deref() != Some(CURSOR_FRONTMATTER) {
+        return Ok(removal);
+    }
+    fs::remove_file(file).map_err(|source| EjectError::Remove {
+        path: file.to_owned(),
+        source,
+    })?;
+    Ok(Removal::Removed { deleted: true })
 }
 
 /// Every file that may hold a block, with the block, in the order they are taken out.

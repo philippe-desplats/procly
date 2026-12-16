@@ -26,6 +26,13 @@ pub(super) const SETTINGS: &str = ".claude/settings.json";
 pub(crate) const SETTINGS_LOCAL: &str = ".claude/settings.local.json";
 /// The instruction files Procly looks for, in order, when no file is named.
 pub(super) const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+/// The rule Cursor always applies that a local install for Cursor writes the Rules block into, relative to the root
+/// of the Worktree. Cursor documents no MCP instructions, and loads this rule even while git excludes it.
+pub(super) const CURSOR_RULES: &str = ".cursor/rules/procly.mdc";
+/// What opens the Cursor rule Procly creates, before its Rules block: the metadata that makes Cursor apply it to
+/// every request. `eject` deletes the file when nothing else is left.
+pub(super) const CURSOR_FRONTMATTER: &str =
+    "---\ndescription: Run dev servers and containers of this repository through Procly\nalwaysApply: true\n---\n";
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum AgentError {
@@ -53,6 +60,24 @@ pub(super) enum AgentError {
     NotExcludable { file: PathBuf },
     #[error("cannot resolve {path}")]
     Resolve {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "{} does not open with `alwaysApply: true`, so Cursor would not apply the Rules block to every request, add it \
+         to its metadata or remove the file",
+        printable::path_line(file)
+    )]
+    CursorRuleNotApplied { file: PathBuf },
+    #[error("cannot read {}", printable::path_line(path))]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot write {}", printable::path_line(path))]
+    Write {
         path: PathBuf,
         #[source]
         source: io::Error,
@@ -257,6 +282,14 @@ pub(super) fn install(
         hook::check(&file)?;
         guards.push((agent, file));
     }
+    // Cursor documents no MCP instructions, so a local install for Cursor writes them into a rule it always applies.
+    let cursor_rules = if local && guards.iter().any(|(agent, _)| *agent == Agent::Cursor) {
+        Some(contained(worktree, &worktree.join(CURSOR_RULES))?)
+    } else {
+        None
+    };
+    // Named with `--file` too, the Cursor rule is written once, with its metadata.
+    let instructions = instructions.filter(|file| Some(file) != cursor_rules.as_ref());
     if local {
         let mut added = Vec::new();
         for (agent, file) in &guards {
@@ -270,8 +303,11 @@ pub(super) fn install(
                 Agent::Codex | Agent::Cursor => added.push(local_pattern(worktree, file)?),
             }
         }
-        if let Some(instructions) = &instructions {
-            added.push(local_pattern(worktree, instructions)?);
+        for file in instructions.iter().chain(&cursor_rules) {
+            added.push(local_pattern(worktree, file)?);
+        }
+        if let Some(file) = &cursor_rules {
+            check_cursor_rules(file)?;
         }
         // Before the Guards and the Rules, so that what they write never shows in `git status`, even for a moment.
         exclude_local(registry, &topology, &added)?;
@@ -285,19 +321,15 @@ pub(super) fn install(
             outcome: outcome.into(),
         });
     }
-    let rules = match instructions {
-        None => None,
-        Some(instructions) => {
-            let services = services_line(worktree);
-            let outcome = registry
-                .managed
-                .write_apart(&instructions, RULES, &rules(off, services.as_deref()))?;
-            Some(BlockReport {
-                file: instructions,
-                outcome: outcome.into(),
-            })
-        }
-    };
+    let rules = instructions
+        .map(|instructions| write_rules(registry, worktree, instructions, off))
+        .transpose()?;
+    let cursor_rules = cursor_rules
+        .map(|file| {
+            open_cursor_rules(&file)?;
+            write_rules(registry, worktree, file, off)
+        })
+        .transpose()?;
     let guard = reports
         .iter()
         .find(|report| report.agent == Agent::Claude)
@@ -311,7 +343,67 @@ pub(super) fn install(
         guards: reports,
         off,
         local,
+        cursor_rules,
     })
+}
+
+/// Writes the Rules block into `file`, in `worktree`, naming the Services [`rules_services`] gives for it.
+fn write_rules(registry: &Registry, worktree: &Path, file: PathBuf, off: bool) -> Result<BlockReport, AgentError> {
+    let services = rules_services(worktree, &file);
+    let outcome = registry
+        .managed
+        .write_apart(&file, RULES, &rules(off, services.as_deref()))?;
+    Ok(BlockReport {
+        file,
+        outcome: outcome.into(),
+    })
+}
+
+/// The text of the Cursor rule `file`, `None` when it is missing or holds nothing but blanks.
+fn cursor_rules_text(file: &Path) -> Result<Option<String>, AgentError> {
+    match std::fs::read_to_string(file) {
+        Ok(text) if !text.trim().is_empty() => Ok(Some(text)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(AgentError::Read {
+            path: file.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Refuses a Cursor rule `file` that holds something but does not open with metadata holding `alwaysApply: true`,
+/// since the Rules block written into it would not reach every request. Checked before anything is written.
+fn check_cursor_rules(file: &Path) -> Result<(), AgentError> {
+    let Some(text) = cursor_rules_text(file)? else {
+        return Ok(());
+    };
+    let applied = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---"))
+        .is_some_and(|(metadata, _)| metadata.lines().any(|line| line.trim() == "alwaysApply: true"));
+    if applied {
+        Ok(())
+    } else {
+        Err(AgentError::CursorRuleNotApplied { file: file.to_owned() })
+    }
+}
+
+/// Opens the Cursor rule `file` with [`CURSOR_FRONTMATTER`] when it is missing or empty, so that the Rules block
+/// written after it is one Cursor always applies. A rule that holds something keeps its own metadata, which
+/// [`check_cursor_rules`] found applied.
+fn open_cursor_rules(file: &Path) -> Result<(), AgentError> {
+    let write_error = |source| AgentError::Write {
+        path: file.to_owned(),
+        source,
+    };
+    if cursor_rules_text(file)?.is_some() {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(write_error)?;
+    }
+    std::fs::write(file, CURSOR_FRONTMATTER).map_err(write_error)
 }
 
 /// The agents an install equips, each once and in a fixed order: Claude Code alone when none is named.
@@ -412,14 +504,33 @@ pub(super) fn steering(registry: &Registry, cwd: &Path) -> Option<Vec<String>> {
     if registry.offs.is_off(&topology.git_common_dir).ok()? {
         return None;
     }
-    let config = read_config(&topology.worktree.path).ok()?;
+    let services = configured_services(&topology.worktree.path)?;
+    Some(steering_lines(&services))
+}
+
+/// The line naming the Services the whole configuration of `worktree` declares, `procly.local.toml` included, for
+/// what is never committed. `None` when it cannot be read or declares no Service. Blocking, it reads the
+/// configuration.
+fn configured_services(worktree: &Path) -> Option<String> {
+    let config = read_config(worktree).ok()?;
     let declared: Vec<(&str, Option<&[String]>)> = config
         .services
         .iter()
         .map(|(name, service)| (name.as_str(), service.covers.as_deref()))
         .collect();
-    let services = naming(&declared)?;
-    Some(steering_lines(&services))
+    naming(&declared)
+}
+
+/// The line naming the Services in the Rules block of `file`, in `worktree`: those of the whole configuration in the
+/// Cursor rule while git ignores it, as after a local install, since it is never committed then, and those of the
+/// versioned `procly.toml` in any other file, a Cursor rule the team versions included. Blocking, it reads the
+/// configuration and runs git.
+pub(super) fn rules_services(worktree: &Path, file: &Path) -> Option<String> {
+    if file.ends_with(CURSOR_RULES) && topology::ignored(worktree, file) {
+        configured_services(worktree)
+    } else {
+        services_line(worktree)
+    }
 }
 
 /// The Rules block as the instructions of the MCP server: no heading, no blank line, and the rule not to start a dev
@@ -460,7 +571,7 @@ pub(super) fn switch(registry: &Registry, cwd: &Path, off: bool) -> Result<Switc
             && ManagedBlocks::holds(&file, RULES)?
         {
             // The Services are read again, from the Worktree of the file, as `agent install` would.
-            let services = services_line(&worktree.path);
+            let services = rules_services(&worktree.path, &file);
             let outcome = registry
                 .managed
                 .write_apart(&file, RULES, &rules(off, services.as_deref()))?;

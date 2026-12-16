@@ -157,6 +157,16 @@ pub(crate) fn branch(worktree: &Path) -> Result<Option<String>, TopologyError> {
     Ok((!output.is_empty()).then(|| String::from_utf8_lossy(&output).into_owned()))
 }
 
+/// Whether git ignores `file` in the Worktree rooted at `worktree`, by a `.gitignore` or an exclude file, so that it
+/// is never committed. A tracked file is not ignored, whatever the patterns say, and a file git cannot tell about
+/// counts as not ignored.
+pub(crate) fn ignored(worktree: &Path, file: &Path) -> bool {
+    let Some(file) = file.to_str() else {
+        return false;
+    };
+    git(worktree, &["check-ignore", "--quiet", "--", file]).is_ok()
+}
+
 /// The files git tracks in the Worktree rooted at `worktree` that `pathspec` matches, relative to that root, as
 /// `git ls-files` lists them, each once and in byte order. An ignored or untracked file is never listed. A directory
 /// outside any Repository tracks none.
