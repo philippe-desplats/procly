@@ -3,4 +3,9 @@
 /**
  * What holds a port or a name, as Docker and `lsof` tell it.
  */
-export type Occupant = { "kind": "container", name: string, project: string | null, service: string | null, } | { "kind": "process", pid: number, command: string, } | { "kind": "unknown", find: string, };
+export type Occupant = { "kind": "container", name: string, project: string | null, service: string | null, } | { "kind": "process", pid: number, command: string, } | { "kind": "unknown", find: string, 
+/**
+ * Whether a container very likely holds the port: only the Docker engine listens on it, and `docker ps` did
+ * not name the container in time. `find` is then the `docker ps` command that finds it. Left out when false.
+ */
+container?: boolean, };

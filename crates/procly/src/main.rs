@@ -1011,9 +1011,14 @@ fn conflict_line(conflict: &Conflict) -> String {
     let occupant = match &conflict.occupant {
         Occupant::Container { name, .. } => format!("container {name}"),
         Occupant::Process { pid, command } => format!("process {pid} {command}"),
+        Occupant::Unknown { container: true, .. } => "a container Docker did not name in time".to_owned(),
         Occupant::Unknown { .. } => "something Procly cannot name".to_owned(),
     };
     let what = match &conflict.held {
+        // Docker did not tell where the container it did not name comes from.
+        Held::Port { port } if matches!(conflict.occupant, Occupant::Unknown { container: true, .. }) => {
+            format!("port {port} of its Lease is held by {occupant}")
+        }
         Held::Port { port } => format!("port {port} of its Lease is held by {occupant} started outside Procly"),
         Held::ContainerName { name } => {
             format!("container name {name} is held by a container compose did not create for this service")
@@ -1038,7 +1043,7 @@ fn conflict_line(conflict: &Conflict) -> String {
     match (&conflict.stop, &conflict.held, &conflict.occupant) {
         (Some(stop), Held::ContainerName { .. }, _) => format!("{what}, stop and remove it with `{stop}`"),
         (Some(stop), ..) => format!("{what}, stop it with `{stop}`"),
-        (None, _, Occupant::Unknown { find }) => format!("{what}, find it with `{find}`"),
+        (None, _, Occupant::Unknown { find, .. }) => format!("{what}, find it with `{find}`"),
         (None, ..) => what,
     }
 }

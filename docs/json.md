@@ -125,7 +125,7 @@ $ echo $?
 3
 ```
 
-A Service whose Leases or container name are held outside Procly has a `result` of `conflict` and exits with 5. Each conflict says what is held (`held`, with a `kind` of `port`, `container_name` or `service`), what holds it (`occupant`, with a `kind` of `container`, `process` or `unknown`) and the command that frees it, which Procly never runs (`stop`, or `null` when the occupant cannot be named).
+A Service whose Leases or container name are held outside Procly has a `result` of `conflict` and exits with 5. Each conflict says what is held (`held`, with a `kind` of `port`, `container_name` or `service`), what holds it (`occupant`, with a `kind` of `container`, `process` or `unknown`) and the command that frees it, which Procly never runs (`stop`, or `null` when the occupant cannot be named). An `unknown` occupant carries `find`, the command that finds it. It also carries `"container": true` when only the Docker engine listens on the port and `docker ps` did not name the container in time, `find` then being `docker ps --filter publish=<port>`. The key is left out otherwise, and was added without a change of the schema version.
 
 ```json
 {"schema_version":1,"result":"conflict","service":"db","needed_by":null,"conflicts":[{"held":{"kind":"port","port":5432},"occupant":{"kind":"container","name":"old-db","project":null,"service":null},"stop":"docker stop old-db"}]}

@@ -340,9 +340,15 @@ pub enum Occupant {
     },
     /// A process outside any container, `command` being its name as `lsof` prints it.
     Process { pid: i32, command: String },
-    /// Something answers on the port that neither Docker nor `lsof` can name, such as a process of another user,
-    /// with the command that finds it with more rights.
-    Unknown { find: String },
+    /// Something answers on the port that neither Docker nor `lsof` can name, with the command that finds it: a
+    /// process of another user, found by `lsof` with more rights, or a container Docker did not name in time.
+    Unknown {
+        find: String,
+        /// Whether a container very likely holds the port: only the Docker engine listens on it, and `docker ps` did
+        /// not name the container in time. `find` is then the `docker ps` command that finds it. Left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        container: bool,
+    },
 }
 
 /// A dev process or container running in a Worktree that Procly did not start.
@@ -1592,6 +1598,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn an_occupant_only_tells_it_is_a_container_docker_did_not_name_when_it_is() {
+        let unnamed = Occupant::Unknown {
+            find: "docker ps --filter publish=5432".to_owned(),
+            container: true,
+        };
+        let unseen = Occupant::Unknown {
+            find: "lsof -nP -iTCP:5432 -sTCP:LISTEN".to_owned(),
+            container: false,
+        };
+
+        assert_eq!(
+            serde_json::to_string(&unnamed).unwrap(),
+            r#"{"kind":"unknown","find":"docker ps --filter publish=5432","container":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&unseen).unwrap(),
+            r#"{"kind":"unknown","find":"lsof -nP -iTCP:5432 -sTCP:LISTEN"}"#
+        );
+        // What a Daemon of an earlier release sends.
+        assert_eq!(
+            serde_json::from_str::<Occupant>(r#"{"kind":"unknown","find":"lsof -nP -iTCP:5432 -sTCP:LISTEN"}"#)
+                .unwrap(),
+            unseen
+        );
     }
 
     fn worktree_status(branch: Option<&str>, listed: bool) -> WorktreeStatus {
