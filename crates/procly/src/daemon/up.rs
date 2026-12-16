@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::compose::{ComposeError, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
@@ -16,7 +16,7 @@ use super::lease::{Scope as LeaseScope, WaitBudget};
 use super::mismatch::Expectation;
 use super::portless::{self, Wanted};
 use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start};
-use super::{Registry, blocking, expected, foreign, message, read_config, requester, topology_of};
+use super::{Registry, blocking, expected, foreign, message, read_config, requester, starting, topology_of};
 use crate::config::{Config, IsolationMode, ServiceConfig, ServiceKind};
 use crate::driver::{self, Driver};
 use crate::protocol::{CoveredService, ErrorKind, Response, ServiceEnd, StartOutcome, UpService};
@@ -659,9 +659,17 @@ fn start_service(
         Relation::Group { covers } => covers.to_vec(),
         Relation::Covered { .. } | Relation::Alone => vec![name.to_owned()],
     };
-    let start = registry
-        .services
-        .start::<anyhow::Error>(&worktree, name, relation, || service_spec(registry, scope, name, env))?;
+    // Counted as running for its Leases from before their grant, which `service_spec` makes and which still counts it
+    // as stopped, until the start is recorded or has failed, when the hold is dropped.
+    let mut hold = None;
+    let start = registry.services.start::<anyhow::Error>(&worktree, name, relation, || {
+        hold = Some(registry.being_started.hold(&worktree, &touched));
+        let spec = service_spec(registry, scope, name, env)?;
+        starting::gate(name);
+        Ok(spec)
+    });
+    drop(hold);
+    let start = start?;
     match start {
         Start::Ready {
             service,
@@ -798,9 +806,28 @@ async fn up_compose(
         (None, grace)
     };
     let key = (scope.topology.git_common_dir.clone(), name.to_owned(), owner);
+    // Counted as running for its Leases from before their grant, which `prepare_compose` makes and which still counts
+    // it as stopped, until `composes.up` returns, once the container is recorded or its start has failed, so that
+    // `plan_resources` keeps the Leases it runs on.
+    let hold = Arc::new(Mutex::new(None));
     let prepare = {
         let (registry, scope, name, env) = (Arc::clone(registry), scope.clone(), name.to_owned(), env.clone());
-        move || prepare_compose(&registry, &scope, &name, env)
+        let (hold, worktree) = (Arc::clone(&hold), worktree.clone());
+        move || {
+            // The Worktree whose Leases the container holds, as they are granted: the Main worktree for a shared one.
+            let holder = if isolated {
+                worktree
+            } else {
+                scope.topology.main()?.worktree.path
+            };
+            let taken = registry.being_started.hold(&holder, std::slice::from_ref(&name));
+            *hold
+                .lock()
+                .expect("the hold of a start is never poisoned, no code panics while holding it") = Some(taken);
+            let spec = prepare_compose(&registry, &scope, &name, env)?;
+            starting::gate(&name);
+            Ok(spec)
+        }
     };
     let plan = {
         let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
@@ -813,11 +840,12 @@ async fn up_compose(
             declared.and_then(|declared| declared.retention).unwrap_or_default(),
         )
     });
-    match registry
+    let brought = registry
         .composes
         .up::<anyhow::Error, _, _>(key, worktree, grace, prepare, plan)
-        .await
-    {
+        .await;
+    drop(hold);
+    match brought {
         Ok(brought) => {
             // A container that already ran was recorded with the policy of its last start, the one declared now applies.
             if let Some((key, retention)) = retention

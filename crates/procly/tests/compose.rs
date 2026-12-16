@@ -753,6 +753,62 @@ fn docker_a_container_started_by_plain_docker_compose_with_matching_labels_is_ad
     assert!(env.contains(&format!("export DB_PORT='{port}'\n")), "{env}");
 }
 
+/// The value of `DB_PORT` in what `procly env db` printed.
+fn db_port(output: &std::process::Output) -> u16 {
+    assert_success(output);
+    let text = stdout(output);
+    text.lines()
+        .find_map(|line| line.strip_prefix("export DB_PORT='")?.strip_suffix('\'')?.parse().ok())
+        .unwrap_or_else(|| panic!("no DB_PORT in {text}"))
+}
+
+#[test]
+fn docker_a_compose_service_being_started_keeps_the_lease_it_starts_on_when_its_declared_port_frees() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let gate = fixture.procly.scratch().join("gate");
+    std::fs::create_dir(&gate).expect("create the gate");
+    // The Daemon reads the gate from the environment of the command that starts it.
+    let status = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PROCLY_TEST_START_GATE", &gate)
+        .arg("status")
+        .output()
+        .expect("procly runs");
+    assert_success(&status);
+    let held = TcpListener::bind(("127.0.0.1", fixture.port)).expect("hold the declared port");
+
+    let (during, up) = std::thread::scope(|scope| {
+        let up = scope.spawn(|| fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+        // The Leases of db are granted and its start waits, before its container is started.
+        common::eventually("the start of db to wait at the gate", || {
+            gate.join("db.waiting").exists() || up.is_finished()
+        });
+        assert!(
+            gate.join("db.waiting").exists(),
+            "the start of db never reached the gate"
+        );
+        drop(held);
+        let during = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+        std::fs::write(gate.join("db.go"), "").expect("open the gate");
+        (during, up.join().expect("procly runs"))
+    });
+
+    assert_success(&up);
+    let started = db_port(&during);
+    assert_ne!(
+        started, fixture.port,
+        "the Lease moved while its Service was being started"
+    );
+    assert!(stdout(&up).contains(&format!("port {started}")), "{}", stdout(&up));
+    let after = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+    assert_eq!(db_port(&after), started, "the Lease moved while its Service runs on it");
+}
+
 #[test]
 fn docker_a_container_holding_the_lease_without_matching_labels_is_a_conflict_procly_never_stops() {
     let Some(_docker) = require_docker() else {

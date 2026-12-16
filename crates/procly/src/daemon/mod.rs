@@ -39,6 +39,7 @@ mod resource;
 mod restart;
 mod retention;
 mod service;
+mod starting;
 mod status;
 mod store;
 mod up;
@@ -82,6 +83,7 @@ use self::record::ServiceRecords;
 use self::resource::LogicalResources;
 use self::retention::Retentions;
 use self::service::Services;
+use self::starting::Starting;
 use crate::config;
 use crate::protocol::{self, Released, Request, Response, StartOutcome};
 use crate::state_dir::StateDir;
@@ -125,6 +127,8 @@ struct Registry {
     containers_reconciled: tokio::sync::OnceCell<()>,
     /// What the Daemon last found about Foreign processes, which `Status` answers from.
     foreign: ForeignCache,
+    /// The Services being started, which count as running for their Leases.
+    being_started: Starting,
     /// Why the configuration of each Worktree root that `Status` could not read was unreadable, as last logged, so
     /// that the log says it once rather than on each status.
     unread_configs: Mutex<HashMap<PathBuf, String>>,
@@ -148,11 +152,27 @@ impl Registry {
 
 impl Registry {
     /// The Worktree root and the name of every running Service, a container included under the Main worktree whose
-    /// Leases it holds. Their Leases are in use and never expire. A grant reads it under the lock of the Leases, so no
-    /// lock taken here may be held by something that asks for the Leases.
+    /// Leases it holds, and of every Service being started. Their Leases are in use and never expire. A grant reads it
+    /// under the lock of the Leases, so no lock taken here may be held by something that asks for the Leases.
     fn running(&self) -> BTreeSet<(PathBuf, String)> {
         let mut running = self.services.running();
         running.extend(self.composes.running());
+        running.extend(self.being_started.keys());
+        running
+    }
+
+    /// [`Self::running`] as the grant of the start of the Service `service` of `worktree` reads it: that start counts
+    /// its own Service as stopped, its hold included, so that a Lease of the Main worktree follows its declaration
+    /// then. A Service already recorded as running still counts as running.
+    fn running_besides(&self, worktree: &Path, service: &str) -> BTreeSet<(PathBuf, String)> {
+        let mut running = self.services.running();
+        running.extend(self.composes.running());
+        running.extend(
+            self.being_started
+                .keys()
+                .into_iter()
+                .filter(|(path, name)| path != worktree || name != service),
+        );
         running
     }
 }
@@ -246,6 +266,7 @@ async fn serve(state: &StateDir, executable: PathBuf) -> anyhow::Result<()> {
         reconciled: tokio::sync::OnceCell::new(),
         containers_reconciled: tokio::sync::OnceCell::new(),
         foreign: ForeignCache::default(),
+        being_started: Starting::default(),
         unread_configs: Mutex::default(),
     });
     // After the socket is bound, so that the command that started this Daemon is not left waiting to connect while
