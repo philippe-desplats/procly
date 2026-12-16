@@ -4,14 +4,13 @@
 
 mod common;
 
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
-    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, require_docker, stderr,
-    stdout, wait_until_host_port_closes,
+    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, listens, require_docker,
+    stderr, stdout, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine` whose port comes from `DB_PORT`, with its data in a named volume.
@@ -138,10 +137,6 @@ fn fixture(extra: &str) -> Fixture {
         other,
         port,
     }
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 /// The port `up` printed in `db started db port 24001`.

@@ -1,20 +1,15 @@
 mod common;
 
-use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
 use common::{
-    Procly, assert_success, eventually, free_port, git_repository, json_succeeded, stderr, stdout, test_server,
+    Procly, assert_success, eventually, free_port, git_repository, json_succeeded, listens, stderr, stdout, test_server,
 };
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
     std::fs::write(dir.join(name), content).expect("write the config file");
-}
-
-fn listens(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 /// The Lease of `service` in the Worktree `dir`, as `procly env` prints it.

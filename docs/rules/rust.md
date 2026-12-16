@@ -90,14 +90,16 @@ How Rust code is written in this repository. Process and PTY handling has its ow
 
 - **ALWAYS** test a binary through the binary itself, from `crates/<crate>/tests/`, using `env!("CARGO_BIN_EXE_<name>")`.
   - The CLI is the contract (ADR 0009). A test that calls internal functions passes while the command an agent actually runs is broken.
+  - A test of the test harness itself lives in `crates/<crate>/tests/` too, beside the integration tests, since the harness lives there. It checks the harness and runs no `procly` command, as `crates/procly/tests/docker_harness.rs` does.
   - Example: `crates/procly/tests/cli.rs` runs `procly --version` and asserts on its stdout and exit status.
 
 - **ALWAYS** test pure logic (parsing, port arithmetic, template rendering) with unit tests in a `#[cfg(test)] mod tests` at the bottom of its module.
   - Pure logic tested in place stays fast and close to the code. A unit test may also give the function under test a temporary directory, or run `git` in one, to check that function's own contract. What a command does, and anything that starts a Daemon or a Service or listens on a socket, goes through an integration test of the binary instead.
   - Example: `Range` parsing, Derived variable rendering and `topology::resolve` in a temporary Repository get unit tests, `procly up` gets an integration test.
 
-- **ALWAYS** mark a test that needs Docker by a name starting with `docker_` and a first line `if !require_docker() { return; }`, from `tests/common/mod.rs`.
+- **ALWAYS** mark a test that needs Docker by a name starting with `docker_` and a first line `let Some(_docker) = require_docker() else { return };`, from `tests/common/mod.rs`.
   - A machine without `docker compose` v2 skips these slow tests and prints why, so the suite stays green there.
+  - The named binding holds the Docker turn of the test until the test ends. Declared first, it is dropped after everything else the test holds, once its Daemon and Compose projects are gone, while `_` would release the turn at once.
   - Name every container, network and volume of the test after a per-test prefix, remove them when the test ends, and never touch anything else in the shared engine.
   - Example: `docker_2_worktrees_share_one_container_on_one_port` in `crates/procly/tests/compose.rs`.
 

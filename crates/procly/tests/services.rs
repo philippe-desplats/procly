@@ -1,11 +1,10 @@
 mod common;
 
 use std::io::Read as _;
-use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{Procly, assert_success, free_port, git_repository, stdout, test_server};
+use common::{Procly, assert_success, free_port, git_repository, listens, stdout, test_server};
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -35,7 +34,7 @@ fn up_starts_a_declared_service_waits_for_health_and_prints_its_state_url_and_po
         format!("web started http://localhost:{port} port {port}\n")
     );
     // Healthy means listening already, without any retry on our side.
-    TcpStream::connect(("127.0.0.1", port)).expect("the service listens once up returns");
+    assert!(listens(port), "the service listens once up returns");
 }
 
 /// A `procly.toml` declaring `web`, which appends a line to `starts` each time a process starts.
@@ -367,10 +366,7 @@ fn down_stops_the_whole_process_group_of_the_service_and_the_daemon_logs_who_ask
     assert_success(&output);
     assert_eq!(stdout(&output), "web stopped\n");
     common::wait_until_gone(sleeper);
-    assert!(
-        TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "the server still listens"
-    );
+    assert!(!listens(port), "the server still listens");
     let log = std::fs::read_to_string(procly.state_dir().join("daemon.log")).expect("read the daemon log");
     let line = log
         .lines()
@@ -409,8 +405,8 @@ fn down_without_a_service_stops_every_service_of_the_worktree_only() {
 
     assert_success(&output);
     assert_eq!(stdout(&output), "api stopped\nweb stopped\n");
-    assert!(TcpStream::connect(("127.0.0.1", web)).is_err());
-    assert!(TcpStream::connect(("127.0.0.1", api)).is_err());
+    assert!(!listens(web));
+    assert!(!listens(api));
     let output = procly.procly_in(&other, &["up", "web"]);
     assert_eq!(
         stdout(&output),
@@ -904,10 +900,7 @@ fn an_http_health_check_on_a_port_named_https_is_refused_when_the_configuration_
             ),
             "{health}: {stderr}"
         );
-        assert!(
-            TcpStream::connect(("127.0.0.1", port)).is_err(),
-            "{health}: nothing started"
-        );
+        assert!(!listens(port), "{health}: nothing started");
     }
 }
 

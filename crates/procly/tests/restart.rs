@@ -1,11 +1,10 @@
 mod common;
 
-use std::net::TcpStream;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::{Procly, assert_success, eventually, free_port, git_repository, stderr, stdout, test_server};
+use common::{Procly, assert_success, eventually, free_port, git_repository, listens, stderr, stdout, test_server};
 use serde_json::Value;
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -481,7 +480,7 @@ fn a_worktree_release_during_a_restart_wins_and_the_restart_starts_nothing_again
         "{}",
         stderr(&restart)
     );
-    assert!(TcpStream::connect(("127.0.0.1", u16::try_from(port).unwrap())).is_err());
+    assert!(!listens(u16::try_from(port).unwrap()));
     // Nothing the Restart did outlives the release: a second release finds no Service and no Lease.
     let again = procly.procly_in(&feature, &["worktree", "release", "--json"]);
     assert_success(&again);

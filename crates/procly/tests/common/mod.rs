@@ -368,13 +368,10 @@ pub fn unreserved_port() -> u16 {
 pub fn first_free_port(helper: &Path, ports: impl IntoIterator<Item = u16>) -> Result<u16, String> {
     static RESERVED: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
     for port in ports {
-        if let Some(reservation) = reserve(port)
+        if let Some(lock) = reserve(port)
             && port_is_free(helper, port)?
         {
-            RESERVED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(reservation);
+            RESERVED.lock().unwrap_or_else(PoisonError::into_inner).push(lock);
             port_holders::handed_out(port);
             return Ok(port);
         }
@@ -387,7 +384,7 @@ pub fn first_free_port(helper: &Path, ports: impl IntoIterator<Item = u16>) -> R
 /// The lock is on a file named after the port, in a directory every test run of the user shares whatever its `TMPDIR`.
 /// It is held until the test process exits.
 fn reserve(port: u16) -> Option<std::fs::File> {
-    try_lock(&reservations().join(port.to_string()))
+    try_lock(&shared_locks().join(port.to_string()))
 }
 
 /// Takes an advisory lock on the file at `path`, or `None` when it is held already. The system releases it once the
@@ -414,7 +411,7 @@ fn next_slot(counter: &str, slots: u32) -> u32 {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(reservations().join(counter))
+        .open(shared_locks().join(counter))
         .expect("open a test slot counter");
     file.lock().expect("lock a test slot counter");
     let mut text = String::new();
@@ -427,11 +424,14 @@ fn next_slot(counter: &str, slots: u32) -> u32 {
     slot
 }
 
-/// The directory of the test port reservations and slot counters, which every test run of the user shares whatever
-/// its `TMPDIR`.
-fn reservations() -> PathBuf {
+/// The directory of the locks the test processes of the user share whatever their `TMPDIR`: the ports, the slot
+/// counters and the Docker turns.
+///
+/// Its path keeps the name it had when it held the ports only, so that a run of an older branch and a run of a newer
+/// one on the same machine still share their locks.
+fn shared_locks() -> PathBuf {
     let directory = PathBuf::from(format!("/tmp/procly-test-ports-{}", nix::unistd::getuid()));
-    std::fs::create_dir_all(&directory).expect("create the test port reservations directory");
+    std::fs::create_dir_all(&directory).expect("create the shared test lock directory");
     directory
 }
 
@@ -561,6 +561,11 @@ pub fn try_docker_turn(directory: &Path) -> Option<DockerTurn> {
         .map(DockerTurn)
 }
 
+/// Whether a connection to `port` on `127.0.0.1` succeeds, that is whether something listens on it.
+pub fn listens(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
 /// Waits for the host port of a container Procly stopped to close, up to [`DOCKER_DEADLINE`].
 ///
 /// The port may outlive its container: with Colima, the `ssh` process of Lima holds it and closes it only after the
@@ -569,7 +574,7 @@ pub fn wait_until_host_port_closes(port: u16) {
     eventually_within(
         DOCKER_DEADLINE,
         &format!("the host port {port} to close after its container stopped"),
-        || std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+        || !listens(port),
         String::new,
     );
 }
@@ -614,7 +619,7 @@ pub fn require_docker() -> Option<DockerTurn> {
         eprintln!("skipped: docker compose v2 and a running Docker engine are required");
         return None;
     }
-    let directory = reservations();
+    let directory = shared_locks();
     loop {
         if let Some(turn) = try_docker_turn(&directory) {
             return Some(turn);
