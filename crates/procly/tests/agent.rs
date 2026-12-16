@@ -323,6 +323,23 @@ fn repository_with_services(procly: &Procly) -> PathBuf {
 }
 
 #[test]
+fn the_guard_lets_a_heredoc_write_text_naming_a_dev_command_and_blocks_the_one_a_message_runs() {
+    let procly = Procly::new();
+    let main = repository_with_services(&procly);
+
+    let written = guard(
+        &procly,
+        &main,
+        "git commit --file - <<'EOF'\nfix(web): keep `npm run dev` working\nEOF",
+    );
+    let run = guard(&procly, &main, "git commit -m \"keep `npm run dev` working\"");
+
+    assert_eq!(denial(&written), None);
+    let reason = denial(&run).expect("the backticks of a double-quoted message run npm run dev");
+    assert!(reason.contains("procly up web"), "{reason}");
+}
+
+#[test]
 fn the_guard_blocks_a_known_dev_server_command_and_answers_with_the_procly_command() {
     let procly = Procly::new();
     let main = repository_with_services(&procly);

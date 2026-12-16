@@ -528,6 +528,11 @@ mod tests {
     }
 
     #[test]
+    fn a_substitution_inside_double_quotes_stays_inside_its_command() {
+        assert_eq!(kept("echo \"$(date)\" && next dev"), "next dev");
+    }
+
+    #[test]
     fn the_commands_joined_by_and_are_read_one_by_one() {
         assert_eq!(kept("turbo dev & stripe listen & node worker.js"), "turbo dev");
         assert_eq!(kept("stripe listen; next dev && node worker.js"), "next dev");
