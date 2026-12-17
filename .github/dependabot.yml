@@ -11,7 +11,9 @@ updates:
         patterns: ["*"]
 
   # The frontend of the desktop app. oxlint and oxfmt are upgraded together, since oxfmt is still 0.x and a minor
-  # release can reformat code.
+  # release can reformat code. The npm packages of Tauri are on their own: `tauri build` refuses them on another minor
+  # release than the `tauri` crate, which the cargo entry above updates, so they wait for the crate without holding back
+  # the rest.
   - package-ecosystem: bun
     directory: /apps/desktop
     schedule:
@@ -19,9 +21,11 @@ updates:
     groups:
       oxc:
         patterns: ["oxlint", "oxfmt"]
+      tauri:
+        patterns: ["@tauri-apps/*"]
       bun:
         patterns: ["*"]
-        exclude-patterns: ["oxlint", "oxfmt"]
+        exclude-patterns: ["oxlint", "oxfmt", "@tauri-apps/*"]
 
   # GitHub Actions: keeps the actions of every workflow current, SHA-pinned ones included.
   - package-ecosystem: github-actions
