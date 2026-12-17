@@ -3273,7 +3273,7 @@ dependencies = [
 
 [[package]]
 name = "procly"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anstyle-parse",
  "anyhow",
@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "procly-client"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nix 0.32.0",
  "serde",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "procly-desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "procly-client",
