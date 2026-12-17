@@ -49,7 +49,10 @@ const DAEMON_CHECKS: readonly string[] = ["leased_ports", "orphans", "portless_a
 const WORKTREE_CHECKS: readonly string[] = [
   "configuration",
   "compose_file",
+  "rules",
   "guard",
+  "guard_codex",
+  "guard_cursor",
   "portless",
   "worktrunk_hooks",
 ];

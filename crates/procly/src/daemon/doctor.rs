@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::agent::RulesStanding;
 use super::compose::shell_word;
 use super::container_record::ContainerDocument;
 use super::expected::ExpectedPids;
@@ -17,18 +18,20 @@ use super::index::IndexDocument;
 use super::isolated_record::IsolatedDocument;
 use super::lease::LeaseDocument;
 use super::managed::{ManagedBlocks, ManagedDocument};
-use super::off::OffDocument;
+use super::off::{OffDocument, Offs};
 use super::portless::AliasDocument;
 use super::record::ServiceDocument;
 use super::resource::ResourceDocument;
 use super::store::{self, StoreError};
-use super::{Registry, agent, blocking, expected, foreign, gc, portless, worktrunk};
+use super::{Registry, agent, blocking, expected, foreign, gc, portless, read_config, worktrunk};
 use crate::protocol::{Check, CheckStatus, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState};
 use crate::state_dir::StateDir;
 use crate::{printable, topology};
 
 /// The check of the state documents.
 pub(crate) const STATE_DOCUMENTS: &str = "state_documents";
+/// The check of the Rules blocks in the Worktree.
+pub(crate) const RULES: &str = "rules";
 /// The check of the Guard in the Worktree.
 pub(crate) const GUARD: &str = "guard";
 /// The check of the Guard of Codex in the Worktree.
@@ -336,6 +339,59 @@ fn from_standing<E: Into<anyhow::Error>>(
         Ok(Standing::Edited) => Check::failed(name, messages.edited.clone(), None),
         Err(error) => Check::failed(name, format!("{:#}", error.into()), None),
     }
+}
+
+/// Whether the Rules blocks of the Worktree `worktree` are the ones Procly would write now. An older one still steers,
+/// and an edited one is the choice of the developer, so neither is a problem. `unplaced` says why there is no Worktree
+/// when there is none.
+pub(crate) fn rules(state: &StateDir, worktree: Option<&Path>, unplaced: &str) -> Check {
+    let Some(worktree) = worktree else {
+        return Check::skipped(RULES, unplaced);
+    };
+    if read_config(worktree).is_err() {
+        return Check::skipped(
+            RULES,
+            "the configuration cannot be read, so the Services to name are unknown",
+        );
+    }
+    let managed = ManagedBlocks::new(state.managed_blocks());
+    let standings = match agent::rules_standings(&managed, &Offs::new(state.off()), worktree) {
+        Ok(standings) => standings,
+        Err(error) => return Check::failed(RULES, format!("{:#}", anyhow::Error::from(error)), None),
+    };
+    if standings.is_empty() {
+        return Check::skipped(
+            RULES,
+            "no instruction file of this Worktree holds a Rules block, `procly agent install` writes it if you want \
+             your agents steered",
+        );
+    }
+    let mut current = Vec::new();
+    let mut warnings = Vec::new();
+    let mut outdated = false;
+    for (file, standing) in &standings {
+        let file = printable::path_line(file);
+        match standing {
+            RulesStanding::Current => current.push(format!("the Rules block in {file} is up to date")),
+            RulesStanding::Outdated => {
+                outdated = true;
+                warnings.push(format!(
+                    "the Rules block in {file} is not the one this procly writes for the Services declared here"
+                ));
+            }
+            RulesStanding::Edited => warnings.push(format!(
+                "the Rules block in {file} was edited, or written by a newer procly, so this one leaves it as it is"
+            )),
+        }
+    }
+    if warnings.is_empty() {
+        return Check::passed(RULES, current.join("\n"));
+    }
+    Check::warning(
+        RULES,
+        warnings.join("\n"),
+        outdated.then(|| "procly agent update".to_owned()),
+    )
 }
 
 /// Whether the Guard of the Worktree `worktree` is in place as Procly recorded it. `unplaced` says why there is no

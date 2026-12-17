@@ -88,6 +88,10 @@ pub(crate) struct ManagedBlocks {
 
 type Table = BTreeMap<(PathBuf, String), Entry>;
 
+/// Tells the contents of a block that count as Procly's even without a fingerprint, such as the ones a past release
+/// wrote.
+pub(super) type Known<'a> = &'a dyn Fn(&str) -> bool;
+
 /// What is known of a block: the fingerprint of its content, and how its file looked before Procly wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
@@ -145,7 +149,7 @@ impl ManagedBlocks {
     /// Makes `file` hold the block `block` with `content`, one line per element, creating the file and its directory
     /// when they are missing. The rest of the file is kept byte for byte. A block the user edited is left alone.
     pub(crate) fn write(&self, file: &Path, block: &str, content: &[impl AsRef<str>]) -> Result<Outcome, ManagedError> {
-        self.write_with(file, block, content, Placement::Joined)
+        self.write_with(file, block, content, &|_| false, Placement::Joined)
     }
 
     /// Like [`ManagedBlocks::write`], except that a block appended to a file that already holds text starts after a
@@ -155,8 +159,9 @@ impl ManagedBlocks {
         file: &Path,
         block: &str,
         content: &[impl AsRef<str>],
+        known: Known<'_>,
     ) -> Result<Outcome, ManagedError> {
-        self.write_with(file, block, content, Placement::Apart)
+        self.write_with(file, block, content, known, Placement::Apart)
     }
 
     fn write_with(
@@ -164,6 +169,7 @@ impl ManagedBlocks {
         file: &Path,
         block: &str,
         content: &[impl AsRef<str>],
+        known: Known<'_>,
         placement: Placement,
     ) -> Result<Outcome, ManagedError> {
         self.with_table(|table| {
@@ -180,6 +186,7 @@ impl ManagedBlocks {
                 block,
                 &content,
                 table.get(&key).map(|entry| entry.fingerprint.as_str()),
+                known,
                 apart,
             );
             if let Some(new_text) = new_text {
@@ -206,13 +213,18 @@ impl ManagedBlocks {
     /// `known` lists the contents that count as Procly's even without a fingerprint, such as the one a Procly whose
     /// state was lost would write. A block the user edited, or one that never closes, is left alone.
     pub(crate) fn remove(&self, file: &Path, block: &str, known: &[String]) -> Result<Removal, ManagedError> {
-        self.remove_with(file, block, known, Placement::Joined)
+        self.remove_with(
+            file,
+            block,
+            &|content| known.iter().any(|known| known == content),
+            Placement::Joined,
+        )
     }
 
     /// Like [`ManagedBlocks::remove`], for a block [`ManagedBlocks::write_apart`] wrote. When how the file looked
     /// before the block is unknown, as after the state directory was lost, a blank line just before a block that ends
     /// the file is taken as the one Procly added, and goes with the block.
-    pub(crate) fn remove_apart(&self, file: &Path, block: &str, known: &[String]) -> Result<Removal, ManagedError> {
+    pub(crate) fn remove_apart(&self, file: &Path, block: &str, known: Known<'_>) -> Result<Removal, ManagedError> {
         self.remove_with(file, block, known, Placement::Apart)
     }
 
@@ -220,7 +232,7 @@ impl ManagedBlocks {
         &self,
         file: &Path,
         block: &str,
-        known: &[String],
+        known: Known<'_>,
         placement: Placement,
     ) -> Result<Removal, ManagedError> {
         self.with_table(|table| {
@@ -473,14 +485,15 @@ impl Placement {
 }
 
 /// What to do with `text` to make it hold the block `block` with `content`, and the text to write, if any.
-/// `recorded` is the fingerprint stored for the block when Procly last wrote it, and `apart` whether a block appended
-/// goes after a blank line.
+/// `recorded` is the fingerprint stored for the block when Procly last wrote it, `known` tells the contents that are
+/// Procly's whatever the record says, and `apart` whether a block appended goes after a blank line.
 fn plan(
     syntax: Syntax,
     text: &str,
     block: &str,
     content: &str,
     recorded: Option<&str>,
+    known: Known<'_>,
     apart: bool,
 ) -> (Outcome, Option<String>) {
     match locate(syntax, text, block) {
@@ -500,7 +513,7 @@ fn plan(
             (Outcome::Written, Some(appended))
         }
         Located::Found { content: found, .. } if found == content => (Outcome::Unchanged, None),
-        Located::Found { range, content: found } if recorded == Some(fingerprint(&found).as_str()) => {
+        Located::Found { range, content: found } if recorded == Some(fingerprint(&found).as_str()) || known(&found) => {
             let mut replaced = text.to_owned();
             replaced.replace_range(range, &render(syntax, block, content));
             (Outcome::Written, Some(replaced))
@@ -518,23 +531,21 @@ enum Planned {
     Remove(String),
 }
 
-/// `recorded` is the fingerprint stored for the block when Procly last wrote it, `known` the contents that are
+/// `recorded` is the fingerprint stored for the block when Procly last wrote it, `known` tells the contents that are
 /// Procly's whatever the record says, `origin` how the file looked before the block, and `placement` where the block
 /// was appended.
 fn plan_removal(
     syntax: Syntax,
     text: &str,
     block: &str,
-    known: &[String],
+    known: Known<'_>,
     recorded: Option<&str>,
     origin: Option<&Origin>,
     placement: Placement,
 ) -> Planned {
     match locate(syntax, text, block) {
         Located::Absent => Planned::Absent,
-        Located::Found { range, content }
-            if recorded == Some(fingerprint(&content).as_str()) || known.contains(&content) =>
-        {
+        Located::Found { range, content } if recorded == Some(fingerprint(&content).as_str()) || known(&content) => {
             let at_end = range.end == text.len();
             let mut rest = text.to_owned();
             rest.replace_range(range, "");
@@ -673,13 +684,26 @@ mod tests {
         assert_eq!(fingerprint("foobar"), "fnv1a64:85944171f73967e8");
     }
 
+    /// No content is known to be Procly's.
+    fn nothing(_: &str) -> bool {
+        false
+    }
+
     fn block(content: &str) -> String {
         render(Syntax::Hash, "exclusions", content)
     }
 
     #[test]
     fn a_missing_block_is_appended_after_the_rest_of_the_file() {
-        let (change, text) = plan(Syntax::Hash, "node_modules\n", "exclusions", "/a\n", None, false);
+        let (change, text) = plan(
+            Syntax::Hash,
+            "node_modules\n",
+            "exclusions",
+            "/a\n",
+            None,
+            &nothing,
+            false,
+        );
         assert_eq!(change, Outcome::Written);
         assert_eq!(text.unwrap(), format!("node_modules\n{}", block("/a\n")));
     }
@@ -692,6 +716,7 @@ mod tests {
             "worktrunk",
             "c = 3\n",
             None,
+            &nothing,
             false,
         );
         assert_eq!(change, Outcome::Written);
@@ -705,7 +730,7 @@ mod tests {
     #[test]
     fn a_toml_block_is_removed_and_the_file_comes_back_byte_for_byte() {
         let original = "a = 1\n[table]\nb = 2";
-        let (_, written) = plan(Syntax::Toml, original, "worktrunk", "c = 3\n", None, false);
+        let (_, written) = plan(Syntax::Toml, original, "worktrunk", "c = 3\n", None, &nothing, false);
         let recorded = fingerprint("c = 3\n");
         let origin = Origin {
             existed: true,
@@ -718,7 +743,7 @@ mod tests {
             Syntax::Toml,
             &written.unwrap(),
             "worktrunk",
-            &[],
+            &nothing,
             Some(&recorded),
             Some(&origin),
             Placement::Joined,
@@ -749,9 +774,9 @@ mod tests {
 
     #[test]
     fn a_file_without_a_final_line_break_gets_one_and_nothing_else_changes() {
-        let (_, text) = plan(Syntax::Hash, "a\nb", "exclusions", "/a\n", None, false);
+        let (_, text) = plan(Syntax::Hash, "a\nb", "exclusions", "/a\n", None, &nothing, false);
         assert_eq!(text.unwrap(), format!("a\nb\n{}", block("/a\n")));
-        let (_, text) = plan(Syntax::Hash, "", "exclusions", "/a\n", None, false);
+        let (_, text) = plan(Syntax::Hash, "", "exclusions", "/a\n", None, &nothing, false);
         assert_eq!(text.unwrap(), block("/a\n"));
     }
 
@@ -759,7 +784,7 @@ mod tests {
     fn a_block_with_the_same_content_is_left_alone() {
         let text = format!("above\n{}below", block("/a\n"));
         assert_eq!(
-            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, false),
+            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, &nothing, false),
             (Outcome::Unchanged, None)
         );
     }
@@ -768,7 +793,15 @@ mod tests {
     fn an_intact_block_is_updated_in_place_between_the_lines_around_it() {
         let text = format!("above\n{}below", block("/a\n"));
         let recorded = fingerprint("/a\n");
-        let (change, updated) = plan(Syntax::Hash, &text, "exclusions", "/a\n/b\n", Some(&recorded), false);
+        let (change, updated) = plan(
+            Syntax::Hash,
+            &text,
+            "exclusions",
+            "/a\n/b\n",
+            Some(&recorded),
+            &nothing,
+            false,
+        );
         assert_eq!(change, Outcome::Written);
         assert_eq!(updated.unwrap(), format!("above\n{}below", block("/a\n/b\n")));
     }
@@ -778,12 +811,20 @@ mod tests {
         let text = format!("above\n{}below", block("/a\n/mine\n"));
         let recorded = fingerprint("/a\n");
         assert_eq!(
-            plan(Syntax::Hash, &text, "exclusions", "/a\n/b\n", Some(&recorded), false),
+            plan(
+                Syntax::Hash,
+                &text,
+                "exclusions",
+                "/a\n/b\n",
+                Some(&recorded),
+                &nothing,
+                false
+            ),
             (Outcome::Edited, None)
         );
         // A block whose fingerprint was never recorded is no block of ours to rewrite either.
         assert_eq!(
-            plan(Syntax::Hash, &text, "exclusions", "/a\n/b\n", None, false),
+            plan(Syntax::Hash, &text, "exclusions", "/a\n/b\n", None, &nothing, false),
             (Outcome::Edited, None)
         );
     }
@@ -792,7 +833,7 @@ mod tests {
     fn a_block_that_never_closes_is_left_alone() {
         let text = format!("{}\n/a\n", open_marker(Syntax::Hash, "exclusions"));
         assert_eq!(
-            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, false),
+            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, &nothing, false),
             (Outcome::Edited, None)
         );
     }
@@ -802,7 +843,7 @@ mod tests {
         let text = render(Syntax::Hash, "rules", "x\n");
         assert_eq!(locate(Syntax::Hash, &text, "exclusions"), Located::Absent);
         assert_eq!(
-            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, false).0,
+            plan(Syntax::Hash, &text, "exclusions", "/a\n", None, &nothing, false).0,
             Outcome::Written
         );
     }
@@ -897,7 +938,7 @@ mod tests {
                 Syntax::Hash,
                 &text,
                 "exclusions",
-                &[],
+                &nothing,
                 Some(&recorded),
                 None,
                 Placement::Joined
@@ -909,7 +950,7 @@ mod tests {
     #[test]
     fn a_block_with_a_known_content_is_taken_out_without_a_fingerprint() {
         let text = block("/a\n");
-        let known = ["/b\n".to_owned(), "/a\n".to_owned()];
+        let known = |content: &str| ["/b\n", "/a\n"].contains(&content);
         assert_eq!(
             plan_removal(Syntax::Hash, &text, "exclusions", &known, None, None, Placement::Joined),
             Planned::Remove(String::new())
@@ -925,7 +966,7 @@ mod tests {
                 Syntax::Hash,
                 &text,
                 "exclusions",
-                &["/a\n".to_owned()],
+                &|content| content == "/a\n",
                 Some(&recorded),
                 None,
                 Placement::Joined
@@ -938,7 +979,7 @@ mod tests {
                 Syntax::Hash,
                 &open,
                 "exclusions",
-                &["/a\n".to_owned()],
+                &|content| content == "/a\n",
                 None,
                 None,
                 Placement::Joined
@@ -950,7 +991,7 @@ mod tests {
                 Syntax::Hash,
                 "other\n",
                 "exclusions",
-                &[],
+                &nothing,
                 None,
                 None,
                 Placement::Joined

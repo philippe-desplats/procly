@@ -15,7 +15,7 @@ rules /home/me/app/AGENTS.md unchanged
 guard /home/me/app/.claude/settings.json unchanged
 ```
 
-With `--json`, `agent install`, `off` and `on` print what became of each Managed block instead, with an `outcome` of `written`, `unchanged` or `edited` for a block you edited and Procly left as it is. See [JSON output](json.md).
+With `--json`, `agent install`, [`agent update`](#procly-agent-update), `off` and `on` print what became of each Managed block instead, with an `outcome` of `written`, `unchanged` or `edited` for a block you edited and Procly left as it is. See [JSON output](json.md).
 
 ```console
 $ procly agent install --json
@@ -45,7 +45,7 @@ The Rules block is a Managed block. In Markdown its markers are HTML comments, s
 <!-- <<< procly managed block: rules <<< -->
 ```
 
-A blank line follows the opening marker and another precedes the closing one, the layout Markdown formatters such as prettier and oxfmt give these lines. A Repository that checks the format of its Markdown passes with the block, and formatting the file leaves the block as Procly wrote it, so Procly still updates it. A block written by 0.5.6 or earlier without these blank lines is rewritten with them by the next `procly agent install`, `procly off` or `procly on`, unless you edited it, as long as Procly kept its fingerprint. A block of 0.5.6 a formatter already gave the blank lines counts as Procly's again, as long as it says what Procly would write now: the same Services, On or Off. A formatter set to wrap prose, as with `proseWrap: "always"`, still breaks the long lines of the block, and the block then counts as edited.
+A blank line follows the opening marker and another precedes the closing one, the layout Markdown formatters such as prettier and oxfmt give these lines. A Repository that checks the format of its Markdown passes with the block, and formatting the file leaves the block as Procly wrote it, so Procly still updates it. A block written by 0.5.6 or earlier has no such blank lines, and gets them [when it is updated](#procly-agent-update). A formatter set to wrap prose, as with `proseWrap: "always"`, still breaks the long lines of the block, and the block then counts as edited.
 
 A block added to a file that already holds text starts after a blank line, so that its heading stands apart from your last section. In an empty file, or one Procly creates, it starts on the first line.
 
@@ -55,11 +55,39 @@ The block names the Services the `procly.toml` of the Worktree declares, so that
 - The services of this repository: `api`, `web`, `worker`, and the Group `dev` covering `api` and `web`.
 ```
 
-The names are read when `procly agent install` runs. After you declare, rename or remove a Service, run the command again and the block is rewritten with the new names, unless you edited it. A Repository that declares no Service gets no such line.
+The names are read when `procly agent install` runs. After you declare, rename or remove a Service, run [`procly agent update`](#procly-agent-update) and the block is rewritten with the new names, unless you edited it. A Repository that declares no Service gets no such line.
 
-Running the command again changes nothing when the blocks are intact. Procly records the fingerprint of what it wrote, so it can tell a block it wrote from one you edited. A block you edited is left as it is, `edited` is printed on stdout in place of `written`, and a note goes to stderr. Delete the edited block and run the command again to get the current one.
+Running the command again changes nothing when the blocks are up to date. Procly records the fingerprint of what it wrote, so it can tell a block it wrote from one you edited. It also knows the text of the Rules block of each past release, whatever Services it names, so a block that came with a checkout, a clone or another Worktree counts as Procly's without a record. A block you edited is left as it is, `edited` is printed on stdout in place of `written`, and a note goes to stderr. Delete the edited block and run the command again to get the current one.
 
 A settings file that is not JSON stops the command before anything is written, with its path on stderr.
+
+## `procly agent update`
+
+After an upgrade of Procly, or after a change of the Services `procly.toml` declares, `procly agent update` brings what Procly already wrote in the current Worktree up to date:
+
+```console
+$ procly agent update
+rules /home/me/app/AGENTS.md written
+guard /home/me/app/.claude/settings.json unchanged
+guard /home/me/app/.codex/hooks.json unchanged
+```
+
+- It finds the Rules blocks in `AGENTS.md`, `CLAUDE.md`, the [Cursor rule](#a-local-install) and any file an install of this machine named with `--file`, and the Guards of Claude Code, Codex and Cursor. It needs none of the flags of the install, and takes none.
+- It only updates. It adds no block and no Guard, and puts back none that you removed. With nothing installed, it says so on stderr and exits with 0.
+- A block you edited is left as it is, as with `procly agent install`. The line that names the Services is the exception: the names come from `procly.toml`, so a name you changed there by hand is replaced.
+- A hooks file that is not JSON is passed over, unless it names the Guard: the command then stops before anything is written, with exit code 125.
+- With a configuration that cannot be read, it writes nothing and exits with 125, since the block would lose the names of the Services.
+
+Commit the change like the install, 1 time for the Repository: the other Worktrees get it by merging. `procly doctor` tells when an update is due, in its [`rules` check](doctor.md#the-checks). Upgrading Procly itself goes through your package manager, such as `brew upgrade`.
+
+A block written by a newer Procly than yours counts as edited, and stays as it is until you upgrade.
+
+With `--json`, every file is listed with its outcome, and each Guard with its agent. Both lists are empty when nothing is installed:
+
+```console
+$ procly agent update --json
+{"schema_version":1,"off":false,"rules":[{"file":"/home/me/app/AGENTS.md","outcome":"written"}],"guards":[{"agent":"claude","file":"/home/me/app/.claude/settings.json","outcome":"unchanged"}]}
+```
 
 ## Codex and Cursor
 
@@ -192,12 +220,12 @@ The list is code, in `crates/procly/src/guard.rs`. Adding a command to it is a c
 `procly off` is per Repository, not per Worktree: every Worktree of the Repository stands aside at once, and the state survives restarts of the Daemon.
 
 - The Guard lets every command through.
-- Every Rules block Procly wrote in a Worktree of the Repository is rewritten to say that Procly is off and that agents should start servers as usual. This shows in `git diff`, since the instruction file is tracked.
+- The Rules blocks are rewritten to say that Procly is off and that agents should start servers as usual. This shows in `git diff`, since the instruction file is tracked.
 - Nothing is removed. The Guard stays in `.claude/settings.json`, and Services, Leases and containers are untouched.
 
 `procly on` reverses it, and writes the Rules block back, with the Services the `procly.toml` of its Worktree declares at that moment, as `procly agent install` would. The block that says Procly is off names none. Both commands are idempotent. A Rules block you edited is left as it is, and a Rules block whose file lost it is not written back. `procly agent install` run while the Repository is off writes the block that says so.
 
-The Rules block of a Worktree is rewritten only where Procly wrote it. Another Worktree holds the committed text until you commit the new one and merge it, but its Guard stands aside right away since the state is the Repository's.
+The Rules block is rewritten in the Worktree you run the command in, and in the other Worktrees where Procly wrote it. Any other Worktree holds the committed text until you commit the new one and merge it, but its Guard stands aside right away since the state is the Repository's.
 
 ## Removing it all
 

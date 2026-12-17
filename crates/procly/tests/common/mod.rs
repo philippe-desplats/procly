@@ -21,6 +21,7 @@ use nix::unistd::Pid;
 use tempfile::TempDir;
 
 pub mod port_holders;
+pub mod released;
 pub mod remains;
 
 /// How long a test waits for an asynchronous effect before failing.

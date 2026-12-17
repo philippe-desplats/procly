@@ -455,6 +455,18 @@ enum AgentCommand {
         #[command(flatten)]
         json: JsonFlag,
     },
+    /// Bring the Rules blocks and the Guards already in the current Worktree up to date, after an upgrade of Procly or
+    /// a change of the declared Services. Nothing is added and nothing you removed is put back, and a block you edited
+    /// is left as it is. Upgrading Procly itself goes through your package manager.
+    #[command(
+        after_help = "Exit codes: 0 when everything is up to date, also when nothing was installed or a block was left \
+                      as it is because you edited it, 125 when Procly itself fails, such as for a configuration that \
+                      cannot be read. See docs/agents.md and docs/exit-codes.md."
+    )]
+    Update {
+        #[command(flatten)]
+        json: JsonFlag,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -639,6 +651,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     json,
                 },
         } => agent_install(&state, file, local, &agents, json.json),
+        Command::Agent {
+            command: AgentCommand::Update { json },
+        } => agent_update(&state, json.json),
         Command::Off { json } => switch(&state, true, json.json),
         Command::On { json } => switch(&state, false, json.json),
         Command::Eject {
@@ -1302,10 +1317,45 @@ fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow:
         json::print(report)?;
         return Ok(ExitCode::SUCCESS);
     }
-    for rules in report.rules.iter().chain(&report.cursor_rules) {
-        print_block("rules", rules);
+    let rules: Vec<_> = report.rules.iter().chain(&report.cursor_rules).collect();
+    print_steering(&rules, &report.guards, report.off);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs `agent update`.
+fn agent_update(state: &StateDir, json: bool) -> anyhow::Result<ExitCode> {
+    let cwd = std::env::current_dir().context("cannot read the current directory")?;
+    match client::send(state, &Request::AgentUpdate { cwd })? {
+        Response::AgentUpdate(report) if json => {
+            json::print(&report)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Response::AgentUpdate(report) => {
+            if report.rules.is_empty() && report.guards.is_empty() {
+                eprintln!(
+                    "procly: this Worktree holds no Rules block and no Guard to update, `procly agent install` writes \
+                     them"
+                );
+            }
+            print_steering(&report.rules.iter().collect::<Vec<_>>(), &report.guards, report.off);
+            Ok(ExitCode::SUCCESS)
+        }
+        // What a Daemon from before the request answers, which an upgrade leaves running.
+        Response::Error { message, .. } if message.contains("unknown variant `agent_update`") => Err(anyhow::anyhow!(
+            "the Daemon that runs is older than this procly and knows no update, stop it with `procly daemon stop`, \
+             with its Services and Jobs, and run this command again"
+        )),
+        other => unexpected(other),
     }
-    for guard in &report.guards {
+}
+
+/// Prints one line per Rules block and per Guard, and on stderr that the blocks stand aside when the Repository is
+/// `off`.
+fn print_steering(rules: &[&BlockReport], guards: &[protocol::GuardReport], off: bool) {
+    for block in rules {
+        print_block("rules", block);
+    }
+    for guard in guards {
         print_block(
             "guard",
             &BlockReport {
@@ -1314,10 +1364,10 @@ fn agent_install_report(report: &protocol::InstallReport, json: bool) -> anyhow:
             },
         );
     }
-    if report.off && (report.rules.is_some() || report.cursor_rules.is_some()) {
+    // An edited block says what the developer wrote there.
+    if off && rules.iter().any(|block| block.outcome != BlockOutcome::Edited) {
         eprintln!("procly: this Repository is off, the Rules block says so, `procly on` turns it back on");
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 /// Runs `off` or `on`, printing the new state and what became of the Rules blocks.

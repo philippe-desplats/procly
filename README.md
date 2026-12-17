@@ -149,6 +149,7 @@ procly worktree release    # before removing a Worktree: stop its work, release 
 procly worktree release --dry-run   # print what the release would do, change nothing
 procly worktree hooks      # make Worktrunk run worktree init and release, in .config/wt.toml
 procly agent install       # write the Rules block and the Guard, nothing is written without it
+procly agent update        # bring them up to date after an upgrade of Procly or a change of the Services
 procly off                 # make the Guard and the Rules block stand aside (procly on reverts)
 procly eject               # remove everything Procly wrote into this Worktree (--repository: the whole Repository)
 procly gc                  # list the Orphans removed Worktrees left behind (--apply deletes them)

@@ -131,4 +131,16 @@ describe("the checks of a Worktree", () => {
     expect(worktreeChecks(checks).map((check) => check.name)).toEqual(["compose_file"]);
     expect(machineChecks(checks).map((check) => check.name)).toEqual(["docker_compose"]);
   });
+
+  it("puts the Rules and every Guard with the checks of the Worktree", () => {
+    const checks = ["rules", "guard", "guard_codex", "guard_cursor"].map((name) => ({
+      name,
+      status: "passed",
+      message: "",
+      fix: null,
+    })) as DoctorDocument["checks"];
+
+    expect(worktreeChecks(checks)).toEqual(checks);
+    expect(machineChecks(checks)).toEqual([]);
+  });
 });

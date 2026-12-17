@@ -17,6 +17,7 @@ import type { StartOutcome } from "./StartOutcome";
 import type { StatusReport } from "./StatusReport";
 import type { SwitchReport } from "./SwitchReport";
 import type { UpService } from "./UpService";
+import type { UpdateReport } from "./UpdateReport";
 
 export type Response = { "response": "run", job: string, outcome: StartOutcome, } | { "response": "ended", output: string, end: JobEnd, } | { "response": "logs", output: string, 
 /**
@@ -72,7 +73,7 @@ log: string, } | { "response": "setup_failed", report: InitReport, command: stri
 /**
  * The recent output of the command, to tell why.
  */
-output: string, } | { "response": "agent_install" } & InstallReport | { "response": "switched" } & SwitchReport | { "response": "guard", off: boolean, 
+output: string, } | { "response": "agent_install" } & InstallReport | { "response": "agent_update" } & UpdateReport | { "response": "switched" } & SwitchReport | { "response": "guard", off: boolean, 
 /**
  * The directory asked about, relative to the root of its Worktree (empty at the root, where a dev command of
  * the whole Repository runs), `None` when it cannot be placed.

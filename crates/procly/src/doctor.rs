@@ -78,6 +78,7 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
         daemon::doctor::state_documents(state),
         configuration(worktree, &placement.unplaced),
         compose_file(worktree, &placement.unplaced),
+        daemon::doctor::rules(state, worktree, &placement.unplaced),
         daemon::doctor::guard(state, worktree, &placement.unplaced),
         daemon::doctor::guard_codex(state, worktree, &placement.unplaced),
         daemon::doctor::guard_cursor(state, worktree, &placement.unplaced),

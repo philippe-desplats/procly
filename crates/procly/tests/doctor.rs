@@ -247,13 +247,14 @@ fn problems(output: &Output) -> Value {
     document
 }
 
-const ALL_CHECKS: [&str; 14] = [
+const ALL_CHECKS: [&str; 15] = [
     "docker_compose",
     "daemon",
     "session_unit",
     "state_documents",
     "configuration",
     "compose_file",
+    "rules",
     "guard",
     "guard_codex",
     "guard_cursor",
@@ -872,7 +873,7 @@ fn a_worktree_without_a_procly_toml_and_a_directory_outside_git_skip_the_checks_
     assert_eq!(status(&in_repository, "configuration"), "skipped");
     assert!(message(&in_repository, "configuration").contains("has no procly.toml nor procly.local.toml"));
     assert_eq!(status(&in_repository, "guard"), "skipped");
-    for name in ["configuration", "guard"] {
+    for name in ["configuration", "rules", "guard"] {
         assert_eq!(status(&outside, name), "skipped", "{name}");
         assert!(
             message(&outside, name).contains("no git Repository"),
@@ -1634,4 +1635,122 @@ fn both_configuration_files_are_named_when_both_are_valid() {
         text.contains("procly.local.toml are valid and their Drivers load"),
         "{text}"
     );
+}
+
+/// Puts `text` in place of the instruction file of the Main worktree, and runs `doctor` with no Daemon.
+fn doctor_with_instructions(setup: &Setup, text: &str) -> Value {
+    write(&setup.main_worktree, "AGENTS.md", text);
+    setup.procly.stop_daemon();
+    let document = json_document(&setup.doctor());
+    assert_eq!(status(&document, "daemon"), "failed", "no Daemon runs");
+    document
+}
+
+#[test]
+fn a_rules_block_of_a_past_release_is_a_warning_with_the_command_that_updates_it() {
+    let setup = Setup::new();
+    setup.declare_web(free_port());
+    let file = setup.main_worktree.join("AGENTS.md");
+
+    // The declaration names `web` alone, so even the block of today is out of date here.
+    for (release, block) in common::released::RELEASED_RULES {
+        assert_success(&setup.run(&setup.main_worktree, &["status"]));
+        let document = doctor_with_instructions(&setup, block);
+
+        assert_eq!(status(&document, "rules"), "warning", "{release}: {document}");
+        assert_eq!(check(&document, "rules")["fix"], json!("procly agent update"));
+        assert!(
+            message(&document, "rules").contains(&file.display().to_string()),
+            "{document}"
+        );
+    }
+
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "update"]));
+    let document = json_document(&setup.doctor());
+    assert_eq!(status(&document, "rules"), "passed", "{document}");
+}
+
+#[test]
+fn a_rules_block_is_out_of_date_by_its_release_alone_and_passes_with_no_daemon_once_updated() {
+    let setup = Setup::new();
+    // What the blocks of the releases name, so that nothing but their text tells them from the one of today.
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        "[services.worker]\nrun = 'a'\n[services.web]\nrun = 'b'\n[services.api]\nrun = 'c'\n\
+         [services.dev]\nrun = 'd'\ncovers = ['web', 'api']\n",
+    );
+    for (release, block) in common::released::RELEASED_RULES {
+        assert_success(&setup.run(&setup.main_worktree, &["status"]));
+        let document = doctor_with_instructions(&setup, block);
+
+        let expected = if release == "0.6.0" { "passed" } else { "warning" };
+        assert_eq!(status(&document, "rules"), expected, "{release}: {document}");
+    }
+}
+
+#[test]
+fn a_rules_block_that_names_not_every_declared_service_is_a_warning_and_the_exit_code_stays_0() {
+    let setup = Setup::healthy();
+    let file = setup.main_worktree.join("procly.toml");
+    let declared = std::fs::read_to_string(&file).expect("read the configuration");
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        &format!("{declared}\n[services.mail]\nrun = 'node mail.js'\n"),
+    );
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "rules"), "warning", "{document}");
+    assert_eq!(check(&document, "rules")["fix"], json!("procly agent update"));
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "update"]));
+    assert_eq!(status(&json_succeeded(&setup.doctor()), "rules"), "passed");
+}
+
+#[test]
+fn an_edited_rules_block_is_a_warning_that_names_no_command_since_an_update_leaves_it_alone() {
+    let setup = Setup::new();
+    setup.declare_web(free_port());
+    assert_success(&setup.run(&setup.main_worktree, &["status"]));
+    let edited = common::released::RELEASED_RULES[3]
+        .1
+        .replace("Never start", "Please avoid starting");
+
+    let document = doctor_with_instructions(&setup, &edited);
+
+    assert_eq!(status(&document, "rules"), "warning", "{document}");
+    assert_eq!(check(&document, "rules")["fix"], Value::Null);
+    assert!(message(&document, "rules").contains("edited"), "{document}");
+}
+
+#[test]
+fn the_rules_block_of_a_repository_that_is_off_passes_when_it_says_so() {
+    let setup = Setup::new();
+    setup.declare_web(free_port());
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "install"]));
+    let on = std::fs::read_to_string(setup.main_worktree.join("AGENTS.md")).expect("read the instructions");
+    assert_success(&setup.run(&setup.main_worktree, &["off"]));
+    assert_eq!(status(&json_document(&setup.doctor()), "rules"), "passed");
+
+    // As a checkout of a branch from before the switch leaves it.
+    let document = doctor_with_instructions(&setup, &on);
+
+    assert_eq!(status(&document, "rules"), "warning", "{document}");
+}
+
+#[test]
+fn the_rules_check_is_skipped_without_a_block_and_with_a_configuration_that_cannot_be_read() {
+    let setup = Setup::new();
+    setup.declare_web(free_port());
+    let document = json_document(&setup.doctor());
+    assert_eq!(status(&document, "rules"), "skipped", "{document}");
+    assert!(message(&document, "rules").contains("`procly agent install`"));
+
+    assert_success(&setup.run(&setup.main_worktree, &["agent", "install"]));
+    write(&setup.main_worktree, "procly.toml", "[services.web]\nrunn = 'x'\n");
+
+    let document = problems(&setup.doctor());
+    assert_eq!(status(&document, "rules"), "skipped", "{document}");
+    assert_eq!(status(&document, "configuration"), "failed");
 }
