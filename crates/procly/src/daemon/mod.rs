@@ -42,6 +42,7 @@ mod service;
 mod starting;
 mod status;
 mod store;
+mod tls;
 mod up;
 mod worktree_dir;
 mod worktree_init;

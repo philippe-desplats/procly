@@ -12,6 +12,11 @@
 //! many milliseconds later and stays alive, as the process of a port forward that closes a while after what it
 //! forwarded to has stopped.
 //!
+//! `--tls` answers as a server that speaks TLS only: the alert of a handshake that failed to a TLS greeting, which needs
+//! no certificate, and nothing to anything else. `--silent` accepts every connection and never answers it.
+//! `--greetings <FILE>` appends a line to `<FILE>` for each TLS greeting got, before it is answered: how long, in
+//! milliseconds, a server that reads lines waits for the end of the first one, 2000 at most.
+//!
 //! `--then <PROGRAM> [ARGS]...`, which takes the rest of the command line, runs that program once the main port is
 //! listened on, as a child sharing its standard streams, keeps answering while it runs, and exits with its code, as a
 //! coding agent that listens and runs `procly` does.
@@ -42,7 +47,29 @@ struct Options {
     close: Option<Duration>,
     /// The program to run once listening, and its arguments.
     then: Option<(String, Vec<String>)>,
+    manner: Manner,
 }
+
+/// How the server answers a connection.
+#[derive(Clone)]
+struct Manner {
+    speaks: Speaks,
+    /// The file each TLS greeting is told in.
+    greetings: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Speaks {
+    Http,
+    Tls,
+    Nothing,
+}
+
+/// The first byte of a TLS handshake record, which a greeting is.
+const TLS_HANDSHAKE: u8 = 0x16;
+
+/// The TLS record of a fatal `handshake_failure` alert.
+const TLS_ALERT: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28];
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -58,13 +85,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let manner = options.manner;
     for port in options.also {
         let Some(listener) = listen(port) else {
             return ExitCode::from(2);
         };
+        let manner = manner.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream);
+                serve(stream, &manner);
             }
         });
     }
@@ -75,7 +104,7 @@ fn main() -> ExitCode {
     if let Some((program, args)) = options.then {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream);
+                serve(stream, &manner);
             }
         });
         return match Command::new(&program).args(args).status() {
@@ -88,10 +117,10 @@ fn main() -> ExitCode {
     }
 
     if let Some(after) = options.close {
-        return close_after_first_connection(listener, after);
+        return close_after_first_connection(listener, after, &manner);
     }
     for stream in listener.incoming().flatten() {
-        if let Some(code) = answer(stream) {
+        if let Some(code) = serve(stream, &manner) {
             println!("exiting with {code}");
             return ExitCode::from(code);
         }
@@ -177,10 +206,10 @@ fn bound(port: u16) -> std::io::Result<(TcpSocket, u16)> {
 
 /// Answers on `listener` until `after` has passed since its first connection, then closes it and stays alive, as the
 /// process that forwards a port does.
-fn close_after_first_connection(listener: TcpListener, after: Duration) -> ExitCode {
+fn close_after_first_connection(listener: TcpListener, after: Duration, manner: &Manner) -> ExitCode {
     if let Ok((first, _)) = listener.accept() {
         println!("closing in {} ms", after.as_millis());
-        answer(first);
+        serve(first, manner);
     }
     // Polled, so that the port keeps answering until it closes.
     if let Err(error) = listener.set_nonblocking(true) {
@@ -192,7 +221,7 @@ fn close_after_first_connection(listener: TcpListener, after: Duration) -> ExitC
         match listener.accept() {
             // macOS gives the accepted stream the mode of its listener.
             Ok((stream, _)) if stream.set_nonblocking(false).is_ok() => {
-                answer(stream);
+                serve(stream, manner);
             }
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
@@ -219,7 +248,7 @@ fn listen(port: u16) -> Option<TcpListener> {
 
 fn options() -> Result<Options, String> {
     const USAGE: &str = "usage: procly-test-server [--port <PORT>] [--also <PORT>]... [--after <MS>] [--close <MS>] \
-                         [--then <PROGRAM> [ARGS]...]";
+                         [--tls | --silent] [--greetings <FILE>] [--then <PROGRAM> [ARGS]...]";
     let number = |flag: &str, value: Option<String>| -> Result<String, String> {
         value.ok_or_else(|| format!("{flag} needs a value, {USAGE}"))
     };
@@ -234,6 +263,10 @@ fn options() -> Result<Options, String> {
     let mut after = Duration::ZERO;
     let mut close = None;
     let mut then = None;
+    let mut manner = Manner {
+        speaks: Speaks::Http,
+        greetings: None,
+    };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -245,6 +278,9 @@ fn options() -> Result<Options, String> {
             "--also" => also.push(parse_port(&number("--also", args.next())?)?),
             "--after" => after = milliseconds("--after", args.next())?,
             "--close" => close = Some(milliseconds("--close", args.next())?),
+            "--tls" => manner.speaks = Speaks::Tls,
+            "--silent" => manner.speaks = Speaks::Nothing,
+            "--greetings" => manner.greetings = Some(number("--greetings", args.next())?),
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -258,11 +294,58 @@ fn options() -> Result<Options, String> {
         after,
         close,
         then,
+        manner,
     })
 }
 
 fn parse_port(port: &str) -> Result<u16, String> {
     port.parse().map_err(|_| format!("invalid port {port:?}"))
+}
+
+/// Answers one connection in the given manner, and returns the exit code it asked for, if any.
+fn serve(mut stream: TcpStream, manner: &Manner) -> Option<u8> {
+    let mut first = [0];
+    let looks = matches!(manner.speaks, Speaks::Tls) || manner.greetings.is_some();
+    let greeted = looks && matches!(stream.peek(&mut first), Ok(1)) && first[0] == TLS_HANDSHAKE;
+    if greeted && let Some(file) = &manner.greetings {
+        let waited = wait_for_a_line(&stream).as_millis();
+        let told = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut file| writeln!(file, "{waited}"));
+        if let Err(error) = told {
+            eprintln!("procly-test-server: cannot write to {file}: {error}");
+        }
+    }
+    match manner.speaks {
+        Speaks::Http => answer(stream),
+        Speaks::Tls => {
+            if greeted {
+                let _ = stream.write_all(&TLS_ALERT);
+            }
+            None
+        }
+        Speaks::Nothing => {
+            // Never closed, so that the client waits.
+            std::mem::forget(stream);
+            None
+        }
+    }
+}
+
+/// How long the end of a line takes to come on `stream`, 2 s at most, reading nothing of it.
+fn wait_for_a_line(stream: &TcpStream) -> Duration {
+    const AT_MOST: Duration = Duration::from_secs(2);
+    let began = Instant::now();
+    let mut come = [0; 1024];
+    while began.elapsed() < AT_MOST {
+        match stream.peek(&mut come) {
+            Ok(length) if !come[..length].contains(&b'\n') => std::thread::sleep(Duration::from_millis(5)),
+            _ => return began.elapsed(),
+        }
+    }
+    AT_MOST
 }
 
 /// Answers one request, and returns the exit code it asked for, if any.

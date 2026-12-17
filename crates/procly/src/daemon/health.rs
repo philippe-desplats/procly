@@ -67,17 +67,24 @@ impl HealthCheck {
     /// Probes the port of the check alone.
     async fn probe(&self) -> bool {
         let Some(port) = self.port else { return true };
-        for ip in LOOPBACKS {
-            let Ok(stream) = TcpStream::connect((ip, port)).await else {
-                continue;
-            };
-            return match &self.http {
-                None => true,
-                Some(http) => status_of(http, stream, port).await == Some(http.status),
-            };
+        let Some(stream) = connect(port).await else {
+            return false;
+        };
+        match &self.http {
+            None => true,
+            Some(http) => status_of(http, stream, port).await == Some(http.status),
         }
-        false
     }
+}
+
+/// A connection to `port` on the first of [`LOOPBACKS`] that accepts one.
+pub(super) async fn connect(port: u16) -> Option<TcpStream> {
+    for ip in LOOPBACKS {
+        if let Ok(stream) = TcpStream::connect((ip, port)).await {
+            return Some(stream);
+        }
+    }
+    None
 }
 
 /// Sends the request of `http` on `stream`, connected to `port`, and reads the status it answers.

@@ -687,7 +687,14 @@ run = "next dev --experimental-https --port {ports.https}"
 ports = { https = 3000 }
 ```
 
-- `procly up`, `procly status`, their JSON, the MCP tools and the app give it an `https://localhost:<n>` URL, and the app opens that URL. A port named `http` answers nothing to an HTTPS server, which is why the name matters.
+- `procly up`, `procly status`, their JSON, the MCP tools and the app give it an `https://localhost:<n>` URL, and the app opens that URL. An HTTPS server does not answer an `http://` URL, which is why the name matters.
+- `procly up` and `procly restart` warn when a port they give an `http://` URL answers HTTPS. The Service starts and the URL stays as declared, the warning names the Port to rename, on stderr or in the `warnings` of [`up --json`](json.md#up):
+
+  ```text
+  procly: warning: port http of api (3333) answers HTTPS, so its http:// URL fails: rename the port to https in procly.toml
+  ```
+
+  To tell, Procly opens 1 connection to the port once the Service is healthy and sends the first message of a TLS connection, which a plain HTTP server refuses as a bad request. Most dev servers log nothing of it, `python3 -m http.server` logs 2 lines, one of which holds `Procly asks if this is TLS`. A port is asked once each time `procly up` or `procly restart` starts the Service, and once more after a restart of the Daemon. Procly does not ask a Compose service, a port declared `foreign`, nor a port an HTTP health check probes.
 - The variables follow the Port name: the Service gets `PORT_HTTPS`, and a Group that covers it gets `PORT_<SERVICE>_HTTPS`, such as `PORT_WEB_HTTPS`.
 - The health check stays the TCP connection. The HTTP check sends its `GET` in plain text, so a Service whose health check probes a Port named `https` and sets `health.path` or `health.status` is refused when the configuration loads, before anything starts, see [`[services.<name>.health]`](#servicesnamehealth).
 - A Port named `https` gets no Portless alias, since only an `http://` URL is aliased, see [Portless aliases](#portless-aliases).

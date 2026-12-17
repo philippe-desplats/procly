@@ -253,20 +253,20 @@ pub(super) async fn reach(
     // One warning is enough for a Portless that does not answer, the next call would fail the same way.
     let mut portless_warned = false;
     for current in order {
-        let (outcome, via, port, health, doubt) = match start(registry, scope, current, env, gitignore, admission).await
-        {
-            Ok(running) => running.wait().await,
-            Err(response) => {
-                return match *response {
-                    Response::Conflict { service, conflicts, .. } => Response::Conflict {
-                        service,
-                        conflicts,
-                        needed_by: name.as_ref().filter(|target| *target != current).cloned(),
-                    },
-                    other => other,
-                };
-            }
-        };
+        let (supervised, (outcome, via, port, health, doubt)) =
+            match start(registry, scope, current, env, gitignore, admission).await {
+                Ok(running) => (running.supervised(), running.wait().await),
+                Err(response) => {
+                    return match *response {
+                        Response::Conflict { service, conflicts, .. } => Response::Conflict {
+                            service,
+                            conflicts,
+                            needed_by: name.as_ref().filter(|target| *target != current).cloned(),
+                        },
+                        other => other,
+                    };
+                }
+            };
         if let Err((end, output)) = health {
             return Response::Unhealthy {
                 service: current.clone(),
@@ -314,6 +314,12 @@ pub(super) async fn reach(
         if outcome == StartOutcome::Started {
             warnings.extend(foreign_warnings(registry, scope, current, caller.pid).await);
         }
+        // What listens on the port may not be the Service when the Daemon doubts it, so it is not greeted in its name.
+        if let Some(supervised) = supervised.filter(|_| doubt.is_none()) {
+            let own = std::iter::once((current.as_str(), &leased));
+            let covered = covered.iter().map(|(name, leased)| (name.as_str(), leased));
+            warnings.extend(tls_warnings(&supervised, scope, own.chain(covered)).await);
+        }
         let covers = reached_through(current, outcome, covered);
         reached.push(UpService {
             warnings,
@@ -347,7 +353,7 @@ pub(super) async fn reach(
 }
 
 /// Each Service of `covered` the Group `group` covers, reached through the Group with its `outcome`, as `up` of that
-/// Service would answer.
+/// Service would answer. The warnings of `up` are all on the Group, which is what was started.
 fn reached_through(group: &str, outcome: StartOutcome, covered: Vec<(String, Leased)>) -> Vec<UpService> {
     covered
         .into_iter()
@@ -366,6 +372,15 @@ type Waited = (
 );
 
 impl Running {
+    /// The Service whose processes listen on the Leases, the Group for a covered one. `None` for a Compose service.
+    fn supervised(&self) -> Option<Arc<Service>> {
+        match self {
+            Self::Process { service, .. } => Some(Arc::clone(service)),
+            Self::Covered { group, .. } => Some(Arc::clone(group)),
+            Self::Compose { .. } => None,
+        }
+    }
+
     /// Waits for the health of the Service.
     async fn wait(self) -> Waited {
         match self {
@@ -398,6 +413,47 @@ fn doubt_warning(service: &str, port: u16) -> String {
         "the Daemon cannot list the processes, so it cannot tell that {service} is what listens on port {port}: it kept \
          the service as it was after a restart of the Daemon, and the process that answers may be another"
     )
+}
+
+/// What `up` says of each port `supervised` listens on that answers TLS while `up` gives it an `http://` URL, which then
+/// fails. `reached` holds the Service reached and each one it covers when it is a Group, with their Leases.
+async fn tls_warnings(
+    supervised: &Service,
+    scope: &Scope,
+    reached: impl Iterator<Item = (&str, &Leased)>,
+) -> Vec<String> {
+    let http: Vec<(&str, &str, u16)> = reached
+        .filter_map(|(name, leased)| Some((name, leased, scope.declared(name).ok()?)))
+        .flat_map(|(name, leased, declared)| {
+            http_ports(declared, leased).map(move |(port_name, port)| (name, port_name, port))
+        })
+        .collect();
+    if http.is_empty() {
+        return Vec::new();
+    }
+    let tls = supervised
+        .tls_ports(http.iter().map(|&(_, _, port)| port).collect())
+        .await;
+    http.into_iter()
+        .filter(|(_, _, port)| tls.contains(port))
+        .map(|(name, port_name, port)| {
+            format!(
+                "port {port_name} of {name} ({port}) answers HTTPS, so its http:// URL fails: rename the port to https \
+                 in procly.toml"
+            )
+        })
+        .collect()
+}
+
+/// The Leases of a Service declared as `declared` with an `http://` URL, by Port name, without the one an HTTP health
+/// check probes, which the Service answers in plain HTTP, nor a `foreign` one, for a process Procly does not start.
+fn http_ports<'a>(declared: &'a ServiceConfig, leased: &'a Leased) -> impl Iterator<Item = (&'a str, u16)> + use<'a> {
+    let checked = declared.health.http().and(leased.health_port);
+    leased.ports.iter().filter_map(move |(port_name, &port)| {
+        let http = leased.urls.get(port_name).is_some_and(|url| url.starts_with("http://"));
+        let foreign = declared.ports.get(port_name).is_some_and(|declared| declared.foreign);
+        (http && !foreign && checked != Some(port)).then_some((port_name.as_str(), port))
+    })
 }
 
 /// What `up` says of each Foreign process listening from the directory of the Process service `name` it started, which
