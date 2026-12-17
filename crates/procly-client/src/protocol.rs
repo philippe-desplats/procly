@@ -97,6 +97,9 @@ pub enum Request {
         #[serde(default)]
         agents: Vec<Agent>,
     },
+    /// Brings the Rules blocks and the Guards the Worktree holding `cwd` already has up to date, and adds none. A Daemon
+    /// older than the request refuses it as malformed, so it needs no bump of [`PROTOCOL_VERSION`].
+    AgentUpdate { cwd: PathBuf },
     /// Makes the Guards and Rules blocks of the Repository holding `cwd` stand aside, or stand again with `off` unset.
     Switch { cwd: PathBuf, off: bool },
     /// Asks whether the Guard of the Repository holding `cwd` stands, once it met a command it knows.
@@ -232,6 +235,8 @@ pub enum Response {
     },
     /// The Rules block and the Guard are written, or were already.
     AgentInstall(InstallReport),
+    /// The Rules blocks and the Guards of the Worktree are up to date, the edited ones apart.
+    AgentUpdate(UpdateReport),
     /// The Repository is Off or On, and its Rules blocks say so.
     Switched(SwitchReport),
     /// Whether the Guard stands for the Repository, and the Services it declares for the Worktree.
@@ -459,6 +464,16 @@ pub struct InstallReport {
     /// writes, for Cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_rules: Option<BlockReport>,
+}
+
+/// What `agent update` found in the Worktree and did to it. Both lists are empty when nothing was installed there.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct UpdateReport {
+    /// Whether the Repository is Off, in which case the Rules blocks say so.
+    pub off: bool,
+    pub rules: Vec<BlockReport>,
+    pub guards: Vec<GuardReport>,
 }
 
 /// What `off` and `on` did to the Rules blocks of the Repository.

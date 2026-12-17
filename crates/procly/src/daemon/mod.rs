@@ -38,6 +38,7 @@ mod requester;
 mod resource;
 mod restart;
 mod retention;
+mod rules;
 mod service;
 mod starting;
 mod status;
@@ -473,6 +474,7 @@ async fn dispatch(
             Response::WorktreeRelease,
         ),
         request @ (Request::AgentInstall { .. }
+        | Request::AgentUpdate { .. }
         | Request::Switch { .. }
         | Request::Guard { .. }
         | Request::Steering { .. }) => agent::answer(registry, request).await,

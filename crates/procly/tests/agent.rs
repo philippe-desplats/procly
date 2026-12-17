@@ -3,11 +3,13 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+use common::released::RELEASED_RULES;
 use common::{CURSOR_RULE, Procly, assert_success, git_repository, git_worktree_add, stderr, stdout};
 
 const RULES_OPEN: &str = "<!-- >>> procly managed block: rules >>> -->";
@@ -1735,4 +1737,560 @@ fn a_cursor_rule_named_with_file_too_is_written_once_with_its_metadata() {
     let rule = read(&main.join(CURSOR_RULE));
     assert!(rule.starts_with("---\n"), "{rule}");
     assert_eq!(rule.matches("procly managed block: rules >>>").count(), 1, "{rule}");
+}
+
+/// Puts the Rules block `block`, as a release wrote it, into the `AGENTS.md` of the Worktree `dir`, with no record.
+fn put_block(dir: &Path, block: &str) {
+    write(&dir.join("AGENTS.md"), &format!("# App\n\nBuild with make.\n\n{block}"));
+}
+
+/// What a fresh `agent install` writes into the `AGENTS.md` of a Repository made by [`repository_with_a_group`].
+fn freshly_installed(procly: &Procly) -> String {
+    let fresh = git_repository(procly.scratch(), "fresh");
+    let main = repository_with_a_group(procly);
+    write(&fresh.join("AGENTS.md"), "# App\n\nBuild with make.\n");
+    write(&fresh.join("procly.toml"), &read(&main.join("procly.toml")));
+    assert_success(&procly.procly_in(&fresh, &["agent", "install"]));
+    read(&fresh.join("AGENTS.md"))
+}
+
+#[test]
+fn a_rules_block_of_any_release_is_updated_where_procly_never_recorded_it() {
+    for (release, block) in RELEASED_RULES {
+        let procly = Procly::new();
+        let fresh = freshly_installed(&procly);
+        let main = procly.scratch().join("app");
+        put_block(&main, block);
+
+        let output = procly.procly_in(&main, &["agent", "install"]);
+
+        assert_success(&output);
+        assert_eq!(stderr(&output), "", "{release}");
+        assert_eq!(read(&main.join("AGENTS.md")), fresh, "{release}");
+    }
+}
+
+#[test]
+fn a_committed_rules_block_is_updated_in_another_worktree_and_after_a_branch_switch() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    let older = RELEASED_RULES[2].1;
+    put_block(&main, older);
+    common::git(&main, &["add", "."]);
+    common::git(&main, &["commit", "--quiet", "--message", "procly"]);
+    let other = git_worktree_add(&main, "app-other");
+    common::git(&main, &["branch", "older"]);
+
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    let updated = read(&main.join("AGENTS.md"));
+    assert_ne!(rules_block(&updated), rules_block(older));
+    assert_success(&procly.procly_in(&other, &["agent", "install"]));
+    assert_eq!(read(&other.join("AGENTS.md")), updated, "another Worktree");
+    let third = git_worktree_add(&main, "app-third");
+    assert_success(&procly.procly_in(&third, &["agent", "update"]));
+    assert_eq!(
+        read(&third.join("AGENTS.md")),
+        updated,
+        "another Worktree, with an update"
+    );
+
+    // The record now names the newer block, and the checkout brings the older one back.
+    common::git(&main, &["stash", "--quiet", "--include-untracked"]);
+    common::git(&main, &["switch", "--quiet", "older"]);
+    assert_eq!(rules_block(&read(&main.join("AGENTS.md"))), rules_block(older));
+    let again = procly.procly_in(&main, &["agent", "install"]);
+    assert_success(&again);
+    assert_eq!(stderr(&again), "");
+    assert_eq!(read(&main.join("AGENTS.md")), updated, "after a branch switch");
+}
+
+#[test]
+fn off_and_on_rewrite_the_rules_block_of_a_past_release() {
+    for (recorded, (release, block)) in [false, true]
+        .into_iter()
+        .flat_map(|recorded| RELEASED_RULES.map(|released| (recorded, released)))
+    {
+        let procly = Procly::new();
+        let fresh = freshly_installed(&procly);
+        let main = procly.scratch().join("app");
+        if recorded {
+            assert_success(&procly.procly_in(&main, &["agent", "install"]));
+        }
+        put_block(&main, block);
+
+        let off = procly.procly_in(&main, &["off"]);
+
+        assert_success(&off);
+        assert_eq!(stderr(&off), "", "{release}, recorded: {recorded}");
+        let text = read(&main.join("AGENTS.md"));
+        assert!(
+            rules_block(&text).contains("Procly is off"),
+            "{release}, recorded: {recorded}: {text}"
+        );
+        assert_success(&procly.procly_in(&main, &["on"]));
+        assert_eq!(read(&main.join("AGENTS.md")), fresh, "{release}, recorded: {recorded}");
+    }
+}
+
+/// Every file of the Worktree `dir` but the ones of git, with its content.
+fn files_of(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut directories = vec![dir.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).expect("list the directory") {
+            let path = entry.expect("read the entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != ".git") {
+                    directories.push(path);
+                }
+            } else {
+                files.insert(path.clone(), fs::read(&path).expect("read the file"));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn an_update_rewrites_the_rules_block_of_a_past_release_then_changes_nothing() {
+    for (release, block) in RELEASED_RULES {
+        let procly = Procly::new();
+        let fresh = freshly_installed(&procly);
+        let main = procly.scratch().join("app");
+        put_block(&main, block);
+
+        let update = procly.procly_in(&main, &["agent", "update"]);
+
+        assert_success(&update);
+        let file = main.canonicalize().expect("canonicalize").join("AGENTS.md");
+        let outcome = if release == "0.6.0" { "unchanged" } else { "written" };
+        assert_eq!(stdout(&update), format!("rules {} {outcome}\n", file.display()));
+        assert_eq!(stderr(&update), "", "{release}");
+        assert_eq!(read(&file), fresh, "{release}");
+        let before = files_of(&main);
+        let again = procly.procly_in(&main, &["agent", "update"]);
+        assert_success(&again);
+        assert_eq!(stdout(&again), format!("rules {} unchanged\n", file.display()));
+        assert_eq!(files_of(&main), before, "{release}");
+    }
+}
+
+/// Makes the Guard of `file` one an earlier Procly wrote and recorded, and gives back the text it has once updated.
+fn outdated_guard(procly: &Procly, file: &Path) -> String {
+    let current = read(file);
+    let mut settings: serde_json::Value = serde_json::from_str(&current).expect("the settings are JSON");
+    let hooks = settings["hooks"].as_object_mut().expect("the hooks are an object");
+    let group = hooks
+        .values_mut()
+        .find_map(|groups| groups.get_mut(0))
+        .expect("the Guard is registered");
+    group["timeout"] = serde_json::json!(5);
+    let compact = serde_json::to_string(group).expect("the group is JSON");
+    write(
+        file,
+        &serde_json::to_string_pretty(&settings).expect("the settings are JSON"),
+    );
+    // The Daemon reads the record once, so the next one reads it changed. An earlier call may have stopped it.
+    assert_success(&procly.procly(&["status"]));
+    procly.stop_daemon();
+    let record = procly.state_dir().join("managed-blocks.json");
+    let mut document: serde_json::Value = serde_json::from_str(&read(&record)).expect("the record is JSON");
+    let blocks = document["blocks"].as_array_mut().expect("the blocks are a list");
+    let block = blocks
+        .iter_mut()
+        .find(|block| block["block"] == "guard" && block["file"].as_str() == file.to_str())
+        .expect("the Guard is recorded");
+    block["fingerprint"] = serde_json::json!(fingerprint(&compact));
+    write(&record, &document.to_string());
+    current
+}
+
+/// The fingerprint Procly records for `text`, FNV-1a over 64 bits.
+fn fingerprint(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("fnv1a64:{hash:016x}")
+}
+
+#[test]
+fn an_update_covers_the_agents_an_install_named_without_its_flags() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(
+        &main,
+        &[
+            "agent",
+            "install",
+            "--agent",
+            "codex",
+            "--agent",
+            "cursor",
+            "--file",
+            "docs/agents.md",
+        ],
+    ));
+    let guards = [".codex/hooks.json", ".cursor/hooks.json"].map(|name| main.join(name));
+    let current = guards.each_ref().map(|file| outdated_guard(&procly, file));
+    let named = main.join("docs/agents.md");
+    let fresh = read(&named);
+    write(&named, RELEASED_RULES[0].1);
+    let before: Vec<PathBuf> = files_of(&main).into_keys().collect();
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(
+        stdout(&update),
+        format!(
+            "rules {} written\nguard {} written\nguard {} written\n",
+            named.display(),
+            guards[0].display(),
+            guards[1].display()
+        )
+    );
+    assert_eq!(read(&named), fresh);
+    for (file, current) in guards.iter().zip(&current) {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read(file)).expect("JSON"),
+            serde_json::from_str::<serde_json::Value>(current).expect("JSON"),
+        );
+    }
+    // Claude Code was left out of the install, and stays out.
+    assert_eq!(files_of(&main).into_keys().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn an_update_of_a_local_install_writes_nothing_git_tracks() {
+    let procly = Procly::new();
+    let main = repository_used_by_one_developer(&procly);
+    assert_success(&procly.procly_in(
+        &main,
+        &["agent", "install", "--local", "--agent", "claude", "--agent", "cursor"],
+    ));
+    let rule = main.join(CURSOR_RULE);
+    let current = read(&rule);
+    write(
+        &rule,
+        &current.replace(
+            "with each of its ports and, when known, its URL",
+            "with its URL and port",
+        ),
+    );
+    let guard = outdated_guard(&procly, &main.join(".claude/settings.local.json"));
+    let before: Vec<PathBuf> = files_of(&main).into_keys().collect();
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(read(&rule), current, "{}", stdout(&update));
+    assert_eq!(
+        local_settings(&main),
+        serde_json::from_str::<serde_json::Value>(&guard).expect("JSON")
+    );
+    assert_eq!(files_of(&main).into_keys().collect::<Vec<_>>(), before);
+    assert_eq!(git_status(&main), "");
+}
+
+#[test]
+fn an_update_puts_back_nothing_the_developer_removed() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "claude", "--agent", "codex"]));
+    write(&main.join("AGENTS.md"), "# App\n");
+    write(&main.join(".claude/settings.json"), "{}\n");
+    let before = files_of(&main);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(
+        stdout(&update),
+        format!("guard {} unchanged\n", main.join(".codex/hooks.json").display())
+    );
+    assert_eq!(files_of(&main), before);
+}
+
+#[test]
+fn an_update_with_nothing_installed_names_the_install_and_writes_nothing() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    let before = files_of(&main);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(stdout(&update), "");
+    assert!(
+        stderr(&update).contains("`procly agent install`"),
+        "{}",
+        stderr(&update)
+    );
+    assert_eq!(files_of(&main), before);
+}
+
+#[test]
+fn an_update_leaves_an_edited_block_byte_for_byte() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    for (release, block) in RELEASED_RULES {
+        put_block(&main, &block.replace("Never start", "Please avoid starting"));
+        let before = files_of(&main);
+
+        for command in [
+            &["agent", "update"][..],
+            &["agent", "install", "--agent", "codex"],
+            &["off"],
+            &["on"],
+        ] {
+            let output = procly.procly_in(&main, command);
+
+            assert_success(&output);
+            assert!(
+                stderr(&output).contains("was edited, left as it is"),
+                "{release}, {command:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(
+                files_of(&main)[&main.join("AGENTS.md")],
+                before[&main.join("AGENTS.md")],
+                "{release}, {command:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_update_with_a_configuration_that_cannot_be_read_writes_nothing() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    put_block(&main, RELEASED_RULES[2].1);
+    write(&main.join("procly.toml"), "[services.web]\nrunn = 'npm run dev'\n");
+    let before = files_of(&main);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_eq!(update.status.code(), Some(125), "{}", stderr(&update));
+    assert!(stderr(&update).contains("runn"), "{}", stderr(&update));
+    assert_eq!(files_of(&main), before);
+}
+
+#[test]
+fn an_update_with_a_hooks_file_of_the_wrong_shape_writes_nothing() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    put_block(&main, RELEASED_RULES[2].1);
+    write(
+        &main.join(".codex/hooks.json"),
+        "// Not JSON, and it names `procly guard`.",
+    );
+    let before = files_of(&main);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_eq!(update.status.code(), Some(125), "{}", stderr(&update));
+    assert!(stderr(&update).contains("hooks.json"), "{}", stderr(&update));
+    assert_eq!(files_of(&main), before);
+
+    // One that names no Guard is the business of the developer.
+    write(&main.join(".codex/hooks.json"), "// Mine, with a comment.");
+    let update = procly.procly_in(&main, &["agent", "update"]);
+    assert_success(&update);
+    assert_eq!(
+        stdout(&update),
+        format!("rules {} written\n", main.join("AGENTS.md").display())
+    );
+}
+
+#[test]
+fn an_update_takes_none_of_the_flags_of_the_install() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+
+    for flag in ["--local", "--agent=codex", "--file=AGENTS.md", "AGENTS.md"] {
+        let update = procly.procly_in(&main, &["agent", "update", flag]);
+        assert_eq!(update.status.code(), Some(2), "{flag}: {}", stderr(&update));
+    }
+}
+
+#[test]
+fn an_update_while_off_writes_the_block_that_says_so() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(&main, &["off"]));
+    put_block(&main, RELEASED_RULES[2].1);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert!(rules_block(&read(&main.join("AGENTS.md"))).contains("Procly is off"));
+    assert!(stderr(&update).contains("`procly on`"), "{}", stderr(&update));
+}
+
+#[test]
+fn an_update_prints_one_json_document() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--agent", "cursor"]));
+    put_block(&main, RELEASED_RULES[2].1);
+
+    let update = procly.procly_in(&main, &["agent", "update", "--json"]);
+
+    assert_eq!(
+        common::json_succeeded(&update),
+        serde_json::json!({
+            "schema_version": 1,
+            "off": false,
+            "rules": [{ "file": main.join("AGENTS.md"), "outcome": "written" }],
+            "guards": [{
+                "agent": "cursor",
+                "file": main.join(".cursor/hooks.json"),
+                "outcome": "unchanged",
+            }],
+        })
+    );
+}
+
+#[test]
+fn an_update_writes_a_linked_instruction_file_once_and_leaves_the_other_worktrees_alone() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    let other = git_worktree_add(&main, "app-other");
+    // Recorded there too, so that only the Worktree it belongs to leaves it out.
+    assert_success(&procly.procly_in(&other, &["agent", "install", "--file", "AGENTS.md"]));
+    put_block(&main, RELEASED_RULES[2].1);
+    put_block(&other, RELEASED_RULES[2].1);
+    std::os::unix::fs::symlink("AGENTS.md", main.join("CLAUDE.md")).expect("link the file");
+    let elsewhere = files_of(&other);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(
+        stdout(&update),
+        format!("rules {} written\n", main.join("AGENTS.md").display())
+    );
+    assert!(main.join("CLAUDE.md").is_symlink());
+    assert_eq!(files_of(&other), elsewhere);
+}
+
+#[test]
+fn an_update_refused_by_an_older_daemon_names_the_command_that_restarts_it() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    put_block(&main, RELEASED_RULES[2].1);
+    let before = files_of(&main);
+    let socket = procly.state_dir().join("procly.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind the socket of an older Daemon");
+    let daemon = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("the command connects");
+        let mut line = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut line)
+            .expect("read the request");
+        let request: serde_json::Value = serde_json::from_str(&line).expect("the request is JSON");
+        // What the Daemon of 0.6.0 answers.
+        let answer = serde_json::json!({
+            "version": request["version"],
+            "response": "error",
+            "message": "malformed message: unknown variant `agent_update`, expected one of `run`, `wait`",
+        });
+        writeln!(stream, "{answer}").expect("answer");
+    });
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    daemon.join().expect("the older Daemon answers");
+    assert_eq!(update.status.code(), Some(125), "{}", stderr(&update));
+    assert!(stderr(&update).contains("`procly daemon stop`"), "{}", stderr(&update));
+    assert!(!stderr(&update).contains("malformed"), "{}", stderr(&update));
+    assert_eq!(files_of(&main), before);
+}
+
+#[test]
+fn a_recorded_file_that_became_a_link_is_written_through_and_never_out_of_the_worktree() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    assert_success(&procly.procly_in(&main, &["agent", "install", "--file", "NOTES.md"]));
+    fs::rename(main.join("AGENTS.md"), main.join("CLAUDE.md")).expect("rename the file");
+    std::os::unix::fs::symlink("CLAUDE.md", main.join("AGENTS.md")).expect("link the file");
+    let outside = procly.scratch().join("outside.md");
+    fs::rename(main.join("NOTES.md"), &outside).expect("move the file out");
+    std::os::unix::fs::symlink(&outside, main.join("NOTES.md")).expect("link the file");
+    let elsewhere = read(&outside);
+    write(&main.join("procly.toml"), "[services.web]\nrun = 'npm run dev'\n");
+
+    for command in [&["agent", "update"][..], &["off"], &["on"]] {
+        let output = procly.procly_in(&main, command);
+
+        assert_success(&output);
+        assert!(
+            stdout(&output).contains(&format!("rules {} written\n", main.join("CLAUDE.md").display())),
+            "{command:?}: {}",
+            stdout(&output)
+        );
+        assert!(main.join("AGENTS.md").is_symlink(), "{command:?}");
+        assert!(main.join("NOTES.md").is_symlink(), "{command:?}");
+        assert_eq!(read(&outside), elsewhere, "{command:?}");
+    }
+    assert_eq!(
+        services_line(&read(&main.join("CLAUDE.md"))),
+        Some("- The services of this repository: `web`.")
+    );
+}
+
+#[test]
+fn an_update_reads_nothing_of_the_other_worktrees_and_passes_over_a_file_that_is_no_text() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    let other = git_worktree_add(&main, "app-other");
+    assert_success(&procly.procly_in(&other, &["agent", "install", "--file", "notes.md"]));
+    fs::write(other.join("notes.md"), b"\xff\xfe").expect("write the file");
+    fs::write(main.join("CLAUDE.md"), b"\xff\xfe").expect("write the file");
+    put_block(&main, RELEASED_RULES[2].1);
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(
+        stdout(&update),
+        format!("rules {} written\n", main.join("AGENTS.md").display())
+    );
+}
+
+#[test]
+fn an_update_lists_a_guard_behind_a_link_once() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    assert_success(&procly.procly_in(&main, &["agent", "install"]));
+    std::os::unix::fs::symlink("settings.json", main.join(".claude/settings.local.json")).expect("link the file");
+
+    let update = procly.procly_in(&main, &["agent", "update"]);
+
+    assert_success(&update);
+    assert_eq!(stdout(&update).matches("guard ").count(), 1, "{}", stdout(&update));
+}
+
+#[test]
+fn an_edited_block_is_not_said_to_tell_that_the_repository_is_off() {
+    let procly = Procly::new();
+    let main = repository_with_a_group(&procly);
+    put_block(
+        &main,
+        &RELEASED_RULES[3].1.replace("Never start", "Please avoid starting"),
+    );
+    assert_success(&procly.procly_in(&main, &["off"]));
+
+    for command in [["agent", "update"], ["agent", "install"]] {
+        let output = procly.procly_in(&main, &command);
+
+        assert_success(&output);
+        assert!(stderr(&output).contains("was edited"), "{}", stderr(&output));
+        assert!(
+            !stderr(&output).contains("the Rules block says so"),
+            "{}",
+            stderr(&output)
+        );
+    }
 }

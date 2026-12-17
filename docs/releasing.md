@@ -5,8 +5,9 @@ A release is a tag. The workflow in `.github/workflows/release.yml` does the res
 ## Cutting a release
 
 1. Set `version` under `[workspace.package]` in the root `Cargo.toml`, run `cargo build --workspace` so `Cargo.lock` follows, and merge both on `main` once `make check` and the CI are green.
-2. Run the [manual checklist](#manual-checklist) on the signed `.dmg` of the release candidate. Nothing automated proves the native surfaces of the app.
-3. Tag that commit `v<version>` and push the tag:
+2. When the release changes the text of the Rules block, check that the former text is in the list of `crates/procly/src/daemon/rules.rs`, which a test holds, and name `procly agent update` in the upgrade section of the release notes.
+3. Run the [manual checklist](#manual-checklist) on the signed `.dmg` of the release candidate. Nothing automated proves the native surfaces of the app.
+4. Tag that commit `v<version>` and push the tag:
 
    ```console
    $ git tag v0.1.0

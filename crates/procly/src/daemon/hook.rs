@@ -142,6 +142,11 @@ pub(super) fn check(file: &Path) -> Result<(), HookError> {
     check_shape(file, agent_of(file), &parse_settings(file, &text)?)
 }
 
+/// Whether the text of `file` names the Guard of its agent, for a file that cannot be parsed.
+pub(super) fn names_guard(file: &Path) -> bool {
+    fs::read_to_string(file).is_ok_and(|text| text.contains(COMMAND))
+}
+
 /// Where the Guard of a settings file stands against what Procly recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {

@@ -3,17 +3,21 @@
 //! Procly writes into an instruction file or a settings file only when `agent install` asks it to, and only inside
 //! the Worktree. Nothing here ever touches a global file.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::environment::{self, EXCLUDE_FILE, EXCLUSIONS, EnvironmentError, GITIGNORE_FILE, LOCAL_EXCLUSIONS};
 use super::hook::{self, HookError, Standing};
-use super::managed::{Content, ManagedBlocks, ManagedError, Outcome};
+use super::managed::{self, Content, ManagedBlocks, ManagedError, Outcome};
+use super::off::Offs;
+use super::rules::{self, naming};
 use super::store::StoreError;
 use super::{Registry, blocking, read_config};
 use crate::protocol::{
     Agent, BlockOutcome, BlockReport, GuardReport, GuardService, InstallReport, Request, Response, SwitchReport,
+    UpdateReport,
 };
 use crate::topology::{self, Topology, TopologyError};
 use crate::{config, printable};
@@ -46,6 +50,8 @@ pub(super) enum AgentError {
     Hook(#[from] HookError),
     #[error(transparent)]
     Environment(#[from] EnvironmentError),
+    #[error(transparent)]
+    Configuration(anyhow::Error),
     #[error("{file} is outside the Worktree {worktree}, and Procly writes no instruction file outside it")]
     OutsideWorktree { file: PathBuf, worktree: PathBuf },
     #[error(
@@ -94,8 +100,8 @@ impl From<Outcome> for BlockOutcome {
     }
 }
 
-/// Answers an `AgentInstall`, `Switch` or `Guard` request. Resolving the Topology runs git and writing a file is
-/// blocking, so the work runs on a thread that may block.
+/// Answers an `AgentInstall`, `AgentUpdate`, `Switch`, `Guard` or `Steering` request. Resolving the Topology runs git
+/// and writing a file is blocking, so the work runs on a thread that may block.
 pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Response {
     let registry = Arc::clone(registry);
     let work = move || match request {
@@ -105,6 +111,7 @@ pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Respon
             local,
             agents,
         } => install(&registry, &cwd, file.as_deref(), local, &agents).map(Response::AgentInstall),
+        Request::AgentUpdate { cwd } => update(&registry, &cwd).map(Response::AgentUpdate),
         Request::Switch { cwd, off } => switch(&registry, &cwd, off).map(Response::Switched),
         Request::Guard { cwd } => guard(&registry, &cwd),
         Request::Steering { cwd } => Ok(Response::Steering {
@@ -115,47 +122,6 @@ pub(super) async fn answer(registry: &Arc<Registry>, request: Request) -> Respon
     blocking("the agent request could not be answered", move || Ok(work()?))
         .await
         .unwrap_or_else(|message| Response::Error { message, kind: None })
-}
-
-/// The Rules block, one line per element. When the Repository is Off it says so, and tells agents to leave Procly be.
-/// Otherwise it names the declared Services with `services`, the line [`services_line`] gives, when there is one.
-///
-/// A blank line opens and closes it, as Markdown formatters lay out the lines next to its markers, so that formatting
-/// the file neither fails a check nor changes the block Procly recognizes as its own.
-pub(super) fn rules(off: bool, services: Option<&str>) -> Vec<&str> {
-    let mut lines = vec![""];
-    lines.extend(bare_rules(off, services));
-    lines.push("");
-    lines
-}
-
-/// The lines of the Rules block without the blank lines next to its markers, as 0.5.6 and earlier releases wrote it,
-/// which `eject` still recognizes when the fingerprint was lost.
-pub(super) fn bare_rules(off: bool, services: Option<&str>) -> Vec<&str> {
-    if off {
-        vec![
-            "## Procly (off)",
-            "",
-            "Procly is off for this repository. Start dev servers and containers with their usual commands, and do not run `procly up`.",
-            "",
-            "The developer turns it back on with `procly on`.",
-        ]
-    } else {
-        let mut lines = vec![
-            "## Procly",
-            "",
-            "Dev servers, queue workers and containers of this repository run under Procly, so that parallel worktrees never start the same process twice or fight over a port.",
-            "",
-        ];
-        lines.extend(services);
-        lines.extend([
-            "- Start a service with `procly up <service>`. It answers `started` or `reused`, with each of its ports and, when known, its URL.",
-            "- Stop one with `procly down <service>`, or all of them with `procly down`. See what runs with `procly status`.",
-            "- Run a one-off command with `procly run \"<command>\"`, then read its result with `procly wait <job>`.",
-            "- Never start a dev server or `docker compose up` yourself. A hook blocks the known commands and names the Procly command to run instead.",
-        ]);
-        lines
-    }
 }
 
 /// The line of the Rules block naming the Services the versioned `procly.toml` of `worktree` declares, in the order
@@ -173,39 +139,6 @@ pub(super) fn services_line(worktree: &Path) -> Option<String> {
         .map(|(name, covers)| (name.as_str(), covers.as_deref()))
         .collect();
     naming(&borrowed)
-}
-
-/// The line naming the `declared` Services, in their order, each with the Services it covers when it is a Group.
-fn naming(declared: &[(&str, Option<&[String]>)]) -> Option<String> {
-    let quoted = |name: &str| format!("`{name}`");
-    let mut items: Vec<String> = declared
-        .iter()
-        .filter(|(_, covers)| covers.is_none())
-        .map(|(name, _)| quoted(name))
-        .collect();
-    items.extend(declared.iter().filter_map(|(name, covers)| {
-        let covered: Vec<String> = (*covers)?.iter().map(|name| quoted(name)).collect();
-        Some(format!(
-            "the Group {} covering {}",
-            quoted(name),
-            listed(&covered, false)
-        ))
-    }));
-    (!items.is_empty()).then(|| format!("- The services of this repository: {}.", listed(&items, true)))
-}
-
-/// `items` as a list in a sentence, the last one after `and`, with a comma before it in a list of 3 or more when
-/// `serial`.
-fn listed(items: &[String], serial: bool) -> String {
-    match items {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => {
-            let comma = if serial { "," } else { "" };
-            format!("{}{comma} and {last}", rest.join(", "))
-        }
-    }
 }
 
 /// The Services `text`, a versioned `procly.toml`, declares, in the order of the file, each with the Services it covers
@@ -347,12 +280,66 @@ pub(super) fn install(
     })
 }
 
+/// Brings what Procly wrote to steer agents in the Worktree holding `cwd` up to date: its Rules blocks and its Guards,
+/// wherever an install put them. Adds no block and no Guard, and puts back none that was removed.
+///
+/// Nothing is written when the configuration cannot be read, since the Rules block would lose the names of the
+/// Services, nor when a hooks file that names the Guard is no JSON.
+pub(super) fn update(registry: &Registry, cwd: &Path) -> Result<UpdateReport, AgentError> {
+    let _updating = registry
+        .agent
+        .lock()
+        .expect("the agent mutex is never poisoned, no code panics while holding it");
+    let topology = topology_in(cwd)?;
+    let worktree = &topology.worktree.path;
+    read_config(worktree).map_err(AgentError::Configuration)?;
+    let off = registry.offs.is_off(&topology.git_common_dir)?;
+    let mut installed = Vec::new();
+    for (agent, name) in [
+        (Agent::Claude, SETTINGS),
+        (Agent::Claude, SETTINGS_LOCAL),
+        (Agent::Codex, hook::CODEX_HOOKS),
+        (Agent::Cursor, hook::CURSOR_HOOKS),
+    ] {
+        // A file that links out of the Worktree is none Procly wrote into, and 2 names may lead to 1 file.
+        let Ok(file) = contained(worktree, &worktree.join(name)) else {
+            continue;
+        };
+        if installed.iter().any(|(_, known)| *known == file) {
+            continue;
+        }
+        let holds = match hook::standing(&registry.managed, &file) {
+            Ok(standing) => holds_guard(standing),
+            Err(error) if hook::names_guard(&file) => return Err(error.into()),
+            // A file nobody can parse, and that names no Guard, is the business of the developer.
+            Err(_) => false,
+        };
+        if holds {
+            hook::check(&file)?;
+            installed.push((agent, file));
+        }
+    }
+    let mut rules = Vec::new();
+    for file in rules_files(&registry.managed, &topology)? {
+        rules.push(write_rules(registry, worktree, file, off)?);
+    }
+    let mut guards = Vec::new();
+    for (agent, file) in installed {
+        let outcome = hook::install(&registry.managed, &file)?.into();
+        guards.push(GuardReport { agent, file, outcome });
+    }
+    Ok(UpdateReport { off, rules, guards })
+}
+
 /// Writes the Rules block into `file`, in `worktree`, naming the Services [`rules_services`] gives for it.
 fn write_rules(registry: &Registry, worktree: &Path, file: PathBuf, off: bool) -> Result<BlockReport, AgentError> {
     let services = rules_services(worktree, &file);
-    let outcome = registry
-        .managed
-        .write_apart(&file, RULES, &rules(off, services.as_deref()))?;
+    let outcome = registry.managed.write_apart(
+        &file,
+        RULES,
+        &rules::lines(off, services.as_deref()),
+        &rules::written_by_a_release,
+    )?;
     Ok(BlockReport {
         file,
         outcome: outcome.into(),
@@ -536,7 +523,7 @@ pub(super) fn rules_services(worktree: &Path, file: &Path) -> Option<String> {
 /// The Rules block as the instructions of the MCP server: no heading, no blank line, and the rule not to start a dev
 /// server right after the opening sentence, since a client may keep only the start of the instructions.
 fn steering_lines(services: &str) -> Vec<String> {
-    let lines = rules(false, Some(services));
+    let lines = rules::lines(false, Some(services));
     let is_rule = |line: &str| line.starts_with("- Never");
     let opening = lines
         .iter()
@@ -550,8 +537,94 @@ fn steering_lines(services: &str) -> Vec<String> {
         .collect()
 }
 
-/// Switches the Repository holding `cwd` Off or back On, and rewrites the Rules blocks Procly wrote in its Worktrees
-/// to match. A Rules block the user edited is left as it is, and one whose file lost it is not written back.
+/// The files of the Repository that may hold a Rules block, each with its Worktree: the ones Procly recorded one in,
+/// and, in the Worktree of `topology`, the ones it writes by default, where the block may have come with a checkout. The
+/// block of another Worktree that Procly never wrote there is left to git. Symlinks are resolved, so that a file two
+/// names lead to counts once, and a link is written through. One that leads out of its Worktree is left out. Blocking,
+/// it runs git.
+fn rules_places(managed: &ManagedBlocks, topology: &Topology) -> Result<BTreeMap<PathBuf, PathBuf>, AgentError> {
+    let worktrees = topology::worktrees(&topology.git_common_dir)?;
+    let defaults = INSTRUCTION_FILES
+        .iter()
+        .chain(&[CURSOR_RULES])
+        .map(|name| topology.worktree.path.join(name));
+    let mut places = BTreeMap::new();
+    for file in managed.files_holding(RULES)?.into_iter().chain(defaults) {
+        // The deepest Worktree holding the file, since a Worktree may sit inside another one.
+        let ours = worktrees
+            .iter()
+            .filter(|worktree| file.starts_with(&worktree.path))
+            .max_by_key(|worktree| worktree.path.components().count());
+        if let Some(worktree) = ours
+            && let Ok(file) = contained(&worktree.path, &file)
+        {
+            places.insert(file, worktree.path.clone());
+        }
+    }
+    Ok(places)
+}
+
+/// The files of the Worktree of `topology` that hold a Rules block, and no file of another Worktree is read.
+fn rules_files(managed: &ManagedBlocks, topology: &Topology) -> Result<Vec<PathBuf>, AgentError> {
+    let mut files = Vec::new();
+    for (file, worktree) in rules_places(managed, topology)? {
+        if worktree == topology.worktree.path && holds_rules(&file)? {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+/// Whether `file` holds a Rules block. One that is no text holds none, since Procly could not have written it there.
+fn holds_rules(file: &Path) -> Result<bool, ManagedError> {
+    match ManagedBlocks::holds(file, RULES) {
+        Err(ManagedError::Read { source, .. }) if source.kind() == io::ErrorKind::InvalidData => Ok(false),
+        held => held,
+    }
+}
+
+/// Where a Rules block stands against the one Procly would write in its place now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RulesStanding {
+    Current,
+    /// Procly wrote it, and it is the one of another release, of other declared Services, or of the Repository before
+    /// it was switched Off or back On. `agent update` rewrites it.
+    Outdated,
+    /// It is neither the one of this Procly nor of an earlier release, since it was edited or a newer Procly wrote it,
+    /// so nothing rewrites it.
+    Edited,
+}
+
+/// The Rules blocks of the Worktree rooted at `worktree`, each with where it stands. Reads the files and the records
+/// of the Daemon, writes nothing and needs no Daemon. Blocking, it runs git.
+pub(super) fn rules_standings(
+    managed: &ManagedBlocks,
+    offs: &Offs,
+    worktree: &Path,
+) -> Result<Vec<(PathBuf, RulesStanding)>, AgentError> {
+    let topology = topology_in(worktree)?;
+    let off = offs.is_off(&topology.git_common_dir)?;
+    let mut standings = Vec::new();
+    for file in rules_files(managed, &topology)? {
+        let services = rules_services(&topology.worktree.path, &file);
+        let standing = match ManagedBlocks::content(&file, RULES)? {
+            Content::Closed(content) if content == managed::joined(&rules::lines(off, services.as_deref())) => {
+                RulesStanding::Current
+            }
+            Content::Closed(content)
+                if rules::written_by_a_release(&content) || managed.is_recorded(&file, RULES, &content)? =>
+            {
+                RulesStanding::Outdated
+            }
+            Content::Closed(_) | Content::Unclosed | Content::Absent => RulesStanding::Edited,
+        };
+        standings.push((file, standing));
+    }
+    Ok(standings)
+}
+
+/// Switches the Repository holding `cwd` Off or back On, and rewrites the Rules blocks of [`rules_places`] to match. A
+/// Rules block the user edited is left as it is, and one whose file lost it is not written back.
 pub(super) fn switch(registry: &Registry, cwd: &Path, off: bool) -> Result<SwitchReport, AgentError> {
     let _switching = registry
         .agent
@@ -559,26 +632,11 @@ pub(super) fn switch(registry: &Registry, cwd: &Path, off: bool) -> Result<Switc
         .expect("the agent mutex is never poisoned, no code panics while holding it");
     let topology = topology_in(cwd)?;
     registry.offs.set(&topology.git_common_dir, off)?;
-    let worktrees = topology::worktrees(&topology.git_common_dir)?;
     let mut reports = Vec::new();
-    for file in registry.managed.files_holding(RULES)? {
-        // The deepest Worktree holding the file, since a Worktree may sit inside another one.
-        let ours = worktrees
-            .iter()
-            .filter(|worktree| file.starts_with(&worktree.path))
-            .max_by_key(|worktree| worktree.path.components().count());
-        if let Some(worktree) = ours
-            && ManagedBlocks::holds(&file, RULES)?
-        {
+    for (file, worktree) in rules_places(&registry.managed, &topology)? {
+        if holds_rules(&file)? {
             // The Services are read again, from the Worktree of the file, as `agent install` would.
-            let services = rules_services(&worktree.path, &file);
-            let outcome = registry
-                .managed
-                .write_apart(&file, RULES, &rules(off, services.as_deref()))?;
-            reports.push(BlockReport {
-                file,
-                outcome: outcome.into(),
-            });
+            reports.push(write_rules(registry, &worktree, file, off)?);
         }
     }
     Ok(SwitchReport { off, rules: reports })
@@ -670,46 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn one_service_is_named_alone() {
-        assert_eq!(
-            naming(&[("web", None)]).as_deref(),
-            Some("- The services of this repository: `web`.")
-        );
-    }
-
-    #[test]
-    fn two_services_are_joined_by_and() {
-        assert_eq!(
-            naming(&[("web", None), ("api", None)]).as_deref(),
-            Some("- The services of this repository: `web` and `api`.")
-        );
-    }
-
-    #[test]
-    fn the_groups_come_last_with_the_services_they_cover() {
-        let (front, all) = (names(&["web", "api"]), names(&["web", "api", "worker"]));
-        assert_eq!(
-            naming(&[
-                ("full", Some(&all)),
-                ("web", None),
-                ("api", None),
-                ("worker", None),
-                ("dev", Some(&front)),
-            ])
-            .as_deref(),
-            Some(
-                "- The services of this repository: `web`, `api`, `worker`, the Group `full` covering `web`, `api` \
-                 and `worker`, and the Group `dev` covering `web` and `api`."
-            )
-        );
-    }
-
-    #[test]
-    fn no_declared_service_gives_no_line() {
-        assert_eq!(naming(&[]), None);
-    }
-
-    #[test]
     fn the_services_are_placed_in_the_order_the_versioned_file_declares_them() {
         let declared = versioned_services(
             "[services.web]\nrun = 'y'\n[services.dev]\ncovers = ['web', 'api']\n[services.api]\nrun = 'x'\n\
@@ -742,38 +760,11 @@ mod tests {
             "{lines:?}"
         );
         // The opening sentence and every rule, none lost in the reordering.
-        let bullets = rules(false, Some(services))
+        let bullets = rules::lines(false, Some(services))
             .iter()
             .filter(|line| line.starts_with("- "))
             .count();
         assert_eq!(lines.len(), bullets + 1);
-    }
-
-    #[test]
-    fn a_rules_block_of_0_5_6_procly_wrote_is_rewritten_with_the_blank_lines_formatters_add() {
-        let dir = tempfile::tempdir().unwrap();
-        let blocks = ManagedBlocks::new(dir.path().join("managed-blocks.json"));
-        let file = dir.path().join("AGENTS.md");
-        std::fs::write(&file, "# App\n").unwrap();
-        let services = Some("- The services of this repository: `web`.");
-        // Written by 0.5.6, which recorded its fingerprint.
-        let earlier = blocks.write_apart(&file, RULES, &bare_rules(false, services));
-        assert_eq!(earlier.unwrap(), Outcome::Written);
-
-        let rewritten = blocks.write_apart(&file, RULES, &rules(false, services));
-
-        assert_eq!(rewritten.unwrap(), Outcome::Written);
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(
-            text.contains("<!-- >>> procly managed block: rules >>> -->\n\n## Procly\n\n"),
-            "{text}"
-        );
-        assert!(
-            text.ends_with("the Procly command to run instead.\n\n<!-- <<< procly managed block: rules <<< -->\n"),
-            "{text}"
-        );
-        let again = blocks.write_apart(&file, RULES, &rules(false, services));
-        assert_eq!(again.unwrap(), Outcome::Unchanged);
     }
 
     #[test]

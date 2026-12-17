@@ -1031,3 +1031,17 @@ fn the_cursor_rule_is_recognised_and_removed_after_a_lost_state() {
 
     assert!(!main.join(".cursor/rules").exists(), "the Cursor rule is left");
 }
+
+#[test]
+fn a_rules_block_of_any_release_goes_whatever_services_it_names() {
+    for (release, block) in common::released::RELEASED_RULES {
+        let procly = Procly::new();
+        let (main, _, before) = repository(&procly);
+        // As a clone has it: the block came with the commits, and nothing recorded it here.
+        write(&main.join("AGENTS.md"), &format!("{}\n{block}", before.instructions));
+
+        eject(&procly, &main);
+
+        assert_eq!(read(&main.join("AGENTS.md")), before.instructions, "{release}");
+    }
+}

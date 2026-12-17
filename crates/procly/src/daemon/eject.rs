@@ -17,10 +17,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use super::agent::{
-    CURSOR_FRONTMATTER, CURSOR_RULES, INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, bare_rules, contained, rules,
-    rules_services,
-};
+use super::agent::{CURSOR_FRONTMATTER, CURSOR_RULES, INSTRUCTION_FILES, RULES, SETTINGS, SETTINGS_LOCAL, contained};
 use super::compose::ComposeError;
 use super::environment::{
     ENV_BLOCK, ENV_FILE, EXCLUDE_FILE, EXCLUSIONS, GITIGNORE_FILE, LOCAL_EXCLUSIONS, exclusion_lines,
@@ -29,7 +26,7 @@ use super::environment::{
 use super::hook::{self, HookError, Standing};
 use super::job::Job;
 use super::managed::{self, ManagedBlocks, ManagedError, Removal};
-use super::{Registry, failure, requester, worktrunk};
+use super::{Registry, failure, requester, rules, worktrunk};
 use crate::config;
 use crate::envfile;
 use crate::protocol::{Agent, EjectReport, Left, Removed, Response, Spared, Stopped, StoppedJob, Written};
@@ -370,27 +367,12 @@ impl Block {
     }
 
     /// Takes the block out of `file` when nobody edited it.
-    fn remove(self, places: &Places, managed: &ManagedBlocks, file: &Path) -> Result<Removal, EjectError> {
-        // The contents Procly writes today count as its own even when the fingerprint was lost with the state directory.
+    fn remove(self, managed: &ManagedBlocks, file: &Path) -> Result<Removal, EjectError> {
+        // The contents Procly writes today count as its own even when the fingerprint was lost with the state directory,
+        // and so does the Rules block of every past release.
         Ok(match self {
             Self::Rules => {
-                // The On block names the Services of the Worktree of the file as they are declared now.
-                let services = places
-                    .worktrees
-                    .iter()
-                    .filter(|worktree| file.starts_with(&worktree.path))
-                    // The deepest one, since a Worktree may sit inside another one.
-                    .max_by_key(|worktree| worktree.path.components().count())
-                    .and_then(|worktree| rules_services(&worktree.path, file));
-                // In the layout of today and in the one of 0.5.6 and earlier releases.
-                let known = [rules, bare_rules].map(|layout| {
-                    [
-                        managed::joined(&layout(false, services.as_deref())),
-                        managed::joined(&layout(false, None)),
-                        managed::joined(&layout(true, None)),
-                    ]
-                });
-                let removal = managed.remove_apart(file, RULES, known.as_flattened())?;
+                let removal = managed.remove_apart(file, RULES, &rules::written_by_a_release)?;
                 delete_bare_cursor_rules(file, removal)?
             }
             Self::Guard => hook::remove(managed, file)?,
@@ -553,7 +535,7 @@ impl Outcome {
     ) -> Result<(), EjectError> {
         match places.reach(&file) {
             Reach::Own => {
-                let removal = block.remove(places, managed, &file)?;
+                let removal = block.remove(managed, &file)?;
                 self.record(places, block.written(), file, removal);
             }
             reach => {
