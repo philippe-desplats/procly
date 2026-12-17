@@ -11,7 +11,7 @@ use std::io;
 use procly_client::protocol::{Response, StatusReport};
 use serde::{Serialize, Serializer};
 use tauri::{AppHandle, Emitter as _, State};
-use tauri_plugin_notification::{NotificationExt as _, PermissionState};
+use tauri_plugin_notification::{Action, ActionType, ActiveNotification, NotificationExt as _, PermissionState};
 
 use crate::failure::{self, AppFailureKind};
 use crate::needs_you::{FailureKey, NeedsYou, Place, Presented, report_of};
@@ -32,6 +32,14 @@ const PLACE_FIELD: &str = "place";
 
 /// What the plugin reports for a click on the banner itself.
 const TAP: &str = "tap";
+
+/// The action type every banner names, which the plugin knows the actions of.
+const BANNER_ACTION_TYPE: &str = "failure";
+
+/// The action that opens the window on the failure of a banner. On macOS, a banner with no action is delivered and
+/// forgotten, so a click on it reaches nothing: one action makes the plugin wait for what the developer does with the
+/// banner, a click on the banner itself included (#354).
+const OPEN: &str = "open";
 
 /// The pane of System Settings where the developer allows banners for the app.
 const SYSTEM_NOTIFICATION_SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
@@ -158,10 +166,70 @@ fn place_of(extra: &HashMap<String, serde_json::Value>) -> Option<Place> {
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
-/// Shows `banner`. A click on it brings the window back, on its failure.
+/// The actions every banner offers: "Open" alone, which macOS shows as a button, where 2 actions or more would make an
+/// "Options" menu.
+fn banner_actions() -> ActionType {
+    ActionType::builder(BANNER_ACTION_TYPE)
+        .actions(vec![Action::builder(OPEN, "Open").build()])
+        .build()
+}
+
+/// Where a click on a banner opens the window.
+#[derive(Debug, PartialEq, Eq)]
+enum Opening {
+    /// On the failure the banner was about.
+    Failure(Place),
+    /// On the Overview, for a banner about several failures.
+    Overview,
+}
+
+impl Opening {
+    /// What the window is told to show, as [`OPEN_FAILURE`] carries it.
+    fn place(self) -> Option<Place> {
+        match self {
+            Self::Failure(place) => Some(place),
+            Self::Overview => None,
+        }
+    }
+}
+
+/// Where the action `action` of a banner that carried `extra` back opens the window, `None` when it does not.
+fn opened_on(action: &str, extra: Option<&HashMap<String, serde_json::Value>>) -> Option<Opening> {
+    if ![TAP, OPEN].contains(&action) {
+        return None;
+    }
+    Some(extra.and_then(place_of).map_or(Opening::Overview, Opening::Failure))
+}
+
+/// What a banner shows and carries back once clicked, and the action type that gives it its "Open" button. Without
+/// the action type the plugin shows the banner with no action, and a click on it reaches nothing on macOS.
+#[derive(Debug, PartialEq)]
+struct Shown<'a> {
+    title: &'a str,
+    body: &'a str,
+    action_type: &'static str,
+    extra: Option<(&'static str, serde_json::Value)>,
+}
+
+fn shown(banner: &Banner) -> Shown<'_> {
+    Shown {
+        title: &banner.title,
+        body: &banner.body,
+        action_type: BANNER_ACTION_TYPE,
+        extra: extra_of(banner),
+    }
+}
+
+/// Shows `banner`. A click on it, or on its "Open" button, brings the window back, on its failure.
 pub(crate) fn show(app: &AppHandle, banner: &Banner) {
-    let mut builder = app.notification().builder().title(&banner.title).body(&banner.body);
-    if let Some((field, value)) = extra_of(banner) {
+    let shown = shown(banner);
+    let mut builder = app
+        .notification()
+        .builder()
+        .title(shown.title)
+        .body(shown.body)
+        .action_type_id(shown.action_type);
+    if let Some((field, value)) = shown.extra {
         builder = builder.extra(field, value);
     }
     if let Err(error) = builder.show() {
@@ -170,17 +238,22 @@ pub(crate) fn show(app: &AppHandle, banner: &Banner) {
 }
 
 /// Opens the window on the failure of a clicked banner. Registered once, before any banner shows, since the plugin
-/// reports a click only for banners shown after a handler exists.
+/// reports a click only for banners shown after a handler exists, and shows the actions of a banner only then.
 pub(crate) fn open_on_click(app: &AppHandle) {
     let handle = app.clone();
+    if let Err(error) = app.notification().register_action_types(vec![banner_actions()]) {
+        eprintln!("procly: banners cannot offer to open the window: {error}");
+    }
     let registered = app.notification().on_action(move |performed| {
-        if performed.action_id() != TAP {
+        let Some(opening) = opened_on(
+            performed.action_id(),
+            performed.notification().map(ActiveNotification::extra),
+        ) else {
             return;
-        }
-        let place = performed.notification().and_then(|banner| place_of(banner.extra()));
+        };
         MainWindow(&handle).open();
         // The window listens while it is hidden too, and shows the failure once it is back.
-        let _ = handle.emit(OPEN_FAILURE, place);
+        let _ = handle.emit(OPEN_FAILURE, opening.place());
     });
     if let Err(error) = registered {
         eprintln!("procly: banners cannot be clicked: {error}");
@@ -451,6 +524,63 @@ mod tests {
         assert_eq!(place_of(&carried), Some(place));
         assert_eq!(extra_of(&grouped), None);
         assert_eq!(place_of(&HashMap::new()), None);
+    }
+
+    #[test]
+    fn every_banner_offers_the_action_that_opens_the_window() {
+        let actions = banner_actions();
+
+        assert_eq!(actions.id(), BANNER_ACTION_TYPE);
+        let offered: Vec<(&str, &str)> = actions
+            .actions()
+            .iter()
+            .map(|action| (action.id(), action.title()))
+            .collect();
+        assert_eq!(offered, [(OPEN, "Open")]);
+    }
+
+    #[test]
+    fn a_banner_of_one_failure_or_of_several_names_the_action_type_of_the_open_button() {
+        let one = Banner {
+            title: "api: exited 1".to_owned(),
+            body: "main".to_owned(),
+            place: Some(Place::Job {
+                worktree: None,
+                id: "job-2".to_owned(),
+            }),
+        };
+        let several = Banner {
+            place: None,
+            ..one.clone()
+        };
+
+        for banner in [&one, &several] {
+            assert_eq!(shown(banner).action_type, banner_actions().id());
+        }
+        assert_eq!(shown(&one).extra, extra_of(&one));
+        assert_eq!(shown(&several).extra, None);
+    }
+
+    #[test]
+    fn a_click_on_the_banner_or_on_open_opens_the_window_and_any_other_action_does_nothing() {
+        let place = Place::Job {
+            worktree: None,
+            id: "job-2".to_owned(),
+        };
+        let carried: HashMap<String, serde_json::Value> = HashMap::from([(
+            PLACE_FIELD.to_owned(),
+            serde_json::to_value(&place).expect("a place is JSON"),
+        )]);
+
+        assert_eq!(opened_on("tap", Some(&carried)), Some(Opening::Failure(place.clone())));
+        assert_eq!(opened_on("open", Some(&carried)), Some(Opening::Failure(place.clone())));
+        // A banner about several failures opens the window on the Overview.
+        assert_eq!(opened_on("open", Some(&HashMap::new())), Some(Opening::Overview));
+        assert_eq!(opened_on("tap", None), Some(Opening::Overview));
+        assert_eq!(opened_on("dismiss", Some(&carried)), None);
+        assert_eq!(opened_on("", Some(&carried)), None);
+        assert_eq!(Opening::Failure(place.clone()).place(), Some(place));
+        assert_eq!(Opening::Overview.place(), None);
     }
 
     #[test]
