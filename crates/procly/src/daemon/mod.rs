@@ -66,7 +66,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 pub(crate) use self::agent::SETTINGS_LOCAL;
 use self::clock::Clock;
 pub(crate) use self::compose::major as compose_major;
-use self::compose::{Composes, Isolated};
+use self::compose::{Composes, DeclaredCompose};
 pub(crate) use self::compose::{lacks_compose_plugin, no_compose_plugin_reason};
 use self::container_record::ContainerRecords;
 use self::foreign_cache::ForeignCache;
@@ -608,8 +608,9 @@ fn declared<'a>(config: &'a config::Config, worktree: &Path, name: &str) -> anyh
 
 /// The recent output of the Service `name` of the Worktree holding `cwd`, once the Services of the previous Daemon
 /// are reconciled, so that a re-attached Service shows its output from before the restart. The output of a Compose
-/// service is the one of its container, which `docker compose logs` reads in the environment held from the last `up`
-/// of the Service, else in `env`, the one of the caller, and never in a `PATH` completed with guessed directories.
+/// service is the one of its container, which `docker compose logs` reads in the environment the container started
+/// with while it runs, else in the one held from the last `up` of the Service, else in `env`, the one of the caller,
+/// and never in a `PATH` completed with guessed directories.
 async fn service_logs(registry: &Registry, name: String, cwd: PathBuf, env: Vec<(String, String)>) -> Response {
     if let Err(message) = registry.reconciled().await {
         return Response::Error { message, kind: None };
@@ -634,9 +635,9 @@ async fn service_logs(registry: &Registry, name: String, cwd: PathBuf, env: Vec<
         .await
     };
     match compose {
-        Ok(Some((compose, project, isolated))) => registry
+        Ok(Some(service)) => registry
             .composes
-            .logs(&name, &compose, project, isolated.as_ref(), env)
+            .logs(service, env)
             .await
             .map_or_else(failure, own_logs),
         Ok(None) => unknown(),
@@ -649,17 +650,9 @@ fn own_logs(output: String) -> Response {
     Response::Logs { output, group: None }
 }
 
-/// The service of the compose file, the project directory with the compose file `settings.compose_file` declares in
-/// it, and the Isolation of the Compose service `name` of `worktree`, `None` when `name` is declared as no Compose
+/// The Compose service `name` of `worktree`, whose output is read, `None` when `name` is declared as no Compose
 /// service. Blocking, as reading the configuration is and finding the Main worktree runs git.
-#[expect(
-    clippy::type_complexity,
-    reason = "a private tuple read once by each of its 2 callers"
-)]
-fn compose_service(
-    worktree: &Path,
-    name: &str,
-) -> anyhow::Result<Option<(String, (PathBuf, Option<PathBuf>), Option<Isolated>)>> {
+fn compose_service(worktree: &Path, name: &str) -> anyhow::Result<Option<DeclaredCompose>> {
     let scope = up::Scope::of(worktree)?;
     match scope
         .config()
@@ -670,8 +663,13 @@ fn compose_service(
     {
         Some(config::ServiceKind::Compose { service }) => {
             let (project_dir, isolated) = scope.project(name)?;
-            let compose_file = scope.config().settings.compose_file.clone();
-            Ok(Some((service.to_owned(), (project_dir, compose_file), isolated)))
+            Ok(Some(DeclaredCompose {
+                key: scope.compose_key(name),
+                compose: service.to_owned(),
+                project_dir,
+                compose_file: scope.config().settings.compose_file.clone(),
+                isolated,
+            }))
         }
         Some(config::ServiceKind::Process { .. } | config::ServiceKind::Group { .. }) | None => Ok(None),
     }

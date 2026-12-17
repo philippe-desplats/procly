@@ -8,7 +8,7 @@ The Daemon therefore keeps, in memory, the environment of the last `up` of each 
 - `ServiceStatus` carries a `restartable` boolean, true when the Daemon holds an environment for the Service. Without one, the app offers the command to copy, `(cd <path> && procly restart <service>)`, which carries the shell of the developer.
 - A Restart stops the Service if it runs, then starts it with the held environment and its Lease, which in the Main worktree follows the declared port as on `Up` (ADR 0006), and stops nothing when that start would be refused for a declared port, and answers once it is healthy, as `Up` does. It stops and starts nothing when its start order holds a Group to refuse because a Service it covers runs on its own, and this refusal comes before the held environment is looked up, so it is the answer even when the Daemon holds none for the Service. It starts the needs that do not run, as `Up` does, and never restarts the ones that do. A Service a Group covers is restarted through its Group. An Isolated Compose service follows the path of `down` then `up`.
 - The CLI gains `procly restart <service>`, the name of the Service being required. Its text, exit codes and `--json` document are those of an `up` of one Service. `procly mcp` does not expose it.
-- `Logs` of a Compose service runs `docker compose` with the held environment of the Service, and with the environment of the request when the Daemon holds none.
+- `Logs` of a Compose service whose container runs uses the project name and the environment the container started with, as `down` does. Otherwise it runs `docker compose` with the held environment of the Service, and with the environment of the request when the Daemon holds none.
 
 The app does not start a Service nothing started (no `up` of its own, no "start all"), since it has no environment to give it.
 
@@ -18,3 +18,5 @@ The app does not start a Service nothing started (no `up` of its own, no "start 
 - A Restart after the Daemon itself restarted is not available until the next `up`, from the app or from a shell.
 - The Daemon holds one environment per Service in memory for as long as it lives, which it already does for a running Service, and now does for an ended one too.
 - The new request and the `restartable` field are part of protocol 22.
+
+Amended on 2026-12-17 by #229: `Logs` of a container that runs no longer follows the held environment, which a Reuse from another shell replaces.

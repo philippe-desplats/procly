@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::compose::{ComposeError, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
+use super::compose::{ComposeError, ComposeKey, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
 use super::environment::{self, DeclaredService, Leasing};
 use super::health::HealthCheck;
 use super::held::Admission;
@@ -120,6 +120,13 @@ impl Scope {
             .services
             .get(name)
             .is_some_and(|declared| self.config.isolation(declared) == IsolationMode::Isolated)
+    }
+
+    /// The container of the Compose service `name`: the one of the Worktree when it is Isolated, else the one every
+    /// Worktree of the Repository shares.
+    pub(super) fn compose_key(&self, name: &str) -> ComposeKey {
+        let owner = self.is_isolated(name).then(|| self.worktree().to_owned());
+        (self.topology.git_common_dir.clone(), name.to_owned(), owner)
     }
 
     /// Where the container of the Compose service `name` reads its compose file from, and where an Isolated one takes
@@ -800,12 +807,8 @@ async fn up_compose(
     let worktree = scope.worktree().to_owned();
     let isolated = scope.is_isolated(name);
     // An Isolated container belongs to its Worktree alone, nobody is left to wait for once it lets go.
-    let (owner, grace) = if isolated {
-        (Some(worktree.clone()), Duration::ZERO)
-    } else {
-        (None, grace)
-    };
-    let key = (scope.topology.git_common_dir.clone(), name.to_owned(), owner);
+    let grace = if isolated { Duration::ZERO } else { grace };
+    let key = scope.compose_key(name);
     // Counted as running for its Leases from before their grant, which `prepare_compose` makes and which still counts
     // it as stopped, until `composes.up` returns, once the container is recorded or its start has failed, so that
     // `plan_resources` keeps the Leases it runs on.

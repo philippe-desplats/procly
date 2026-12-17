@@ -1334,7 +1334,7 @@ impl Drop for NeedsMarker<'_> {
 }
 
 #[test]
-fn docker_logs_of_a_compose_service_reads_its_container_in_the_environment_of_its_last_up() {
+fn docker_logs_of_an_isolated_container_need_no_variable_of_the_shell_that_started_it() {
     let Some(_docker) = require_docker() else {
         return;
     };
@@ -1358,7 +1358,7 @@ fn docker_logs_of_a_compose_service_reads_its_container_in_the_environment_of_it
         .expect("the procly binary runs");
     assert_success(&up);
 
-    // This shell has no `PCL_MARKER`, the environment of the `up` interpolates the compose file.
+    // This shell has no `PCL_MARKER`, which the compose file needs.
     // `up` answers once the container listens, which may be before Docker has delivered its first output.
     let mut output = fixture.procly.procly_in(&fixture.other, &["logs", "db"]);
     common::eventually_within(
@@ -1374,21 +1374,15 @@ fn docker_logs_of_a_compose_service_reads_its_container_in_the_environment_of_it
     assert_success(&output);
     assert!(stdout(&output).contains("procly-held-marker"), "{}", stdout(&output));
 
-    // A Daemon that holds no environment reads the container in the environment of the caller.
+    // Nor does the next Daemon, whose record of the container leaves the variable out.
     fixture.procly.stop_daemon();
-    let without = fixture.procly.procly_in(&fixture.other, &["logs", "db"]);
-    assert_eq!(without.status.code(), Some(125), "{}", stdout(&without));
-    assert!(stderr(&without).contains("PCL_MARKER"), "{}", stderr(&without));
-    let with = fixture
-        .procly
-        .command()
-        .current_dir(&fixture.other)
-        .env("PCL_MARKER", "procly-caller-marker")
-        .args(["logs", "db"])
-        .output()
-        .expect("the procly binary runs");
-    assert_success(&with);
-    assert!(stdout(&with).contains("procly-held-marker"), "{}", stdout(&with));
+    let reattached = fixture.procly.procly_in(&fixture.other, &["logs", "db"]);
+    assert_success(&reattached);
+    assert!(
+        stdout(&reattached).contains("procly-held-marker"),
+        "{}",
+        stdout(&reattached)
+    );
 }
 
 /// The fixture with its compose file in `apps/api/docker-compose.yml`, declared by `settings.compose_file`, and none
