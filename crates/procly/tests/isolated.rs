@@ -1458,6 +1458,73 @@ fn docker_a_declared_compose_file_in_a_subdirectory_runs_one_container_per_workt
 }
 
 #[test]
+fn docker_down_stops_a_reattached_container_whose_declared_compose_file_needs_a_variable() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let mut fixture = subdirectory_fixture();
+    common::replace_in(
+        &fixture.main.join("apps/api/docker-compose.yml"),
+        "\n    init: true\n",
+        "\n    init: true\n    environment:\n      MARKER: ${PCL_MARKER:?set by the shell of up}\n",
+    );
+    // No compose file there, so what the test asks Docker needs no variable.
+    fixture.main_project.dir.clone_from(&fixture.main);
+    let up = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PCL_MARKER", "procly-secret-marker")
+        .args(["up", "db"])
+        .output()
+        .expect("the procly binary runs");
+    assert_success(&up);
+    for document in ["containers.json", "isolated.json"] {
+        let record = std::fs::read_to_string(fixture.procly.state_dir().join(document)).expect("read the record");
+        assert!(record.contains(&fixture.main_project.name), "{document} {record}");
+        assert!(!record.contains("procly-secret-marker"), "{document} {record}");
+    }
+    fixture.procly.stop_daemon();
+
+    let down = fixture.procly.procly_in(&fixture.main, &["down", "db"]);
+
+    assert_success(&down);
+    assert_eq!(stdout(&down), "db stopped\n");
+    assert!(!fixture.main_project.is_running());
+}
+
+#[test]
+fn docker_down_never_stops_the_container_of_another_worktree_named_by_the_project_name_of_the_caller() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let mut fixture = subdirectory_fixture();
+    // No compose file there, so what the test asks Docker never depends on the one it moves.
+    fixture.main_project.dir.clone_from(&fixture.main);
+    fixture.other_project.dir.clone_from(&fixture.other);
+    for worktree in [&fixture.main, &fixture.other] {
+        let up = fixture
+            .procly
+            .command()
+            .current_dir(worktree)
+            .env("COMPOSE_PROJECT_NAME", &fixture.main_project.name)
+            .args(["up", "db"])
+            .output()
+            .expect("the procly binary runs");
+        assert_success(&up);
+    }
+    assert!(fixture.main_project.is_running() && fixture.other_project.is_running());
+    let api = fixture.other.join("apps/api");
+    std::fs::rename(api.join("docker-compose.yml"), api.join("compose.yaml")).expect("move the compose file");
+
+    let down = fixture.procly.procly_in(&fixture.other, &["down", "db"]);
+
+    assert_success(&down);
+    assert!(fixture.main_project.is_running());
+    assert!(!fixture.other_project.is_running());
+}
+
+#[test]
 fn docker_gc_finds_and_removes_the_container_and_volume_of_a_declared_compose_file_in_a_subdirectory() {
     let Some(_docker) = require_docker() else {
         return;

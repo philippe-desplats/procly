@@ -36,6 +36,7 @@ use crate::config::{Retention, Seed};
 use crate::derived::Resource;
 use crate::driver::{self, Driver, DriverError};
 use crate::duration;
+use crate::printable;
 use crate::protocol::{Conflict, ContainerStatus, Held, JobEnd, Released, ServiceEnd, StartOutcome};
 use crate::spawn;
 use crate::topology::Topology;
@@ -414,8 +415,9 @@ struct Docker {
     service: String,
     compose: String,
     project_dir: PathBuf,
-    /// The compose file `settings.compose_file` declares, relative to `project_dir`, given to every command with
-    /// `--file`. `None` for the one `docker compose` finds in `project_dir`.
+    /// The compose file `settings.compose_file` declares, relative to `project_dir`, given with `--file`. With `None`,
+    /// `docker compose` finds one in `project_dir`, or reads none for a command given the project name, see
+    /// [`Docker::by_project_name`].
     compose_file: Option<PathBuf>,
     project: String,
     env: Vec<(String, String)>,
@@ -618,10 +620,7 @@ impl Composes {
         let docker = match self.running_docker(&service.key) {
             Some(docker) => {
                 docker.check_available().await?;
-                Docker {
-                    compose_file: None,
-                    ..docker
-                }
+                docker.by_project_name()
             }
             None => service.resolve(env).await?,
         };
@@ -1724,10 +1723,11 @@ impl Docker {
         })
     }
 
-    /// Whether the container runs, `false` when docker cannot tell.
+    /// Whether the container runs, `false` when docker cannot tell. Asked by its project name alone, so that a compose
+    /// file that cannot be read any more never hides a container that runs.
     async fn is_running(&self) -> bool {
         let services = ["ps", "--status", "running", "--services"];
-        match self.project_output(&services).await {
+        match self.by_project_name().project_output(&services).await {
             Ok(output) => {
                 output.status.success()
                     && trimmed_output(&output.stdout)
@@ -2017,8 +2017,47 @@ impl Docker {
     }
 
     /// Stops the container, keeping it and its volumes.
+    ///
+    /// The declared compose file is given first, since `docker compose` runs the `pre_stop` hooks of the service only
+    /// when it reads them there. A file it cannot read any more, or that no longer defines the service, would keep the
+    /// container running for ever: it is then stopped by its project name alone, without its hooks. Any other failure,
+    /// such as the one of a hook, stands.
     async fn stop(&self) -> Result<(), ComposeError> {
-        self.project_command(&["stop", &self.compose]).await
+        let stop = ["stop", self.compose.as_str()];
+        let stopped = self.project_command(&stop).await;
+        let Err(error @ ComposeError::Command { .. }) = &stopped else {
+            return stopped;
+        };
+        if self.compose_file.is_none() || self.is_defined().await {
+            return stopped;
+        }
+        if self.by_project_name().project_command(&stop).await.is_err() {
+            return stopped;
+        }
+        eprintln!(
+            "stopped the container of service {} by its project name alone, any pre_stop hook of the service did not \
+             run: {}",
+            self.service,
+            printable::line(&error.to_string())
+        );
+        Ok(())
+    }
+
+    /// Whether `docker compose` finds the service in the compose file. Asked with `ps`, which reads the file as `stop`
+    /// does, where `config` also refuses one `stop` accepts, such as one whose `env_file` is missing.
+    async fn is_defined(&self) -> bool {
+        self.project_output(&["ps", "--quiet", &self.compose])
+            .await
+            .is_ok_and(|output| output.status.success())
+    }
+
+    /// The same commands without the declared compose file, for those that find the container by its project name
+    /// alone: `docker compose` then reads no file, whatever became of it since the container started.
+    fn by_project_name(&self) -> Self {
+        Self {
+            compose_file: None,
+            ..self.clone()
+        }
     }
 
     async fn project_command(&self, args: &[&str]) -> Result<(), ComposeError> {
@@ -2062,6 +2101,10 @@ impl Docker {
     /// Runs `docker compose` with the arguments in the project directory, on the declared compose file when there is
     /// one, in the environment the compose file interpolates. The program is looked up on the `PATH` of that
     /// environment, which is the caller's.
+    ///
+    /// Once the project name is known, the `COMPOSE_PROJECT_NAME` of that environment is left out: when it cannot read
+    /// the file, `docker compose` acts on the project this variable names rather than on the one of `--project-name`,
+    /// which may be the container of another Worktree. The file still interpolates the variable, as the project name.
     async fn output(&self, args: &[&str]) -> std::io::Result<Output> {
         // The Isolated container of a Worktree removed without `procly down` is still found by its project name, with
         // no compose file to read.
@@ -2075,13 +2118,19 @@ impl Docker {
             (Path::new("/"), None)
         };
         let file = file.map(|file| [OsStr::new("--file"), file.as_os_str()]);
+        let project_name = |name: &str| name == "COMPOSE_PROJECT_NAME" && !self.project.is_empty();
         Command::from(spawn::command("docker"))
             .arg("compose")
             .args(file.iter().flatten())
             .args(args)
             .current_dir(dir)
             .env_clear()
-            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .envs(
+                self.env
+                    .iter()
+                    .filter(|(name, _)| !project_name(name))
+                    .map(|(name, value)| (name, value)),
+            )
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()

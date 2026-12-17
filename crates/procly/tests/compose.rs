@@ -1813,23 +1813,180 @@ fn docker_a_declared_compose_file_in_a_subdirectory_runs_its_service_from_up_to_
     assert!(fixture.project.volume_exists());
 }
 
+/// The compose file `settings.compose_file` declares in [`subdirectory_fixture`].
+const DECLARED_FILE: &str = "apps/api/docker-compose.yml";
+
+/// The fixture of [`subdirectory_fixture`] with `from` replaced by `to` in its declared compose file. Its project is
+/// driven from the root, which holds no compose file, so that what the test asks Docker never depends on that file.
+fn declared_fixture(from: &str, to: &str) -> Fixture {
+    let mut fixture = subdirectory_fixture();
+    common::replace_in(&fixture.main.join(DECLARED_FILE), from, to);
+    fixture.project.dir.clone_from(&fixture.main);
+    fixture
+}
+
+/// A container whose declared compose file requires `PCL_MARKER`, which only the shell of its `up` sets, under a Daemon
+/// that did not start it. The record of the container leaves the variable out, as anything of the caller that may be a
+/// secret, so `docker compose` cannot read the file any more.
+fn reattached_needing_a_variable() -> Fixture {
+    let fixture = declared_fixture("echo procly-logs-marker", "echo ${PCL_MARKER:?set by the shell of up}");
+    start_printing_the_marker(&fixture, &[("PCL_MARKER", "procly-logs-marker")]);
+    let record = std::fs::read_to_string(fixture.procly.state_dir().join("containers.json")).expect("read the record");
+    assert!(record.contains(&fixture.project.name), "{record}");
+    assert!(!record.contains("procly-logs-marker"), "{record}");
+    fixture.procly.stop_daemon();
+    fixture
+}
+
+/// Lets go of `db` from the Main worktree, the only one that needs it, and waits for its container to stop once its
+/// Grace period has passed.
+fn stops_after_its_grace_period(fixture: &Fixture) {
+    let down = fixture.procly.procly_in(&fixture.main, &["down", "db"]);
+    assert_success(&down);
+    assert_eq!(
+        stdout(&down),
+        "db released, it stops after 1m unless a Worktree needs it again\n"
+    );
+    assert!(fixture.project.is_running());
+    fixture.procly.advance_clock(Duration::from_secs(61));
+    common::eventually_within(
+        DOCKER_DEADLINE,
+        "the container to stop after the Grace period",
+        || !fixture.project.is_running(),
+        || fixture.procly.daemon_log(),
+    );
+}
+
+#[test]
+fn docker_the_grace_period_stops_a_reattached_container_whose_compose_file_needs_a_variable() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = reattached_needing_a_variable();
+
+    stops_after_its_grace_period(&fixture);
+
+    // Logged once the container has stopped.
+    eventually("the Daemon to log how it stopped the container", || {
+        fixture
+            .procly
+            .daemon_log()
+            .lines()
+            .any(|line| line.contains("service db") && line.contains("pre_stop hook") && line.contains("did not run"))
+    });
+}
+
+#[test]
+fn docker_eject_stops_a_reattached_container_whose_compose_file_needs_a_variable() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = reattached_needing_a_variable();
+
+    let ejected = fixture.procly.procly_in(&fixture.main, &["eject", "--repository"]);
+
+    assert_success(&ejected);
+    assert!(!fixture.project.is_running());
+}
+
+#[test]
+fn docker_up_reuses_a_reattached_container_whose_compose_file_needs_a_variable_the_caller_lacks() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = reattached_needing_a_variable();
+    let container = fixture.project.container();
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db reused db port {}\n", fixture.port));
+    assert_eq!(fixture.project.container(), container);
+}
+
+#[test]
+fn docker_a_container_whose_declared_compose_file_moved_stops_after_its_grace_period() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let mut fixture = subdirectory_fixture();
+    fixture.project.dir.clone_from(&fixture.main);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+
+    std::fs::rename(
+        fixture.main.join(DECLARED_FILE),
+        fixture.main.join("apps/api/compose.yaml"),
+    )
+    .expect("move the compose file");
+
+    stops_after_its_grace_period(&fixture);
+}
+
+#[test]
+fn docker_a_container_whose_service_was_renamed_in_its_compose_file_stops_after_its_grace_period() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let mut fixture = subdirectory_fixture();
+    fixture.project.dir.clone_from(&fixture.main);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+
+    common::replace_in(&fixture.main.join(DECLARED_FILE), "\n  db:\n", "\n  database:\n");
+
+    stops_after_its_grace_period(&fixture);
+}
+
+#[test]
+fn docker_stopping_a_container_runs_the_pre_stop_hook_of_its_declared_compose_file() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = declared_fixture(
+        "\n    init: true\n",
+        "\n    init: true\n    pre_stop:\n      - command: [\"touch\", \"/pre-stop-ran\"]\n",
+    );
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+
+    let ejected = fixture.procly.procly_in(&fixture.main, &["eject", "--repository"]);
+
+    assert_success(&ejected);
+    assert!(!fixture.project.is_running());
+    let written = Command::new("docker")
+        .args(["cp", &format!("{}:/pre-stop-ran", fixture.project.container())])
+        .arg(fixture.main.join("pre-stop-ran"))
+        .output()
+        .expect("docker runs");
+    assert_success(&written);
+}
+
+#[test]
+fn docker_a_pre_stop_hook_that_fails_keeps_the_container_running() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = declared_fixture(
+        "\n    init: true\n",
+        "\n    init: true\n    env_file: [db.env]\n    pre_stop:\n      - command: [\"false\"]\n",
+    );
+    let env_file = fixture.main.join("apps/api/db.env");
+    std::fs::write(&env_file, "A=1\n").expect("write the env file");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    // `docker compose stop` still reads the compose file without it, unlike `docker compose config`.
+    std::fs::remove_file(env_file).expect("remove the env file");
+
+    let ejected = fixture.procly.procly_in(&fixture.main, &["eject", "--repository"]);
+
+    assert_eq!(ejected.status.code(), Some(125), "{}", stdout(&ejected));
+    assert!(stderr(&ejected).contains("hook"), "{}", stderr(&ejected));
+    assert!(fixture.project.is_running());
+}
+
 #[test]
 fn docker_logs_of_a_reattached_container_need_no_variable_of_the_declared_compose_file() {
     let Some(_docker) = require_docker() else {
         return;
     };
-    let mut fixture = subdirectory_fixture();
-    let file = fixture.project.dir.join("docker-compose.yml");
-    let text = std::fs::read_to_string(&file).expect("read the compose file");
-    let needing = text.replace("echo procly-logs-marker", "echo ${PCL_MARKER:?set by the shell of up}");
-    assert_ne!(needing, text);
-    std::fs::write(&file, needing).expect("write the compose file");
-    // No compose file there, so the cleanup needs no variable either.
-    fixture.project.dir.clone_from(&fixture.main);
-    start_printing_the_marker(&fixture, &[("PCL_MARKER", "procly-logs-marker")]);
-
-    // The record of the container leaves `PCL_MARKER` out, as anything of the caller that may be a secret.
-    fixture.procly.stop_daemon();
+    let fixture = reattached_needing_a_variable();
 
     assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[], &["logs", "db"]));
 }
