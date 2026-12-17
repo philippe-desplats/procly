@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use super::clock::Clock;
 use super::cpu::groups_cpu;
@@ -20,6 +21,7 @@ use super::mismatch::{Expectation, REPORT_GRACE};
 use super::output_file::{self, OutputFiles, Tail};
 use super::process_group::{self, Pid, Tree, kill_tree, stop_detached, stop_tree};
 use super::record::{ServiceRecord, ServiceRecords};
+use super::tls;
 use crate::config::RestartPolicy;
 use crate::output::{self, Follow, OutputBuffer};
 use crate::protocol::{self, ServiceEnd, ServiceStatus, StartOutcome, StopSignal};
@@ -147,6 +149,9 @@ pub(crate) struct Service {
     stop: watch::Sender<Option<ServiceEnd>>,
     /// The stop signal its tree did not stop on, set before its end is told when the tree was killed at the stop timeout.
     unheeded: OnceLock<StopSignal>,
+    /// Whether each port it was asked about answers TLS, so that a server is greeted once, see [`tls`]. Held while a
+    /// port is greeted.
+    answers_tls: tokio::sync::Mutex<BTreeMap<u16, bool>>,
     /// The processes of the current run: the leader and everything it started, in whatever process group.
     tree: Tree,
     /// What a Service kept without a process list still has to show once the processes can be listed. `None` for a
@@ -511,6 +516,7 @@ impl Services {
             state: watch::Sender::new(ServiceState::Healthy),
             stop: watch::Sender::new(None),
             unheeded: OnceLock::new(),
+            answers_tls: tokio::sync::Mutex::default(),
             tree,
             unproven: tokio::sync::Mutex::new(doubt.map(|port| Unproven {
                 label: format!("service {} of {}", record.service, record.worktree.path.display()),
@@ -545,6 +551,7 @@ impl Services {
             state: watch::Sender::new(ServiceState::Ended(end)),
             stop: watch::Sender::new(None),
             unheeded: OnceLock::new(),
+            answers_tls: tokio::sync::Mutex::default(),
             tree: Tree::default(),
             unproven: tokio::sync::Mutex::default(),
         });
@@ -613,6 +620,26 @@ impl Service {
                 unreachable!("wait_for returned on a state that is neither Healthy nor Ended")
             }
         }
+    }
+
+    /// The ones among `ports`, which the Service listens on, that answer TLS. Each port is greeted once for the life
+    /// of the Service, and the ones not greeted yet all at the same time. A port nothing listens on yet is asked again
+    /// the next time.
+    pub(crate) async fn tls_ports(&self, ports: BTreeSet<u16>) -> BTreeSet<u16> {
+        let mut known = self.answers_tls.lock().await;
+        let mut greeted = JoinSet::new();
+        for port in ports.iter().copied().filter(|port| !known.contains_key(port)) {
+            greeted.spawn(async move { (port, tls::answers_tls(port).await) });
+        }
+        while let Some(answer) = greeted.join_next().await {
+            if let Ok((port, Some(answers))) = answer {
+                known.insert(port, answers);
+            }
+        }
+        ports
+            .into_iter()
+            .filter(|port| known.get(port) == Some(&true))
+            .collect()
     }
 
     /// Waits until the Service has ended and its tree is gone.
@@ -727,6 +754,7 @@ fn spawn(
         state: watch::Sender::new(ServiceState::Starting),
         stop: watch::Sender::new(None),
         unheeded: OnceLock::new(),
+        answers_tls: tokio::sync::Mutex::default(),
         tree,
         unproven: tokio::sync::Mutex::default(),
     });
@@ -1473,6 +1501,7 @@ mod tests {
             state: watch::Sender::new(state),
             stop: watch::Sender::new(None),
             unheeded: OnceLock::new(),
+            answers_tls: tokio::sync::Mutex::default(),
             tree: Tree::default(),
             unproven: tokio::sync::Mutex::default(),
         })
