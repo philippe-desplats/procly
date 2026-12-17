@@ -206,6 +206,10 @@ pub enum Response {
     Down {
         stopped: Vec<String>,
         released: Vec<Released>,
+        /// The ones among `stopped` that only the `SIGKILL` of the stop timeout ended. Left out when empty, and in the
+        /// answer of a Daemon older than the key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        killed: Vec<Killed>,
     },
     /// The Worktree is prepared.
     WorktreeInit(InitReport),
@@ -598,6 +602,36 @@ pub struct UpService {
     /// out when empty: for any other Service, and in the answer of a Daemon older than the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<UpService>,
+}
+
+/// The signal that asks the processes of a Service to stop, before the `SIGKILL` of the stop timeout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "UPPERCASE")]
+pub enum StopSignal {
+    #[default]
+    Sigterm,
+    Sigint,
+}
+
+impl std::fmt::Display for StopSignal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Sigterm => "SIGTERM",
+            Self::Sigint => "SIGINT",
+        })
+    }
+}
+
+/// A Service that did not stop on its stop signal and was killed at the stop timeout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Killed {
+    pub service: String,
+    /// The signal it did not stop on.
+    pub signal: StopSignal,
+    /// How long it was given to stop.
+    pub timeout_ms: u64,
 }
 
 /// A Compose service a Worktree let go of, whose container keeps running while another Worktree needs it.

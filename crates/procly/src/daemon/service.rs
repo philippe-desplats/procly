@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -22,7 +22,7 @@ use super::process_group::{self, Pid, Tree, kill_tree, stop_detached, stop_tree}
 use super::record::{ServiceRecord, ServiceRecords};
 use crate::config::RestartPolicy;
 use crate::output::{self, Follow, OutputBuffer};
-use crate::protocol::{self, ServiceEnd, ServiceStatus, StartOutcome};
+use crate::protocol::{self, ServiceEnd, ServiceStatus, StartOutcome, StopSignal};
 use crate::topology::Topology;
 
 /// How long the health check waits between 2 probes.
@@ -95,6 +95,8 @@ pub(crate) struct ServiceSpec {
     pub(crate) ports: Expectation,
     /// The Services it covers when it is a Group, whose Leases it holds.
     pub(crate) covers: Vec<String>,
+    /// The signal that stops it.
+    pub(crate) stop_signal: StopSignal,
 }
 
 /// How a Service relates to the Groups of its Worktree when it is started.
@@ -143,6 +145,8 @@ pub(crate) struct Service {
     state: watch::Sender<ServiceState>,
     /// Set once to ask the task watching the process to stop its tree, with the end to report once it is gone.
     stop: watch::Sender<Option<ServiceEnd>>,
+    /// The stop signal its tree did not stop on, set before its end is told when the tree was killed at the stop timeout.
+    unheeded: OnceLock<StopSignal>,
     /// The processes of the current run: the leader and everything it started, in whatever process group.
     tree: Tree,
     /// What a Service kept without a process list still has to show once the processes can be listed. `None` for a
@@ -506,6 +510,7 @@ impl Services {
             output,
             state: watch::Sender::new(ServiceState::Healthy),
             stop: watch::Sender::new(None),
+            unheeded: OnceLock::new(),
             tree,
             unproven: tokio::sync::Mutex::new(doubt.map(|port| Unproven {
                 label: format!("service {} of {}", record.service, record.worktree.path.display()),
@@ -539,6 +544,7 @@ impl Services {
             output: Arc::new(Mutex::new(OutputBuffer::new(output::CAPACITY))),
             state: watch::Sender::new(ServiceState::Ended(end)),
             stop: watch::Sender::new(None),
+            unheeded: OnceLock::new(),
             tree: Tree::default(),
             unproven: tokio::sync::Mutex::default(),
         });
@@ -664,6 +670,17 @@ impl Service {
         !matches!(*self.state.borrow(), ServiceState::Ended(_))
     }
 
+    /// The stop signal the Service did not stop on, when it was killed at the stop timeout.
+    pub(crate) fn unheeded_signal(&self) -> Option<StopSignal> {
+        self.unheeded.get().copied()
+    }
+
+    /// Logs and keeps that the Service `label` was killed at the stop timeout.
+    fn note_killed(&self, label: &str, signal: StopSignal) {
+        process_group::log_killed(label, signal);
+        let _ = self.unheeded.set(signal);
+    }
+
     fn is_stopping(&self) -> bool {
         self.stop.borrow().is_some()
     }
@@ -709,6 +726,7 @@ fn spawn(
         output,
         state: watch::Sender::new(ServiceState::Starting),
         stop: watch::Sender::new(None),
+        unheeded: OnceLock::new(),
         tree,
         unproven: tokio::sync::Mutex::default(),
     });
@@ -732,6 +750,7 @@ fn record_of(spec: &ServiceSpec, output: &Path) -> ServiceRecord {
             .idle
             .map(|idle| u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)),
         output: Some(output.to_owned()),
+        stop_signal: spec.stop_signal,
     }
 }
 
@@ -876,6 +895,7 @@ async fn supervise(
     outputs: OutputFiles,
     first: Process,
 ) {
+    let label = format!("service {} of {}", spec.name, spec.worktree.display());
     let mut stop = service.stop.subscribe();
     let mut process = first;
     let mut ever_healthy = false;
@@ -886,7 +906,7 @@ async fn supervise(
         let monitor = tokio::spawn(monitor(
             Arc::clone(&service),
             Watch {
-                label: format!("service {} of {}", spec.name, spec.worktree.display()),
+                label: label.clone(),
                 health: spec.health.clone(),
                 health_timeout: spec.health_timeout,
                 lease_ports: spec.lease_ports.clone(),
@@ -906,7 +926,10 @@ async fn supervise(
         let healthy = *service.state.borrow() == ServiceState::Healthy;
         ever_healthy |= healthy;
         if !exited_by_itself {
-            stop_tree(process.child.as_mut(), process.pgid, &service.tree).await;
+            let signal = spec.stop_signal;
+            if stop_tree(process.child.as_mut(), process.pgid, &service.tree, signal).await {
+                service.note_killed(&label, signal);
+            }
         }
         // Processes of the tree still running once the leader has ended would keep holding the port.
         let status = reap_once_decided(process.child.as_mut(), &service.tree).await;
@@ -1047,7 +1070,9 @@ async fn supervise_reattached(
         idle.abort();
     }
     let end = if stopped {
-        stop_detached(&service.tree).await;
+        if stop_detached(&service.tree, record.stop_signal).await {
+            service.note_killed(&label, record.stop_signal);
+        }
         stop.borrow()
             .clone()
             .expect("the tree is stopped only once a stop was requested")
@@ -1447,6 +1472,7 @@ mod tests {
             output: Arc::new(Mutex::new(OutputBuffer::new(output::CAPACITY))),
             state: watch::Sender::new(state),
             stop: watch::Sender::new(None),
+            unheeded: OnceLock::new(),
             tree: Tree::default(),
             unproven: tokio::sync::Mutex::default(),
         })

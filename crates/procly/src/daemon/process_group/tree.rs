@@ -17,8 +17,9 @@ use process_wrap::tokio::ChildWrapper;
 
 use super::{
     GONE_POLL, KILL_ATTEMPTS, Pid, STOP_TIMEOUT, group_exists, is_alive, kill_group, normalized, own_group,
-    signal_group,
+    signal_group, system_signal,
 };
+use crate::protocol::StopSignal;
 
 /// How many times in a row the group of a leader the Daemon holds is sent `SIGKILL` when the processes cannot be listed,
 /// so that a member forked while the first signal was in flight goes too.
@@ -415,7 +416,10 @@ impl Tree {
     /// except the group of a leader that still runs with the start it was seen with, or that the Daemon holds. The
     /// leader the Daemon holds keeps its group from ever looking empty, which is what [`kill_group`] waits for, and
     /// the Daemon must not reap it to find out, so the group is signalled [`BLIND_KILLS`] times in a row instead.
-    pub(in crate::daemon) fn kill(&self) {
+    ///
+    /// Reports whether something was left to kill, `false` when that cannot be told.
+    pub(in crate::daemon) fn kill(&self) -> bool {
+        let mut killed = false;
         for _ in 0..KILL_ATTEMPTS {
             if !self.refresh_now() {
                 // After a normal stop the group of the leader is empty already, and nothing is killed or said.
@@ -434,20 +438,23 @@ impl Tree {
                     } else {
                         eprintln!("cannot read the process list, only the process group of the leader is killed");
                         kill_group(leader);
+                        killed = true;
                     }
                 }
-                return;
+                return killed;
             }
             let groups = self.groups();
             if groups.is_empty() {
-                return;
+                return killed;
             }
+            killed = true;
             for group in groups {
                 signal_group(group, Signal::SIGKILL);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         eprintln!("the tree of a service still has members after {KILL_ATTEMPTS} SIGKILL");
+        killed
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -458,9 +465,9 @@ impl Tree {
 }
 
 /// Sends `SIGKILL` to the whole tree from a blocking thread, see [`Tree::kill`].
-pub(in crate::daemon) async fn kill_tree(tree: &Tree) {
+pub(in crate::daemon) async fn kill_tree(tree: &Tree) -> bool {
     let tree = tree.clone();
-    let _ = tokio::task::spawn_blocking(move || tree.kill()).await;
+    tokio::task::spawn_blocking(move || tree.kill()).await.unwrap_or(false)
 }
 
 /// Returns once no process of `tree` runs. Between 2 readings of the system, which cost a full listing of the processes,
@@ -486,30 +493,35 @@ async fn gone(tree: &Tree) {
 
 /// Asks the groups of the tree that the leader does not lead to stop, from a blocking thread, and reports `false` when the
 /// processes could not be listed.
-async fn terminate_others(tree: &Tree) -> bool {
+async fn stop_others(tree: &Tree, signal: StopSignal) -> bool {
     let tree = tree.clone();
     // The runtime shutting down is not a failure to list.
-    tokio::task::spawn_blocking(move || tree.signal_other_groups(Signal::SIGTERM))
+    tokio::task::spawn_blocking(move || tree.signal_other_groups(system_signal(signal)))
         .await
         .unwrap_or(true)
 }
 
-/// Stops the tree of a Service whose leader is a child of the Daemon: `SIGTERM` to the group of the leader, then, once
+/// Stops the tree of a Service whose leader is a child of the Daemon: `signal` to the group of the leader, then, once
 /// the leader has ended, to the groups of the rest of the tree, which a tool such as turbo keeps its tasks in. It waits
 /// until the whole tree is gone, and sends `SIGKILL` to every group of the tree that still has a process once the stop
-/// timeout has passed.
+/// timeout has passed. Reports whether something was left to kill then.
 ///
 /// The leader ending is not the end of the tree: turbo outlives the `bun run dev` that started it by a few tens of
 /// milliseconds, the time it needs to stop the tasks. The ended leader is not reaped here, so that its pid, and with it
 /// the id of its session, stay its own while the tree is looked for, and a child that a task started as it was asked to
 /// stop is found: the caller reaps it once the tree is gone.
-pub(in crate::daemon) async fn stop_tree(child: &mut dyn ChildWrapper, leader: Pid, tree: &Tree) {
-    if let Err(error) = child.signal(Signal::SIGTERM as i32) {
-        eprintln!("cannot send SIGTERM to process group {:?}: {error}", child.id());
+pub(in crate::daemon) async fn stop_tree(
+    child: &mut dyn ChildWrapper,
+    leader: Pid,
+    tree: &Tree,
+    signal: StopSignal,
+) -> bool {
+    if let Err(error) = child.signal(system_signal(signal) as i32) {
+        eprintln!("cannot send {signal} to process group {:?}: {error}", child.id());
     }
     let drained = tokio::time::timeout(STOP_TIMEOUT, async {
         super::ended(leader).await;
-        if !terminate_others(tree).await {
+        if !stop_others(tree, signal).await {
             // The processes cannot be listed, so there is nothing to wait for: the members of the group of the leader,
             // which was asked to stop with it, cannot be seen going, and the ended leader the Daemon holds keeps the
             // group from ever looking empty. The caller kills what is left of it.
@@ -522,35 +534,37 @@ pub(in crate::daemon) async fn stop_tree(child: &mut dyn ChildWrapper, leader: P
         gone(tree).await;
     })
     .await;
+    let mut killed = false;
     if drained.is_err() {
         // Only a leader that has not ended is certainly its group's to kill: the group of one that has is the tree's, from
         // a listing.
-        if super::is_running_child(leader)
-            && let Err(error) = child.start_kill()
-        {
-            eprintln!("cannot kill process group {:?}: {error}", child.id());
+        if super::is_running_child(leader) {
+            killed = true;
+            if let Err(error) = child.start_kill() {
+                eprintln!("cannot kill process group {:?}: {error}", child.id());
+            }
         }
-        kill_tree(tree).await;
+        killed |= kill_tree(tree).await;
     }
+    killed
 }
 
 /// Stops the tree of a Service whose leader is no child of the Daemon, so that it cannot be waited for: the same
-/// sequence as [`stop_tree`], and returns once the tree is gone.
-pub(in crate::daemon) async fn stop_detached(tree: &Tree) {
+/// sequence and the same report as [`stop_tree`], and returns once the tree is gone.
+pub(in crate::daemon) async fn stop_detached(tree: &Tree, signal: StopSignal) -> bool {
     let leader_group = tree.clone();
-    let _ = tokio::task::spawn_blocking(move || leader_group.signal_leader_group(Signal::SIGTERM)).await;
+    let _ = tokio::task::spawn_blocking(move || leader_group.signal_leader_group(system_signal(signal))).await;
     let drained = tokio::time::timeout(STOP_TIMEOUT, async {
         while tree.leader().is_some_and(is_alive) {
             tokio::time::sleep(GONE_POLL).await;
         }
-        terminate_others(tree).await;
+        stop_others(tree, signal).await;
         gone(tree).await;
     })
     .await;
-    if drained.is_err() {
-        eprintln!("the tree of a service did not stop within {STOP_TIMEOUT:?}, it is killed");
-    }
-    kill_tree(tree).await;
+    // A tree that went in time may have left its leader as a zombie nobody reaps, which the listing leaves out.
+    let killed = kill_tree(tree).await;
+    killed && drained.is_err()
 }
 
 /// The processes of the system, as of the last reading if it is younger than `age`.

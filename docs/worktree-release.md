@@ -18,7 +18,7 @@ Logical resource app__app_feature of db (postgres) kept, `procly gc --repository
 
 ## What it does
 
-1. It stops every Service and every running Job of the Worktree with their whole process trees, `SIGTERM` to each process group, then `SIGKILL` once the stop timeout has passed.
+1. It stops every Service and every running Job of the Worktree with their whole process trees, `SIGTERM` to each process group, or the [`stop_signal`](configuration.md#how-a-service-is-stopped) of a Service that sets one, then `SIGKILL` once the stop timeout has passed.
 2. It lets go of the Compose services of the Worktree as `procly down` does: a Shared or Logical container keeps running while another Worktree needs it, then stops after its Grace period. The Isolated container of the Worktree stops at once and is printed as `<service> stopped`, kept with its volumes, see [Isolated mode](configuration.md#isolated-mode).
 3. It forgets every Job and Service of the Worktree that has ended, the ones it has just stopped included, so that `procly wait`, `procly logs` and `procly status` no longer know them: `status` lists a declared one as [`stopped`](json.md#services-that-never-ran) again, like a Service that never ran.
 4. It releases the Leases of the Worktree, so that the next Worktree can be granted their ports at once, without waiting for them to expire. With `portless = true`, it removes their [Portless alias](configuration.md#portless-aliases) too.

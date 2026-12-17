@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 use toml::{Table, Value};
 
 use crate::ports::Range;
+use crate::protocol::StopSignal;
 
 /// The versioned configuration at the root of a Worktree.
 pub(crate) const VERSIONED_FILE: &str = "procly.toml";
@@ -310,6 +311,9 @@ pub(crate) struct ServiceConfig {
     pub(crate) restart: RestartConfig,
     #[serde(default)]
     pub(crate) idle: IdleConfig,
+    /// The signal that stops a Process service or a Group, `SIGTERM` when it sets none.
+    #[serde(default)]
+    pub(crate) stop_signal: Option<StopSignal>,
 }
 
 /// One Port name of a Service: its declared port alone, as in `http = 3000`, or a table, as in
@@ -742,6 +746,9 @@ impl ServiceConfig {
                 let idle = &self.idle;
                 if idle.stop.is_some() || idle.timeout.is_some() {
                     return Err(wrong_key("idle", "a Compose service", "a Process service"));
+                }
+                if self.stop_signal.is_some() {
+                    return Err(wrong_key("stop_signal", "a Compose service", "a Process service"));
                 }
                 if let Some((port_name, _)) = self.ports.iter().find(|(_, port)| port.foreign) {
                     return Err(ConfigError::ForeignComposePort {
@@ -1481,6 +1488,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_signal_is_sigterm_or_sigint_and_nothing_else() {
+        let signal = |text: &str| service(text).stop_signal;
+        assert_eq!(signal("run = 'x'\n"), None);
+        assert_eq!(StopSignal::default(), StopSignal::Sigterm);
+        assert_eq!(
+            signal("run = 'x'\nstop_signal = 'SIGTERM'\n"),
+            Some(StopSignal::Sigterm)
+        );
+        assert_eq!(signal("run = 'x'\nstop_signal = 'SIGINT'\n"), Some(StopSignal::Sigint));
+
+        for other in ["SIGKILL", "SIGHUP", "INT", "sigint", "2"] {
+            let error = Value::Table(table(&format!("[services.web]\nrun = 'x'\nstop_signal = '{other}'\n")))
+                .try_into::<Config>()
+                .expect_err(other)
+                .to_string();
+            assert!(error.contains("SIGTERM") && error.contains("SIGINT"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_compose_service_refuses_the_keys_of_a_process_and_the_other_way_round() {
         let key = |text: &str, name: &str| match service(text).kind(name) {
             Err(ConfigError::KeyOfOtherKind { key, .. }) => key,
@@ -1488,6 +1515,7 @@ mod tests {
         };
         assert_eq!(key("compose = 'db'\nrestart = { attempts = 1 }\n", "db"), "restart");
         assert_eq!(key("compose = 'db'\nidle = { stop = false }\n", "db"), "idle");
+        assert_eq!(key("compose = 'db'\nstop_signal = 'SIGINT'\n", "db"), "stop_signal");
         assert_eq!(key("run = 'x'\ngrace_period = '1m'\n", "web"), "grace_period");
     }
 

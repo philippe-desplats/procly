@@ -112,7 +112,9 @@ async fn judge(record: &ServiceRecord) -> Verdict {
                 }
                 return Verdict::Reattach { tree, doubt: unknown };
             };
-            process_group::stop_detached(&tree).await;
+            if process_group::stop_detached(&tree, record.stop_signal).await {
+                process_group::log_killed(&label, record.stop_signal);
+            }
             eprintln!(
                 "{label} still ran after a restart of the Daemon but no longer listened on its Lease, port {port}, its \
                  process group was stopped"
@@ -130,7 +132,9 @@ async fn judge(record: &ServiceRecord) -> Verdict {
                 .ok()
                 .flatten()
                 .and_then(|listening| listening.into_iter().find(|port| lease_ports.contains(port)));
-            process_group::stop_group(pgid).await;
+            if process_group::stop_group(pgid, record.stop_signal).await {
+                process_group::log_killed(&label, record.stop_signal);
+            }
             let holding = held
                 .map(|port| format!(" held port {port} of its Lease and"))
                 .unwrap_or_default();
