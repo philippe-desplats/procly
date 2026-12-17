@@ -39,8 +39,8 @@ use procly_client::{protocol, spawn, state_dir};
 use crate::ansi::Sequences;
 use crate::protocol::{
     BlockOutcome, BlockReport, CheckStatus, Conflict, EjectReport, ErrorKind, Held, HooksOutcome, InitReport, JobEnd,
-    KeptBecause, KeptLease, LeaseHeld, Occupant, ReleaseReport, Released, Request, Response, ServiceEnd, Spared,
-    StartOutcome, Stopped, UpService, Written,
+    KeptBecause, KeptLease, Killed, LeaseHeld, Occupant, ReleaseReport, Released, Request, Response, ServiceEnd,
+    Spared, StartOutcome, StopSignal, Stopped, UpService, Written,
 };
 use crate::state_dir::StateDir;
 
@@ -1130,15 +1130,24 @@ fn down(state: &StateDir, service: Option<String>, json: bool) -> anyhow::Result
         cwd,
     };
     match client::send(state, &request)? {
-        Response::Down { stopped, released } if json => {
+        Response::Down {
+            stopped,
+            released,
+            killed,
+        } if json => {
             json::print(&json::Down {
                 service: service.as_deref(),
                 stopped: &stopped,
                 released: &released,
+                killed: killed.iter().map(|killed| killed.service.as_str()).collect(),
             })?;
             Ok(ExitCode::SUCCESS)
         }
-        Response::Down { stopped, released } => {
+        Response::Down {
+            stopped,
+            released,
+            killed,
+        } => {
             match service {
                 Some(service) if stopped.is_empty() && released.is_empty() => println!("{service} not running"),
                 None if stopped.is_empty() && released.is_empty() => println!("no services running"),
@@ -1151,10 +1160,29 @@ fn down(state: &StateDir, service: Option<String>, json: bool) -> anyhow::Result
                     }
                 }
             }
+            for killed in &killed {
+                eprintln!("procly: {}", killed_line(killed));
+            }
             Ok(ExitCode::SUCCESS)
         }
         other => unexpected(other),
     }
+}
+
+/// Why the stop of a Service took the whole stop timeout, with the key that may end the wait for one `SIGTERM` did not
+/// stop.
+fn killed_line(killed: &Killed) -> String {
+    let Killed {
+        service,
+        signal,
+        timeout_ms,
+    } = killed;
+    let timeout = duration::format(Duration::from_millis(*timeout_ms));
+    let advice = match signal {
+        StopSignal::Sigterm => ", if Ctrl-C stops it, set stop_signal = \"SIGINT\" on it in procly.toml",
+        StopSignal::Sigint => "",
+    };
+    format!("{service} did not stop on {signal} within {timeout} and was killed{advice}")
 }
 
 /// Runs `unit install`, `unit inspect` or `unit remove`, without asking the Daemon, which the unit starts.

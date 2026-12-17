@@ -106,6 +106,7 @@ mod tests {
             Response::Down {
                 stopped: vec!["web".to_owned()],
                 released: Vec::new(),
+                killed: Vec::new(),
             },
         );
 

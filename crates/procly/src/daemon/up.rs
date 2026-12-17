@@ -792,6 +792,7 @@ fn service_spec(
         topology: scope.topology.clone(),
         restart: scope.config.restart_policy(declared),
         idle: scope.config.idle_timeout(declared),
+        stop_signal: declared.stop_signal.unwrap_or_default(),
     })
 }
 

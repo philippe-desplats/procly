@@ -259,6 +259,8 @@ pub(crate) struct Down<'a> {
     pub(crate) service: Option<&'a str>,
     pub(crate) stopped: &'a [String],
     pub(crate) released: &'a [Released],
+    /// The Services among `stopped` that were killed at the stop timeout, by name.
+    pub(crate) killed: Vec<&'a str>,
 }
 
 /// What `worktree init` prints, told apart by `result`.

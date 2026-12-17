@@ -9,6 +9,7 @@ import type { HooksReport } from "./HooksReport";
 import type { InitReport } from "./InitReport";
 import type { InstallReport } from "./InstallReport";
 import type { JobEnd } from "./JobEnd";
+import type { Killed } from "./Killed";
 import type { ReleaseReport } from "./ReleaseReport";
 import type { Released } from "./Released";
 import type { ServiceEnd } from "./ServiceEnd";
@@ -54,7 +55,12 @@ output: string,
 /**
  * The Service that needs this one, when `up` was asked for that one instead.
  */
-needed_by: string | null, } | { "response": "env", variables: Array<[string, string]>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, } | { "response": "worktree_init" } & InitReport | { "response": "setup_progress", command: string, 
+needed_by: string | null, } | { "response": "env", variables: Array<[string, string]>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, 
+/**
+ * The ones among `stopped` that only the `SIGKILL` of the stop timeout ended. Left out when empty, and in the
+ * answer of a Daemon older than the key.
+ */
+killed?: Array<Killed>, } | { "response": "worktree_init" } & InitReport | { "response": "setup_progress", command: string, 
 /**
  * How long the command has run, in milliseconds.
  */

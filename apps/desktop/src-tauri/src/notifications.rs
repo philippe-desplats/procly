@@ -736,6 +736,7 @@ mod tests {
         let other = rig.presented(Answer::Response(Response::Down {
             stopped: Vec::new(),
             released: Vec::new(),
+            killed: Vec::new(),
         }));
         assert_eq!(rig.notifier.banners(&other, true), []);
 

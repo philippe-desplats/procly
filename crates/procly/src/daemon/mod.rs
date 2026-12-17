@@ -85,7 +85,7 @@ use self::retention::Retentions;
 use self::service::Services;
 use self::starting::Starting;
 use crate::config;
-use crate::protocol::{self, Released, Request, Response, StartOutcome};
+use crate::protocol::{self, Killed, Request, Response, StartOutcome};
 use crate::state_dir::StateDir;
 use crate::topology;
 
@@ -444,7 +444,7 @@ async fn dispatch(
         }
         Request::Down { service, cwd } => answer(
             down(Arc::clone(registry), service, cwd, peer).await.map_err(message),
-            |(stopped, released)| Response::Down { stopped, released },
+            std::convert::identity,
         ),
         Request::Status { cwd, all } => {
             let reporting = Arc::clone(registry);
@@ -505,13 +505,13 @@ fn start_job(
     Ok(jobs.start(&spec)?)
 }
 
-/// Stops the Services, logging who asked, and returns their names once their trees are gone.
+/// Stops the Services, logging who asked, and answers once their trees are gone, with the ones that had to be killed.
 async fn down(
     registry: Arc<Registry>,
     service: Option<String>,
     cwd: PathBuf,
     peer: Option<i32>,
-) -> anyhow::Result<(Vec<String>, Vec<Released>)> {
+) -> anyhow::Result<Response> {
     // Resolving the Topology runs git, and naming the requester runs ps.
     let (topology, who) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         Ok((topology_of(&cwd)?, requester::describe(peer, &cwd)))
@@ -567,8 +567,16 @@ async fn down(
         eprintln!("down {name} of {} requested by {who}", worktree.display());
     }
     let mut stopped = Vec::new();
+    let mut killed = Vec::new();
     for (name, service) in stopping {
         service.ended().await;
+        if let Some(signal) = service.unheeded_signal() {
+            killed.push(Killed {
+                service: name.clone(),
+                signal,
+                timeout_ms: u64::try_from(process_group::STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
         stopped.push(name);
     }
     for name in isolated {
@@ -578,7 +586,11 @@ async fn down(
     for released in &released {
         eprintln!("down {} of {} requested by {who}", released.service, worktree.display());
     }
-    Ok((stopped, released))
+    Ok(Response::Down {
+        stopped,
+        released,
+        killed,
+    })
 }
 
 /// The Repository and the Worktree holding `cwd`, which must be in a git Repository.

@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, StoreError};
+use crate::protocol::StopSignal;
 use crate::topology::{Topology, Worktree};
 
 /// The version of the format of the Service document, bumped when a field changes meaning or disappears.
@@ -42,6 +43,10 @@ pub(crate) struct ServiceRecord {
     /// Absent from a document written before output files existed, whose Services wrote to a pipe.
     #[serde(default)]
     pub(crate) output: Option<PathBuf>,
+    /// The signal that stops it, the one it was started with whatever the configuration says since. Absent from a
+    /// document written before the key existed, whose Services are stopped with `SIGTERM`.
+    #[serde(default)]
+    pub(crate) stop_signal: StopSignal,
 }
 
 impl ServiceRecord {

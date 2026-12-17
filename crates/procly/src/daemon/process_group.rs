@@ -18,10 +18,10 @@ pub(super) use nix::unistd::Pid;
 use process_wrap::tokio::{CommandWrap, ProcessSession};
 use tokio::task::JoinHandle;
 
-use crate::protocol::{JobEnd, ServiceEnd};
+use crate::protocol::{JobEnd, ServiceEnd, StopSignal};
 pub(super) use tree::{Tree, kill_tree, stop_detached, stop_tree};
 
-/// How long a stopped tree gets between `SIGTERM` and `SIGKILL`.
+/// How long a stopped tree gets between its stop signal and `SIGKILL`.
 pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the output of an ended Job or Service is still read, when a descendant that left its group keeps it
 /// open.
@@ -182,16 +182,33 @@ pub(super) fn group_exists(pgid: Pid) -> bool {
     !matches!(killpg(pgid, None), Err(Errno::ESRCH))
 }
 
-/// Stops a process group that is not a child of the Daemon, so that it cannot be waited for: `SIGTERM` to the whole
-/// group, then `SIGKILL` once [`STOP_TIMEOUT`] has passed with members left, and returns once it is empty.
-pub(super) async fn stop_group(pgid: Pid) {
-    signal_group(pgid, Signal::SIGTERM);
+/// The signal of the system `signal` stands for.
+fn system_signal(signal: StopSignal) -> Signal {
+    match signal {
+        StopSignal::Sigterm => Signal::SIGTERM,
+        StopSignal::Sigint => Signal::SIGINT,
+    }
+}
+
+/// Stops a process group that is not a child of the Daemon, so that it cannot be waited for: `signal` to the whole
+/// group, then `SIGKILL` once [`STOP_TIMEOUT`] has passed with members left, and returns once it is empty. Reports
+/// whether it was killed.
+pub(super) async fn stop_group(pgid: Pid, signal: StopSignal) -> bool {
+    signal_group(pgid, system_signal(signal));
     let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
     while group_exists(pgid) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(GONE_POLL).await;
     }
+    let timed_out = group_exists(pgid);
     // Sending signals sleeps between attempts, which must not park a runtime worker.
     let _ = tokio::task::spawn_blocking(move || kill_group(pgid)).await;
+    timed_out
+}
+
+/// Says in the Daemon log that the Service `label` was killed at the stop timeout, which nothing else tells from a stop
+/// that took its time.
+pub(super) fn log_killed(label: &str, signal: StopSignal) {
+    eprintln!("{label} did not stop on {signal} within {STOP_TIMEOUT:?}, it was killed");
 }
 
 /// The process group of the Daemon itself, whose members Procly never counts as Foreign processes.

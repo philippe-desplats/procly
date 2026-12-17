@@ -94,6 +94,7 @@ A Process service (`run`) or a Compose service (`compose`). The name is the one 
 | `env` | no | The Derived variables of the Service, see [Derived variables](#derived-variables). |
 | `needs` | no | The names of the Services to start first, such as `["db", "api"]`. See below. |
 | `covers` | no | The names of the Services this Process service covers, which makes it a Group. See [Groups](#groups). |
+| `stop_signal` | no | The signal that stops a Process service or a Group, `"SIGTERM"` (the default) or `"SIGINT"`. See [How a Service is stopped](#how-a-service-is-stopped). |
 
 ### `needs`
 
@@ -106,6 +107,31 @@ If a need does not become healthy, `up` stops there and exits with the code of t
 ### The directory of a Service
 
 The directory of a Process service is where the `cd` or `pushd` commands at the head of its `run` lead, read as the Guard reads them: a relative path from the root of the Worktree, or an absolute path inside the Worktree, symbolic links resolved. A `run` that starts with no `cd`, such as `bun run dev`, runs from the root of the Worktree. `run = "cd apps/web && bun run dev"` runs from `apps/web`. When `procly up` or `procly restart` starts the Service and a Foreign process listens from that directory, the answer warns of it, see [Foreign processes](daemon.md#foreign-processes). A `cd` that leads out of the Worktree, or to the home directory, gives the Service no directory and no warning. A Compose service and a Group have none. There is no key to declare it.
+
+### How a Service is stopped
+
+`procly down`, and everything else that stops a Process service or a Group, sends the stop signal of the Service to the process group of the process it started, then, once that process has ended, to the other process groups of the Service. No group gets it twice. What still runs after 5 s, the stop timeout, gets `SIGKILL`. A process that left the session of the Service with `setsid` is no longer part of it and survives, see [How it works](../README.md#how-it-works). `procly down` then says so on stderr, `down --json` lists the Service under [`killed`](json.md#down), and `daemon.log` names it whatever stopped it:
+
+```text
+procly: api did not stop on SIGTERM within 5s and was killed, if Ctrl-C stops it, set stop_signal = "SIGINT" on it in procly.toml
+```
+
+A stop takes those 5 s when a process ignores the signal or handles it without ending, or when one started while the Service stops, which may have missed the signal, does not end on its own.
+
+The dev server of AdonisJS 6 is one of those. On `SIGTERM`, `node ace serve --hmr` and `--watch` close the HTTP server, and their file watchers keep them running. `SIGINT`, which Ctrl-C sends, ends them in under 1 s:
+
+```toml
+[services.api]
+run = "node ace serve --hmr"
+ports = { http = 3333 }
+stop_signal = "SIGINT"
+```
+
+- With `SIGINT`, the server ends as it does on Ctrl-C, without the `terminate` hooks AdonisJS runs on `SIGTERM`. Keep `SIGTERM` for a Service that cleans up on it.
+- `/bin/sh` has a command started with `&` ignore `SIGINT`. Unless it handles the signal itself, as Node.js does, such a command in `run` is only ended by the `SIGKILL` of the stop timeout when `stop_signal` is `"SIGINT"`.
+- A Service keeps the signal it was started with until it stops, after a restart of the Daemon too: a changed `stop_signal` takes effect on the next start.
+- A Group is stopped with its own `stop_signal`. The one of a Service it covers counts only when that Service runs on its own.
+- A Compose service refuses the key, its compose file has a `stop_signal` of its own.
 
 ## Groups
 
@@ -218,7 +244,7 @@ services:
 | `isolation` | `settings.isolation`, else Logical with a `driver` | `"shared"`, `"logical"` or `"isolated"`, see [Isolation mode](#isolation-mode). `"logical"` needs a `driver`. |
 | `retention` | `"keep"` | The Retention policy of an Isolated container, what happens to it and its volumes once its Worktree is removed: `"keep"`, `"delete"` or a duration such as `"7d"`, see [Retention policy](#retention-policy). An error on a Shared or Logical Service. |
 
-`restart` and `idle` are for Process services and are errors on a Compose service. `needs` and `health` work as they do for a Process service, `up` waits until the container runs, or is healthy when the compose file defines a health check, and then until the health check of Procly passes.
+`restart`, `idle` and `stop_signal` are for Process services and are errors on a Compose service. `needs` and `health` work as they do for a Process service, `up` waits until the container runs, or is healthy when the compose file defines a health check, and then until the health check of Procly passes.
 
 The container is in Shared mode when the Service sets no `driver`, and in Logical mode when it does unless `isolation` says otherwise, see [Isolation mode](#isolation-mode) and [Logical resources and Drivers](#logical-resources-and-drivers). In both, one container serves every Worktree of the Repository, from the compose file of the Main worktree and under the compose project name that file gives. Its Leases are the ones of the Main worktree, so every Worktree reads the same ports, from `procly up` and from `procly env`. A Pinned branch never changes them, and they do not expire while the container runs, nor right after it stops. The Leases reach the compose file through the environment of `docker compose`: `PORT_<NAME>`, `PORT`, the Derived variables of the Service, `PROCLY` and `PROCLY_SERVICE`. The compose file must publish each Lease, which Procly checks with `docker compose config`, and `procly up` fails with 125 naming the variables the compose file may interpolate when it does not. A Service set to `isolation = "isolated"` runs one container per Worktree instead, on the Leases of that Worktree, see [Isolated mode](#isolated-mode).
 

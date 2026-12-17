@@ -1,6 +1,6 @@
 # `SIGTERM` to a process group born during a stop
 
-Stopping a Service sends `SIGTERM` once to each process group of its tree: to the group of the leader, then, once the leader has ended, to the other groups a listing shows at that moment. A group that appears later gets no `SIGTERM`. It has until the stop timeout (5 s) to end on its own, then gets `SIGKILL` with whatever is left. Procly keeps it so.
+Stopping a Service sends its stop signal, `SIGTERM` unless it declares another, once to each process group of its tree: to the group of the leader, then, once the leader has ended, to the other groups a listing shows at that moment. A group that appears later does not get it. It has until the stop timeout (5 s) to end on its own, then gets `SIGKILL` with whatever is left. Procly keeps it so.
 
 ## What it looks like
 
@@ -23,7 +23,7 @@ No real dev server is known to start a process group as it stops. The case was f
 
 - Nothing of the tree survives the stop, a group born during it included, within the limits `docs/rules/processes.md` lists.
 - A child the leader itself starts in a new group just before it ends is in the listing taken then, so it does get the one `SIGTERM`.
-- A `down` that takes 5 s without saying why is a separate matter, tracked in #231.
+- A `down` that killed such a child at the stop timeout says so, since #231.
 
 ## Prior requests
 

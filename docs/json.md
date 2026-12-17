@@ -137,10 +137,10 @@ A Group asked to start over a Service it covers that runs on its own, see [Group
 
 ```console
 $ procly down --json
-{"schema_version":1,"service":null,"stopped":["api","web"],"released":[]}
+{"schema_version":1,"service":null,"stopped":["api","web"],"released":[],"killed":["api"]}
 ```
 
-`service` is the Service asked for, or `null` for all of them. `stopped` also lists the Isolated Compose services whose container of the Worktree was stopped. `released` lists the Shared and Logical Compose services the Worktree let go of, each with `service`, `others` (how many other Worktrees still need the container) and `grace_ms` (how long it keeps running once none does).
+`service` is the Service asked for, or `null` for all of them. `stopped` also lists the Isolated Compose services whose container of the Worktree was stopped. `released` lists the Shared and Logical Compose services the Worktree let go of, each with `service`, `others` (how many other Worktrees still need the container) and `grace_ms` (how long it keeps running once none does). `killed` lists the Services among `stopped` that did not stop on their signal and were killed after 5 s, see [How a Service is stopped](configuration.md#how-a-service-is-stopped), and is empty when there is none.
 
 ## `worktree release`
 
