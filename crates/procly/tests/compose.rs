@@ -28,6 +28,14 @@ fn compose_file(project: &str) -> String {
     )
 }
 
+/// The compose file of [`compose_file`], whose container prints a marker before it listens.
+fn talking_compose_file(project: &str) -> String {
+    compose_file(project).replace(
+        "command: [\"nc\", \"-lk\", \"-p\", \"80\", \"-e\", \"/bin/cat\"]",
+        "command: [\"sh\", \"-c\", \"echo procly-logs-marker; exec nc -lk -p 80 -e /bin/cat\"]",
+    )
+}
+
 /// The `procly.toml` of a Repository whose service `db` is the compose service `db`.
 fn config(port: u16, extra: &str) -> String {
     format!(
@@ -1567,10 +1575,7 @@ fn docker_logs_of_a_compose_service_prints_the_recent_output_of_its_container() 
         return;
     };
     let fixture = fixture("");
-    let talking = compose_file(&fixture.project.name).replace(
-        "command: [\"nc\", \"-lk\", \"-p\", \"80\", \"-e\", \"/bin/cat\"]",
-        "command: [\"sh\", \"-c\", \"echo procly-logs-marker; exec nc -lk -p 80 -e /bin/cat\"]",
-    );
+    let talking = talking_compose_file(&fixture.project.name);
     std::fs::write(fixture.main.join("compose.yaml"), talking).expect("write the compose file");
     assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
 
@@ -1591,6 +1596,135 @@ fn docker_logs_of_a_compose_service_prints_the_recent_output_of_its_container() 
     );
 }
 
+const COMPOSE_FILE: (&str, &str) = ("COMPOSE_FILE", "sub/compose.yaml");
+
+/// The fixture with its compose file in `sub/compose.yaml`, which only a `COMPOSE_FILE` of the caller names: no setting
+/// declares it. Its container prints a marker before it listens.
+fn fixture_of_a_caller_compose_file(extra: &str) -> Fixture {
+    let fixture = fixture(extra);
+    let talking = talking_compose_file(&fixture.project.name);
+    std::fs::remove_file(fixture.main.join("compose.yaml")).expect("remove the compose file of the root");
+    std::fs::create_dir(fixture.main.join("sub")).expect("create the directory of the compose file");
+    std::fs::write(fixture.main.join("sub/compose.yaml"), talking).expect("write the compose file");
+    fixture
+}
+
+/// Runs `procly` from `dir` with `env` on top of the environment of the test.
+fn procly_with(fixture: &Fixture, dir: &Path, env: &[(&str, &str)], args: &[&str]) -> std::process::Output {
+    fixture
+        .procly
+        .command()
+        .current_dir(dir)
+        .envs(env.iter().copied())
+        .args(args)
+        .output()
+        .expect("the procly binary runs")
+}
+
+/// Starts `db` from the Main worktree with `env`, and waits until Docker has delivered the marker of its container,
+/// which may come after the container listens.
+fn start_printing_the_marker(fixture: &Fixture, env: &[(&str, &str)]) {
+    let started = procly_with(fixture, &fixture.main, env, &["up", "db"]);
+    assert_success(&started);
+    assert_eq!(stdout(&started), format!("db started db port {}\n", fixture.port));
+    common::eventually_within(
+        DOCKER_DEADLINE,
+        "the container to print its marker",
+        || stdout(&procly_with(fixture, &fixture.main, env, &["logs", "db"])).contains("procly-logs-marker"),
+        || fixture.procly.daemon_log(),
+    );
+}
+
+/// Finds `db` running from a shell with `env`, which holds that environment as the one of its last `up`.
+fn reuse(fixture: &Fixture, env: &[(&str, &str)]) {
+    let reused = procly_with(fixture, &fixture.main, env, &["up", "db"]);
+    assert_success(&reused);
+    assert_eq!(stdout(&reused), format!("db reused db port {}\n", fixture.port));
+}
+
+fn assert_prints_the_marker(output: &std::process::Output) {
+    assert_success(output);
+    assert!(stdout(output).contains("procly-logs-marker"), "{}", stdout(output));
+}
+
+#[test]
+fn docker_logs_of_a_running_container_do_not_depend_on_the_compose_file_of_the_caller() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture_of_a_caller_compose_file("");
+    start_printing_the_marker(&fixture, &[COMPOSE_FILE]);
+
+    reuse(&fixture, &[]);
+
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[], &["logs", "db"]));
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[COMPOSE_FILE], &["logs", "db"]));
+    // The container serves every Worktree, this one never ran `up`.
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.other, &[], &["logs", "db"]));
+    // The next Daemon holds no environment, only the record of the container.
+    fixture.procly.stop_daemon();
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[], &["logs", "db"]));
+}
+
+#[test]
+fn docker_logs_of_a_running_container_are_read_under_the_project_name_it_started_with() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture_of_a_caller_compose_file("");
+    let own = Project {
+        name: format!("{}-own", fixture.project.name),
+        dir: fixture.main.clone(),
+    };
+    start_printing_the_marker(&fixture, &[COMPOSE_FILE, ("COMPOSE_PROJECT_NAME", &own.name)]);
+
+    reuse(&fixture, &[COMPOSE_FILE]);
+
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[COMPOSE_FILE], &["logs", "db"]));
+    let follow = procly_with(&fixture, &fixture.main, &[COMPOSE_FILE], &["logs", "--follow", "db"]);
+    assert_eq!(follow.status.code(), Some(125), "{}", stderr(&follow));
+    let message = stderr(&follow);
+    let command = message.split('`').nth(1).expect("the message names a command");
+    assert!(
+        command.contains(&format!("--project-name {} logs -f db", own.name)),
+        "{command}"
+    );
+    // As pasted in another shell, without following, which never ends.
+    let pasted = Command::new("sh")
+        .args(["-c", &command.replace(" logs -f ", " logs ")])
+        .env_remove("COMPOSE_FILE")
+        .env_remove("COMPOSE_PROJECT_NAME")
+        .output()
+        .expect("sh runs");
+    assert_prints_the_marker(&pasted);
+}
+
+#[test]
+fn docker_logs_of_a_container_that_stopped_are_read_in_the_environment_of_the_last_up_or_else_of_the_caller() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture_of_a_caller_compose_file("grace_period = \"1m\"\n");
+    start_printing_the_marker(&fixture, &[COMPOSE_FILE]);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    fixture.procly.advance_clock(Duration::from_secs(61));
+    // Logged once the Daemon no longer counts the container as running.
+    eventually("the container to stop after the Grace period", || {
+        fixture
+            .procly
+            .daemon_log()
+            .contains("stopped the container of service db")
+    });
+
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[], &["logs", "db"]));
+
+    // The next Daemon holds no environment and has no record of a container that stopped, so the caller's is used.
+    fixture.procly.stop_daemon();
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[COMPOSE_FILE], &["logs", "db"]));
+    let without = procly_with(&fixture, &fixture.main, &[], &["logs", "db"]);
+    assert_eq!(without.status.code(), Some(125), "{}", stdout(&without));
+}
+
 /// A Repository whose compose file is `apps/api/docker-compose.yml`, declared by `settings.compose_file`, with no
 /// compose file at the root, and a second Worktree. Its container prints a marker before it listens.
 fn subdirectory_fixture() -> Fixture {
@@ -1605,10 +1739,7 @@ fn subdirectory_fixture() -> Fixture {
     let port = free_port();
     let api = main.join("apps/api");
     std::fs::create_dir_all(&api).expect("create the directory of the compose file");
-    let talking = compose_file(&name).replace(
-        "command: [\"nc\", \"-lk\", \"-p\", \"80\", \"-e\", \"/bin/cat\"]",
-        "command: [\"sh\", \"-c\", \"echo procly-logs-marker; exec nc -lk -p 80 -e /bin/cat\"]",
-    );
+    let talking = talking_compose_file(&name);
     std::fs::write(api.join("docker-compose.yml"), talking).expect("write the compose file");
     std::fs::write(
         main.join("procly.toml"),
@@ -1680,6 +1811,27 @@ fn docker_a_declared_compose_file_in_a_subdirectory_runs_its_service_from_up_to_
     });
     assert_eq!(fixture.project.container(), container);
     assert!(fixture.project.volume_exists());
+}
+
+#[test]
+fn docker_logs_of_a_reattached_container_need_no_variable_of_the_declared_compose_file() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let mut fixture = subdirectory_fixture();
+    let file = fixture.project.dir.join("docker-compose.yml");
+    let text = std::fs::read_to_string(&file).expect("read the compose file");
+    let needing = text.replace("echo procly-logs-marker", "echo ${PCL_MARKER:?set by the shell of up}");
+    assert_ne!(needing, text);
+    std::fs::write(&file, needing).expect("write the compose file");
+    // No compose file there, so the cleanup needs no variable either.
+    fixture.project.dir.clone_from(&fixture.main);
+    start_printing_the_marker(&fixture, &[("PCL_MARKER", "procly-logs-marker")]);
+
+    // The record of the container leaves `PCL_MARKER` out, as anything of the caller that may be a secret.
+    fixture.procly.stop_daemon();
+
+    assert_prints_the_marker(&procly_with(&fixture, &fixture.main, &[], &["logs", "db"]));
 }
 
 #[test]

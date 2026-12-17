@@ -327,6 +327,39 @@ pub(crate) struct WorktreeContainers {
     pub(crate) spared: Vec<(String, usize)>,
 }
 
+/// A Compose service as the configuration declares it now, whatever its running container started from.
+#[derive(Debug)]
+pub(crate) struct DeclaredCompose {
+    /// The container it maps to.
+    pub(crate) key: ComposeKey,
+    /// The service of the compose file it maps to.
+    pub(crate) compose: String,
+    /// The Main worktree, or the Worktree of an Isolated container.
+    pub(crate) project_dir: PathBuf,
+    /// The compose file `settings.compose_file` declares, relative to `project_dir`.
+    pub(crate) compose_file: Option<PathBuf>,
+    pub(crate) isolated: Option<Isolated>,
+}
+
+impl DeclaredCompose {
+    /// The commands that drive its container in `env`, under the project name the compose file gives there.
+    async fn resolve(self, env: Vec<(String, String)>) -> Result<Docker, ComposeError> {
+        let (_, service, _) = self.key;
+        let mut docker = Docker {
+            service,
+            compose: self.compose,
+            project_dir: self.project_dir,
+            compose_file: self.compose_file,
+            project: String::new(),
+            env,
+            recorded_env: Vec::new(),
+        };
+        docker.check_available().await?;
+        docker.stack(self.isolated.as_ref()).await?;
+        Ok(docker)
+    }
+}
+
 /// Every container Procly started from a compose file.
 #[derive(Debug)]
 pub(crate) struct Composes {
@@ -571,54 +604,42 @@ impl Composes {
         })
     }
 
-    /// The recent output of the container of the Compose service `name`, the service `compose` of the compose file
-    /// of `project_dir`, the Main worktree or the Worktree of an `isolated` container, whether it runs or not, or of
-    /// `compose_file` in it when one is declared. Read with `docker compose logs` in `env`, so that the compose file
-    /// interpolates as it does for `up`.
+    /// The recent output of the container of `service`, whether it runs or not.
+    ///
+    /// A container Procly counts as running is read under the project name and in the environment it started with, or
+    /// in what its record keeps of that environment once a Daemon re-attached it, whatever `env` is. It is found by its
+    /// project name alone, with no compose file to read: the file may need a variable the record leaves out, or have
+    /// changed since. Any other is read in `env`, in which the compose file gives the project name.
     pub(crate) async fn logs(
         &self,
-        name: &str,
-        compose: &str,
-        (project_dir, compose_file): (PathBuf, Option<PathBuf>),
-        isolated: Option<&Isolated>,
+        service: DeclaredCompose,
         env: Vec<(String, String)>,
     ) -> Result<String, ComposeError> {
-        let mut docker = Docker {
-            service: name.to_owned(),
-            compose: compose.to_owned(),
-            project_dir,
-            compose_file,
-            project: String::new(),
-            env,
-            recorded_env: Vec::new(),
+        let docker = match self.running_docker(&service.key) {
+            Some(docker) => {
+                docker.check_available().await?;
+                Docker {
+                    compose_file: None,
+                    ..docker
+                }
+            }
+            None => service.resolve(env).await?,
         };
-        docker.check_available().await?;
-        docker.stack(isolated).await?;
         Ok(docker.logs(RECENT_LOG_LINES).await)
     }
 
-    /// The command following the output of the container of the Compose service `name`, which Procly does not follow
-    /// itself: `docker compose logs -f` in `project_dir`, on `compose_file` when one is declared, under the project
-    /// name [`Composes::logs`] reads it with.
+    /// The command following the output of the container of `service`, which Procly does not follow itself:
+    /// `docker compose logs -f` in the project directory, on the declared compose file when there is one, under the
+    /// project name [`Composes::logs`] reads it with.
     pub(crate) async fn follow_command(
         &self,
-        name: &str,
-        compose: &str,
-        (project_dir, compose_file): (PathBuf, Option<PathBuf>),
-        isolated: Option<&Isolated>,
+        service: DeclaredCompose,
         env: Vec<(String, String)>,
     ) -> Result<String, ComposeError> {
-        let mut docker = Docker {
-            service: name.to_owned(),
-            compose: compose.to_owned(),
-            project_dir,
-            compose_file,
-            project: String::new(),
-            env,
-            recorded_env: Vec::new(),
+        let docker = match self.running_docker(&service.key) {
+            Some(docker) => docker,
+            None => service.resolve(env).await?,
         };
-        docker.check_available().await?;
-        docker.stack(isolated).await?;
         let file = docker
             .compose_file
             .as_ref()
@@ -628,8 +649,15 @@ impl Composes {
             "cd {} && docker compose {file}--project-name {} logs -f {}",
             shell_word(&docker.project_dir.to_string_lossy()),
             shell_word(&docker.project),
-            shell_word(compose)
+            shell_word(&docker.compose)
         ))
+    }
+
+    /// The commands that drive the container `key`, as it started, `None` when Procly counts none as running.
+    fn running_docker(&self, key: &ComposeKey) -> Option<Docker> {
+        let container = Arc::clone(self.table().get(key)?);
+        let state = container.state();
+        state.alive.as_ref().map(|alive| alive.docker.clone())
     }
 
     /// Lets `worktree` go of the containers every Worktree of the Repository `repository` shares, of the Compose

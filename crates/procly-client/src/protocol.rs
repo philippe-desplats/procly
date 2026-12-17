@@ -38,8 +38,9 @@ pub enum Request {
     Wait { job: String },
     /// Answers the recent output of the Job `name`, or else of the Service `name` of the Worktree holding `cwd`. An
     /// ended Job that was evicted is no longer found, as for [`Request::Wait`]. The
-    /// output of a Compose service is the one of its container, read with `docker compose` in `env`. For a Service a
-    /// running Group covers, it is the output of the Group, which [`Response::Logs`] then names.
+    /// output of a Compose service is the one of its container, read with `docker compose` in the environment the
+    /// container started with while it runs, else in the one of the last `Up` of the Service, else in `env`. For a
+    /// Service a running Group covers, it is the output of the Group, which [`Response::Logs`] then names.
     ///
     /// With `follow`, the answer is a stream: [`Response::Logs`] with the backlog, then [`Response::Output`] as output
     /// arrives, through the automatic restarts of a Service that crashed, then [`Response::LogsEnded`] once the Job

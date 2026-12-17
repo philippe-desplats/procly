@@ -241,11 +241,20 @@ env = { DB_PORT = "{services.db.ports.db}" }
 ```
 
 - The path is relative to the root of the Worktree and stays inside it: an absolute path, or one that climbs out with `..`, makes every command fail with 125 naming the setting. The user settings refuse it with the same exit code, since a file of one Repository would be looked for in every Repository.
-- Every `docker compose` command Procly runs for a Compose service gets the file with `--file`: `procly up`, `down`, `restart`, `logs`, `status`, `eject`, `worktree release`, the end of the Grace period and the [Retention policy](#retention-policy). In Shared and Logical mode the file is the one of the Main worktree, in [Isolated mode](#isolated-mode) the one of each Worktree, at the same path. `procly logs --follow` names a command that carries the same `--file`.
+- Every `docker compose` command Procly runs for a Compose service gets the file with `--file`: `procly up`, `down`, `restart`, `logs`, `status`, `eject`, `worktree release`, the end of the Grace period and the [Retention policy](#retention-policy). In Shared and Logical mode the file is the one of the Main worktree, in [Isolated mode](#isolated-mode) the one of each Worktree, at the same path. `procly logs --follow` names a command that carries the same `--file`. The one exception is `procly logs` while the container runs: it finds the container by its project name alone, so it prints its output even when the file changed since, or needs a variable that is no longer set.
 - `docker compose` takes the directory of the file as the directory of the project, as it does for `cd apps/api && docker compose up`: the relative paths of the file, its `.env` file and the project name it gives when it sets no `name` come from that directory. Given a file, `docker compose` reads no override file next to it, and `--file` wins over a `COMPOSE_FILE` of the environment.
+- Without the setting, a `COMPOSE_FILE` of the caller names the file, see [The environment of docker compose](#the-environment-of-docker-compose). The setting is the way to make every caller agree on it.
 - A container started from that file outside Procly is found and adopted as one started from the root, see below.
 - The container of a Service that runs keeps the compose file it started from until it stops: a changed `compose_file` takes effect on the next start, after `procly down` and the end of the Grace period, or after `procly eject`.
 - `procly doctor` fails its `compose_file` check when a Compose service cannot find the declared compose file, naming the path it looked at. Without the setting the check never fails, and its message names this setting when a compose file sits below a root that holds none, see [Checking the installation](doctor.md). The Guard sends a `docker compose` command on the declared file to `procly up` of the Compose services, see [Agents](agents.md).
+
+### The environment of docker compose
+
+Procly runs `docker compose` in the environment of the `procly up` that starts the container, with the variables it injects into the Service on top. The `COMPOSE_*` variables of that shell count as they do for a `docker compose up` run by hand: `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME` and `COMPOSE_PROFILES` reach it, and Procly filters none of them.
+
+While the container runs, only the variables it started with count: `procly down`, the end of the Grace period and `procly logs` use its project name and its environment, whatever the shell or the Worktree that asks. After a restart of the Daemon, they use what the record of the container keeps of that environment, its `COMPOSE_*` variables included, see [The Daemon across crashes and sessions](daemon.md#containers-after-a-crash-or-a-restart). A `procly up` that answers `reused` changes nothing for the container, even from a shell with another `COMPOSE_FILE`.
+
+Once the container has stopped, `procly logs` reads it in the environment of the last `procly up` of the Service in the Worktree, or in the one of the shell that asks when the Daemon holds none, as after a restart of the Daemon.
 
 ### Containers started outside Procly
 

@@ -118,18 +118,18 @@ async fn find(
     if let Some((service, follow, group)) = registry.services.follow(&worktree, name) {
         return Ok((Followed::Service(service), follow, group));
     }
-    // As for `Logs`, the compose file interpolates in the environment of the last `up` of the Service.
+    // As for `Logs`, used only when the container does not run.
     let env = registry.held.get(&worktree, name).unwrap_or(env);
     let compose = {
         let name = name.to_owned();
         blocking("the logs could not be read", move || compose_service(&worktree, &name)).await?
     };
-    let Some((compose, project, isolated)) = compose else {
+    let Some(service) = compose else {
         return Err(unknown());
     };
     let command = registry
         .composes
-        .follow_command(name, &compose, project, isolated.as_ref(), env)
+        .follow_command(service, env)
         .await
         .map_err(super::message)?;
     Err(format!(
