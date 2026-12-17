@@ -145,7 +145,7 @@ Allow banners for Procly in System Settings > Notifications first, since macOS d
 2. Put another app in front, then make a second Service fail. No banner shows, since the setting is off.
 3. In Settings, the "Notifications" section holds the "Notify on failure" switch, off, a line saying that macOS decides whether the banner shows, and an "Open notification settings" button. The button opens the Notifications pane of System Settings.
 4. Turn the switch on. It stays on. If macOS asks to allow notifications for Procly at the first banner, allow them.
-5. With another app in front, make a Service fail. A banner names the Service, how it ended and the branch of its Worktree, and the 2 failures that were already there make none. Click the banner: the window opens on that Worktree.
+5. With another app in front, make a Service fail. A banner names the Service, how it ended and the branch of its Worktree, and the 2 failures that were already there make none. The banner offers an "Open" button. Click the banner: the window opens on that Worktree. Close the window, make another Service fail, and click "Open" on its banner: the window opens on that one. Each failure after a click still makes its banner.
 6. Make 4 Services fail within one poll, for example from one Worktree. One banner says that 4 failures need you, and a click on it opens the window on the Overview. Fewer than 4 failures make a banner each.
 7. Leave a Foreign process running on a Worktree. It makes no banner.
 8. Stop the Daemon from outside the app, then start it again with a failed Service. The first answer of the restarted Daemon makes no banner, and a failure after it does. Quit and launch the app again with the setting on: the failures already there make no banner.
