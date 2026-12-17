@@ -251,6 +251,14 @@ pub fn eventually(what: &str, condition: impl FnMut() -> bool) {
     eventually_within(DEADLINE, what, condition, String::new);
 }
 
+/// Replaces `from` by `to` in `file`, failing the test when the file does not hold it.
+pub fn replace_in(file: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(file).expect("read the file to edit");
+    let edited = text.replace(from, to);
+    assert_ne!(edited, text, "{} does not hold {from}", file.display());
+    std::fs::write(file, edited).expect("write the edited file");
+}
+
 /// Polls `condition` until it holds, failing the test after `deadline` with what `context` tells then, such as the
 /// Daemon log.
 pub fn eventually_within(
