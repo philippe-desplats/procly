@@ -125,6 +125,8 @@ body {
 .drag-strip {
   position: sticky;
   top: 0;
+  /* Above the rows that scroll under it, which are positioned to hold the bar of their selection. */
+  z-index: 1;
   flex: none;
   height: 52px;
   margin: 0 -8px 4px;
