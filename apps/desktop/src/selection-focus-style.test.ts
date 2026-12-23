@@ -44,9 +44,14 @@ describe("the focus ring", () => {
 
 describe("a selected row or entry", () => {
   it.each([
-    [".item:has(> .item-select)", '.item[data-selected="true"]', "--selected"],
-    [".row", '.row[aria-current="true"]', "--side-selected"],
-  ])("of %s takes a tint and a bar on its left, in the marker", (base, picked, tint) => {
+    [
+      ".item:has(> .item-select)",
+      '.item[data-selected="true"]',
+      "--selected",
+      /top:\s*6px;\s*bottom:\s*6px;/,
+    ],
+    [".row", '.row[aria-current="true"]', "--side-selected", /height:\s*16px;/],
+  ])("of %s takes a tint and a bar on its left, in the marker", (base, picked, tint, extent) => {
     expect(declarations(picked)).toMatch(new RegExp(`background:\\s*var\\(${tint}\\);`));
     // The bar is placed in the row, which has to hold it.
     expect(declarations(base)).toMatch(/position:\s*relative;/);
@@ -56,6 +61,8 @@ describe("a selected row or entry", () => {
     expect(bar).toMatch(/left:\s*0;/);
     expect(bar).toMatch(/width:\s*3px;/);
     expect(bar).toMatch(/background:\s*var\(--marker\);/);
+    expect(bar).toMatch(extent);
+    expect(bar).not.toMatch(/display:\s*none|visibility|opacity/);
   });
 
   it("keeps a row where it is when it is picked, its room for the bar being there before", () => {
