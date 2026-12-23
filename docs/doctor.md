@@ -83,6 +83,8 @@ Run `procly doctor` in a terminal, from the Worktree for `portless`, to know whe
 
 `procly doctor --agent <cli>` hands the problems to your own coding agent instead of leaving you to run the commands. Doctor builds a prompt that lists each failed check with its message and its commands, says that a command may only diagnose its problem, in which case the agent explains what it found, and runs the agent from the current directory with that prompt, the same way [`procly eject --agent`](eject.md#the-prompt) does. The agent runs in its non-interactive mode, so it applies your own permission settings. Doctor still runs no command of its own. A `warning` or a `skipped` check is not in the prompt.
 
+Procly never stops a process it did not start, and the prompt does not ask your agent to either. Under `leased_ports`, it lists the Procly commands of the check, then, for each [Foreign process](daemon.md#foreign-processes) or container holding a leased port, a command that only shows it, such as `ps` for a process. It asks the agent whether one of its own sessions started it, to stop it the way it started it if so, and to leave it to you otherwise. The `fix` that `procly doctor` prints for you still names the command that stops it.
+
 | `--agent` | Command run |
 | --- | --- |
 | `claude` | `claude -p <prompt>` |
