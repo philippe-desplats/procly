@@ -170,7 +170,10 @@ fn prompt_lines(commands: &[String], holders: &[Holder]) -> Vec<String> {
             "If you started it, stop it the way you started it, for example end that command in your own terminal \
              session, then say what you stopped."
                 .to_owned(),
-            format!("If you did not start it, or you cannot tell, leave it running and tell the developer it holds {noun} {ports}."),
+            format!(
+                "If you did not start it, or you cannot tell, leave it running and tell the developer it holds {noun} \
+                 {ports}."
+            ),
         ]);
     }
     lines

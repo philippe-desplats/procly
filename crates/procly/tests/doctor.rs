@@ -1009,6 +1009,11 @@ fn the_prompt_asks_the_agent_whether_it_started_the_foreign_process_and_never_to
     let prompt = document["prompt"].as_str().expect("the document carries the prompt");
     assert!(prompt.contains("found 1 problem listed below"), "{prompt}");
     assert!(!prompt.contains("kill"), "{prompt}");
+    // What a Foreign process asks for is allowed by the rules of the prompt.
+    assert!(
+        prompt.contains("Run no other command and change nothing else, unless the lines under a problem ask you to."),
+        "{prompt}"
+    );
     let listed = format!(
         "\n1. leased_ports: lease web.http port {port} of {worktree} is held by process {pid} procly-test-server, \
          which Procly did not start\n   \

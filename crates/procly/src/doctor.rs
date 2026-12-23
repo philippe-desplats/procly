@@ -584,8 +584,8 @@ pub(crate) fn prompt(report: &Report) -> Option<String> {
         "`procly doctor` checked this machine and found {} {} listed below. Fix them in the order listed. For each \
          problem, run the commands under it, one after the other, then say what you did. A command may only diagnose \
          its problem instead of fixing it: then explain what it found. Run no other command and change nothing else, \
-         unless the lines under a problem ask you to. Do not start a Procly Daemon yourself. A problem with no command is one no command fixes: explain what is \
-         wrong and what you would do, and change nothing.\n",
+         unless the lines under a problem ask you to. Do not start a Procly Daemon yourself. A problem with no command \
+         is one no command fixes: explain what is wrong and what you would do, and change nothing.\n",
         failed.len(),
         if failed.len() == 1 { "problem" } else { "problems" }
     );
