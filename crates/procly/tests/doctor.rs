@@ -994,6 +994,83 @@ fn a_foreign_process_on_a_leased_port_is_a_problem_with_the_command_that_stops_i
     assert_eq!(check(&document, "leased_ports")["fix"], json!(format!("kill {pid}")));
 }
 
+#[test]
+fn the_prompt_asks_the_agent_whether_it_started_the_foreign_process_and_never_to_stop_it_by_its_pid() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    setup.declare_web(port);
+    assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["down", "web"]));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("found 1 problem listed below"), "{prompt}");
+    assert!(!prompt.contains("kill"), "{prompt}");
+    let listed = format!(
+        "\n1. leased_ports: lease web.http port {port} of {worktree} is held by process {pid} procly-test-server, \
+         which Procly did not start\n   \
+         Port {port} is held by process {pid} procly-test-server, which Procly did not start and never stops. Find \
+         out whether one of your own sessions started it, for example a dev server or a container you ran. To look, \
+         you may run:\n   \
+         - ps -o pid,ppid,command -p {pid}\n   \
+         If you started it, stop it the way you started it, for example end that command in your own terminal \
+         session, then say what you stopped.\n   \
+         If you did not start it, or you cannot tell, leave it running and tell the developer it holds port {port}.\n",
+        worktree = setup.main_worktree.display()
+    );
+    assert!(prompt.ends_with(&listed), "{prompt}");
+}
+
+#[test]
+fn the_prompt_keeps_the_commands_of_procly_and_names_once_a_foreign_process_holding_2_leased_ports() {
+    let setup = Setup::healthy();
+    let (http, admin) = (free_port(), free_port());
+    let (held_http, held_test) = (free_port(), free_port());
+    let declare = |http: u16, admin: u16| {
+        write(
+            &setup.main_worktree,
+            "procly.toml",
+            &format!(
+                "[services.web]\nrun = '{server} --port {{ports.http}} & exec {server} --port {{ports.admin}}'\n\
+                 ports = {{ http = {http}, admin = {admin} }}\nhealth = {{ port = 'http' }}\n\
+                 [services.api]\nrun = '{server} --port {{ports.http}}'\n\
+                 ports = {{ http = {held_http}, test = {held_test} }}\nhealth = {{ port = 'http' }}\n",
+                server = test_server().display()
+            ),
+        );
+    };
+    declare(http, admin);
+    assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["env", "api"]));
+    // Both Leases of the running `web` now differ from their declared ports, and one restart moves them.
+    declare(free_port(), free_port());
+    let server = ForeignServer::also_on(&setup.main_worktree, held_http, &[held_test]);
+
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("found 1 problem listed below"), "{prompt}");
+    assert!(!prompt.contains("kill"), "{prompt}");
+    let steps = format!(
+        "\n   Commands:\n   \
+         - cd {worktree} && procly down web && procly up web\n   \
+         Ports {held_http} and {held_test} are held by process {pid} procly-test-server, which Procly did not start \
+         and never stops. Find out whether one of your own sessions started it, for example a dev server or a \
+         container you ran. To look, you may run:\n   \
+         - ps -o pid,ppid,command -p {pid}\n   \
+         If you started it, stop it the way you started it, for example end that command in your own terminal \
+         session, then say what you stopped.\n   \
+         If you did not start it, or you cannot tell, leave it running and tell the developer it holds ports \
+         {held_http} and {held_test}.\n",
+        worktree = setup.main_worktree.display()
+    );
+    assert!(prompt.ends_with(&steps), "{prompt}");
+}
+
 /// Declares `api` in the Repository with a Port name `test` for a test runner, `keys` after its declared port, and
 /// returns the Lease of `test` in the Main worktree, granted to a test runner that read it.
 fn test_port_of_api(setup: &Setup, keys: &str) -> u16 {
