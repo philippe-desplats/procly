@@ -1,57 +1,82 @@
-/* The Ink palette of the spec. Colour only carries state, light and dark follow the system. */
+/* The palette of the redesign (ADR 0017): cool neutrals, the lime of the brand as the accent of the app. Colour carries
+   state first, light and dark follow the system. The contrast of the tokens is held by palette.test.ts. */
 :root {
-  --bg: #e4e7ea;
-  --side: #f3f4f6;
-  --panel: #ffffff;
-  --raise: #eef0f2;
-  --line: #dfe2e6;
+  --bg: #f6f7f8;
+  --side: #ebecee;
+  --panel: #f6f7f8;
+  --tile: #ffffff;
+  --drawer: #ffffff;
+  --bar: #edeef0;
+  --raise: #e7e8ea;
+  --line: #e3e4e5;
   --text: #14161a;
-  --muted: #50575f;
-  --faint: #646b74;
-  --ok: #5c6b2f;
-  --warn: #8f5a00;
-  --fail: #b42318;
-  --ended: #6f767e;
+  --muted: #484d55;
+  --faint: #5f656e;
+  --ok: #137a43;
+  --warn: #7f5200;
+  --fail: #b0201c;
+  --ended: #686e77;
   --fail-cut: #ffffff;
-  --accent: #007aff;
-  --selected: color-mix(in srgb, var(--accent) 14%, transparent);
+
   --brand-lime: #d7f23c;
   --brand-lime-deep: #a8bf22;
   --brand-ink: #14161a;
+
+  /* A selected row: a lime tint and a bar in the marker, ink here since lime does not hold its contrast on white. */
+  --selected: color-mix(in srgb, var(--brand-lime) 14%, transparent);
+  --side-selected: #fbfbfc;
+  --marker: var(--brand-ink);
+  /* The keyboard focus: a lime ring, edged in ink here so that it holds 3:1. */
+  --focus: var(--brand-lime-deep);
+  --focus-edge: #7a7b7e;
+  --default-button: #ffffff;
+  --switch-on: var(--brand-lime-deep);
+  --switch-edge: #7a7b7e;
 
   --size-small: 11px;
   --size-body: 13px;
   --size-title: 17px;
 
   color-scheme: light dark;
+  /* Native controls take this colour in place of the accent of the system. */
+  accent-color: var(--marker);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101215;
-    --side: #1b1e23;
-    --panel: #17191d;
-    --raise: #23272d;
-    --line: #2a2f36;
+    --bg: #1b1d20;
+    --side: #151719;
+    --panel: #1b1d20;
+    --tile: #212327;
+    --drawer: #131417;
+    --bar: #16181b;
+    --raise: #2c2e31;
+    --line: #2a2c2f;
     --text: #e8eaed;
-    --muted: #a2a9b2;
-    --faint: #858d97;
-    --ok: #8fa05f;
-    --warn: #f0b042;
-    --fail: #ff6b6b;
-    --ended: #7b828b;
-    /* White on this red is 2.78:1, under the 3:1 of a graphical object, so the cross takes the colour of the pane. */
-    --fail-cut: #17191d;
-    --accent: #0a84ff;
-    --selected: color-mix(in srgb, var(--accent) 22%, transparent);
+    --muted: #a9aeb6;
+    --faint: #959ba4;
+    --ok: #5fd38d;
+    --warn: #f2b544;
+    --fail: #ff7a72;
+    --ended: #80868f;
+    /* White on this red is under the 3:1 of a graphical object, so the cross takes the colour of the pane. */
+    --fail-cut: #1b1d20;
+    --selected: color-mix(in srgb, var(--brand-lime) 6%, transparent);
+    --side-selected: #27282a;
+    --marker: var(--brand-lime);
+    --focus: var(--brand-lime);
+    --focus-edge: var(--brand-lime);
+    --default-button: #323436;
+    --switch-on: var(--brand-lime);
+    --switch-edge: #757779;
   }
 }
 
-/* The system accent where WebKit provides it, the fallbacks above elsewhere. */
-@supports (color: -apple-system-control-accent) {
-  :root {
-    --accent: -apple-system-control-accent;
-  }
+/* The ring of the keyboard focus, the same on everything that takes it. A selection never draws it. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-edge);
 }
 
 * {
@@ -146,6 +171,7 @@ body {
 }
 
 .row {
+  position: relative;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -172,9 +198,22 @@ body {
   white-space: nowrap;
 }
 
-/* The open entry takes the tint of the picked rows and keeps every colour it has, so a glyph is read by its shape and its tone. */
+/* The open entry takes a tint and the bar of a selection, and keeps every colour it has, so a glyph is read by its shape
+   and its tone. */
 .row[aria-current="true"] {
-  background: var(--selected);
+  background: var(--side-selected);
+}
+
+.row[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 16px;
+  margin-top: -8px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
 }
 
 /* A caption is the faintest text of the sidebar, and on the tint it would fall under 4.5:1, so it takes the muted colour. */
@@ -196,11 +235,6 @@ body {
   color: var(--muted);
   font-size: var(--size-small);
   font-variant-numeric: tabular-nums;
-}
-
-.row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* A Worktree of the sidebar: its label on the first line, and why it needs the developer under it, when it does. */
@@ -508,11 +542,6 @@ body {
   border-color: var(--faint);
 }
 
-.port:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .port + .port {
   margin-left: 6px;
 }
@@ -651,11 +680,6 @@ body {
   cursor: default;
 }
 
-.button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .subtitle {
   display: flex;
   align-items: baseline;
@@ -770,10 +794,6 @@ body {
   margin: 0 0 8px;
 }
 
-.switch input {
-  accent-color: var(--accent);
-}
-
 .control {
   padding: 3px 6px;
   border: 1px solid var(--line);
@@ -781,11 +801,6 @@ body {
   background: var(--panel);
   color: var(--text);
   font: inherit;
-}
-
-.control:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* The actions on a Worktree stand in a column under its facts. */
@@ -814,9 +829,8 @@ body {
 
 /* The default button of a sheet is the one Enter presses, and it is never a destructive one. */
 .button.default {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
+  border-color: var(--faint);
+  background: var(--default-button);
 }
 
 /* A command and its Copy button, on the side background so that it sits back from the text around it. */
@@ -875,11 +889,6 @@ body {
 .copybox-button:hover {
   background: var(--raise);
   color: var(--text);
-}
-
-.copybox-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* A check: its glyph in a narrow column, then the message as the main line and the name of the check as a caption. */
@@ -970,11 +979,6 @@ body {
 
 .fold-toggle:hover {
   color: var(--text);
-}
-
-.fold-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* Text for a screen reader that the eye does not see, where the glyph beside it carries the meaning. */
@@ -1118,14 +1122,28 @@ body {
   grid-template-columns: 14px minmax(auto, 2fr) minmax(0, 1fr) auto;
 }
 
-.item-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+/* A row that can be picked holds room for the bar of its selection, and bleeds into the padding of the pane so that
+   its text stays on the line of the text around it. */
+.item:has(> .item-select) {
+  position: relative;
+  margin: 0 -8px;
+  padding: 6px 8px;
 }
 
-/* The picked row takes the system accent tint, in every list. */
+/* The picked row takes the lime tint and a bar on its left, in every list. */
 .item[data-selected="true"] {
   background: var(--selected);
+}
+
+.item[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
 }
 
 /* The state phrase of the inspector, with Mark as Seen at the far end of the same line. */
