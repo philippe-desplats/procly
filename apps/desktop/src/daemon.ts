@@ -84,8 +84,11 @@ export interface DaemonStore {
 }
 
 const NO_DAEMON: ClientFailureKind = "unreachable";
-/** The Daemon took the request, or was to, and said nothing back in time. */
-const NO_ANSWER: ClientFailureKind = "connection";
+/**
+ * A Daemon that runs gave no answer: it said nothing in time, or closed the connection before it answered. `NO_DAEMON`
+ * gave none either.
+ */
+const NO_ANSWER: Failure["kind"][] = ["connection", "no_response"];
 
 function fromResponse(update: Update, response: Response): DaemonSnapshot {
   const at = update.at_ms;
@@ -120,7 +123,7 @@ function fromUpdate(update: Update): DaemonSnapshot {
         kind: "failure",
         message: failure.message,
         at: update.at_ms,
-        unanswered: failure.kind === NO_ANSWER,
+        unanswered: NO_ANSWER.includes(failure.kind),
       };
 }
 

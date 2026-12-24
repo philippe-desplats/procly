@@ -122,6 +122,14 @@ const unreachable: Update = {
   seen: [SEEN],
 };
 
+/** The Daemon took the connection and closed it before any answer. */
+const closed: Update = {
+  at_ms: AT + 2000,
+  failure: { kind: "no_response", message: "the daemon closed the connection without answering" },
+  needs_you: needsYou,
+  seen: [SEEN],
+};
+
 /** A Daemon that answered, though not with a Status. */
 const answeredBadly: { name: string; update: Update }[] = [
   {
@@ -555,6 +563,17 @@ describe("while the Daemon does not answer", () => {
       expect(sent(calls)).toContain(command);
     },
   );
+
+  it("sends nothing once the Daemon closes the connection before it answers", async () => {
+    const calls = await open();
+    await pickRow(/^api/);
+    await tick(closed);
+
+    await click(button(drawer(), "Stop api"));
+
+    expect(sent(calls)).toEqual([]);
+    expect(screen.getByText(NOTHING_SENT)).toBeInTheDocument();
+  });
 
   it.each(answeredBadly)(
     "holds nothing back after $name, which the Daemon did answer",

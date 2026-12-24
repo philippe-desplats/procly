@@ -685,7 +685,7 @@ describe("Enter", () => {
 
   const silent: Update = {
     at_ms: AT + 2_000,
-    failure: { kind: "connection", message: "lost the connection to the daemon on /p/state/procly.sock" },
+    failure: { kind: "no_response", message: "the daemon closed the connection without answering" },
     needs_you: [],
     seen: [],
   };
