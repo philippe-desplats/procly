@@ -599,6 +599,30 @@ describe("Enter", () => {
     expect(scans()).toBe(4);
   });
 
+  it("starts a Daemon that stopped running, and restarts nothing that was picked before", async () => {
+    const sent = rust(answered(tiled, SEEN_API), {
+      ...RESTARTED,
+      start_daemon: () => new Promise(() => undefined),
+    });
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+    expect(primary()).toHaveAccessibleName("Restart");
+
+    await tick({
+      at_ms: AT + 2000,
+      failure: { kind: "unreachable", message: "the daemon did not answer on /p/state/procly.sock" },
+      needs_you: [],
+      seen: [],
+    });
+    await screen.findByRole("heading", { name: "The Daemon is not running" });
+    await enter();
+    await enter();
+
+    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
+    expect(actions(sent)).toEqual([]);
+    expect(sent.filter(({ command }) => command === "start_daemon")).toHaveLength(1);
+  });
+
   it("does nothing while nothing is selected", async () => {
     const sent = rust(answered(), RESTARTED);
     render(<App store={createDaemonStore()} />);

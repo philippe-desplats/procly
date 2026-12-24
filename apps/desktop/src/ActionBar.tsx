@@ -3,17 +3,19 @@ import { formatMoment } from "./time";
 
 /**
  * The bar across the bottom of the window: the Daemon on the left, under the sidebar, then when the last Status was
- * read, and at the end the slot of the primary action. The quiet glyph says the Daemon answers: a Daemon that does not
- * takes the whole window, without this bar. `updatedAt` is `null` while no Status was read, and `version` while doctor
- * named none.
+ * read, and at the end the slot of the primary action. A Daemon that cannot be used takes the whole window, without
+ * this bar. `updatedAt` is `null` while no Status was read, and `version` while doctor named none. The quiet glyph says
+ * the Daemon answers, so it goes while `answering` is false, during an outage short enough for the last state to stay.
  */
 export function ActionBar({
   version,
   updatedAt,
+  answering,
   primarySlot,
 }: {
   version: string | null;
   updatedAt: number | null;
+  answering: boolean;
   /** Told the element the primary action is drawn in, which `PrimaryActionSlot` hands to what owns the action. */
   primarySlot: (element: HTMLElement | null) => void;
 }) {
@@ -22,7 +24,7 @@ export function ActionBar({
       <div className="action-bar-daemon">
         {updatedAt === null ? null : (
           <>
-            <GlyphMark glyph="healthy" />
+            {answering ? <GlyphMark glyph="healthy" /> : null}
             <span>{version === null ? "Daemon" : `Daemon ${version}`}</span>
           </>
         )}
