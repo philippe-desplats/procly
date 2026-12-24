@@ -115,7 +115,7 @@ function namingOf(selected: Followed, nameOf: (path: string) => string): Naming 
       return {
         name: selected.service.service,
         mono: false,
-        where: `Process service in ${selected.repository}`,
+        where: `Process service in ${nameOf(selected.worktree.path)}`,
       };
     case "job":
       return {

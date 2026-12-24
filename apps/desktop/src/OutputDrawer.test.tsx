@@ -561,7 +561,28 @@ describe("the drawer of a Job", () => {
 });
 
 describe("the drawer of a Service", () => {
-  it("says under the name that it is a Process service, and in which Repository", async () => {
+  it("names its Worktree as the bars do when 2 of 2 Repositories read `web`", async () => {
+    const twins = structuredClone(status);
+    const [repository] = twins.repositories;
+    const main = repository?.worktrees[0];
+    if (repository === undefined || main === undefined) {
+      throw new Error("the recorded answer holds a Repository");
+    }
+    twins.repositories.push({
+      git_common_dir: "/p/work/globex/web/.git",
+      worktrees: [{ ...main, path: "/p/work/globex/web", jobs: [] }],
+    });
+    const rust = new Rust(answered(twins));
+    await open(rust);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^api/ })[0] as HTMLElement);
+
+    const panel = within(drawer());
+    expect(await panel.findByRole("heading", { name: "api" })).toBeInTheDocument();
+    expect(panel.getByText("Process service in web (/p/work/acme/web)")).toBeInTheDocument();
+  });
+
+  it("says under the name that it is a Process service, and in which Worktree", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
 
