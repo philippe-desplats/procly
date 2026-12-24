@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+
+import { useClearance } from "./useClearance";
 
 /**
  * The line a screen opens with: its title, and what the screen says about itself at the other end, such as when the
@@ -30,8 +32,10 @@ export function TitleBar({
   /** The controls at the end of the line: when the answer was read, and Refresh. */
   children?: ReactNode;
 }) {
+  const bar = useRef<HTMLElement>(null);
+  useClearance(bar);
   return (
-    <header className={className === undefined ? "title-bar" : `title-bar ${className}`}>
+    <header ref={bar} className={className === undefined ? "title-bar" : `title-bar ${className}`}>
       <div className="title-block" title={tooltip}>
         <div className="title-line">
           <h2 className="title">{title}</h2>

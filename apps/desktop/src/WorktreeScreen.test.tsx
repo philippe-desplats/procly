@@ -1107,7 +1107,7 @@ describe("the header of the Worktree screen", () => {
     expect(fact("slug")).toHaveTextContent("web_fix");
   });
 
-  it("leaves out the branch of a Worktree that has none", async () => {
+  it("says in words that a Worktree on a detached HEAD has no branch", async () => {
     app({}, onBranch(""));
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
@@ -1115,8 +1115,10 @@ describe("the header of the Worktree screen", () => {
     const title = await within(center).findByRole("heading", { level: 2, name: "web-fix" });
 
     const header = within(title.closest("header") as HTMLElement);
-    expect(header.queryByText("Branch")).not.toBeInTheDocument();
-    expect(header.getByText("Path", { selector: "dt" })).toBeInTheDocument();
+    const term = header.getByText("Branch", { selector: "dt" });
+    expect(term.nextElementSibling).toHaveTextContent("none");
+    // The icon of a branch beside "none" would not say what is missing, so the name of the fact is written.
+    expect(term).not.toHaveClass("visually-hidden");
   });
 
   it("offers Show Orphans alone on a Removed Worktree, which has no folder to open or release", async () => {

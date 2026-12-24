@@ -70,7 +70,12 @@ export function WorktreeHeader({
         }
         facts={
           <dl className="worktree-facts">
-            {branch === "" ? null : <Fact name="Branch" icon="branch" value={branch} />}
+            {/* A detached HEAD has no branch: its name is written, since an icon beside "none" says nothing. */}
+            {branch === "" ? (
+              <Fact name="Branch" value="none" />
+            ) : (
+              <Fact name="Branch" icon="branch" value={branch} />
+            )}
             <Fact name="Path" icon="folder" value={worktree.path} />
             <Fact name="slug" value={worktree.slug} />
           </dl>
