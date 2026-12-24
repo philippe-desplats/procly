@@ -40,8 +40,9 @@ export function TitleBar({
   const bar = useRef<HTMLElement>(null);
   useClearance(bar);
   const controls = children === undefined ? null : <div className="title-controls">{children}</div>;
+  const classes = ["title-bar", ...(className === undefined ? [] : [className])];
   return (
-    <header ref={bar} className={className === undefined ? "title-bar" : `title-bar ${className}`}>
+    <header ref={bar} className={[...classes, ...(filterable ? ["filterable"] : [])].join(" ")}>
       <div className="title-block" title={tooltip}>
         <div className="title-line">
           <h2 className="title">{title}</h2>

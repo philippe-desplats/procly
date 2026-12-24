@@ -235,6 +235,11 @@ body {
      height here, see `useClearance`, and this holds the one of a single line without one. */
   scroll-padding-top: 60px;
   background: var(--panel);
+  /* The room of the scrollbar is kept while there is none, so the title line is not laid out anew when a filter
+     leaves nothing to scroll. */
+  scrollbar-gutter: stable;
+  /* Holds the text placed out of the flow for a screen reader, which would otherwise make the page scroll. */
+  position: relative;
 }
 
 /* The output of the item picked, docked under the center. Collapsed, only its bar is left. Open, Drawer.tsx sizes it. */
@@ -1034,21 +1039,14 @@ body {
   white-space: nowrap;
 }
 
-/* The title bar of the Overview counts what the answer holds after its title, and cuts the counts before anything else. */
-.overview-bar .title-block {
-  flex: 1 1 0;
-  min-width: min-content;
+/* The title bar of the Overview counts what the answer holds after its title. The title keeps the width of its words in
+   the first column, the counts take what is left in the second, and are the ones cut. */
+.overview-bar .title-line {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content);
 }
 
-.overview-bar .title {
-  flex: none;
-}
-
-/* The counts take the room left beside the title and ask for none, so the title is never the one cut. */
 .overview-summary {
-  flex: 1 1 0;
-  width: 0;
-  min-width: 0;
   overflow: hidden;
   color: var(--faint);
   font-size: var(--size-small);
@@ -1063,16 +1061,37 @@ body {
   display: flex;
 }
 
-/* The filter and the controls go down to a line of their own together. The line is measured with their least width, the
-   field at its narrowest, then they take the room they can use before anything else grows: the field gives way first.
-   Its 260px hold that least width, and its 420px the field at its widest beside the controls. */
+/* A title line with a filter breaks on the least widths: its title block asks for its title whole and its facts with the
+   path cut, the filter and the controls for the field at its floor beside them. What is left of the line goes to the
+   title block first, up to the width of its content, then to the filter, whose field gives way first. */
+.title-bar.filterable .title-block {
+  flex: 1000 1 auto;
+  width: min-content;
+  min-width: 0;
+  max-width: max-content;
+}
+
+.title-bar.filterable .title-block + .title-actions,
+.title-bar.filterable .title-block + .title-end {
+  margin-left: auto;
+}
+
+/* The facts stay on their line: the path alone is cut, down to its icon and a few characters. */
+.title-bar.filterable .worktree-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(40px, max-content) max-content;
+  width: auto;
+  min-width: 0;
+}
+
+/* The filter and the controls, which go down to a line of their own together. */
 .title-bar .title-end {
   display: flex;
-  flex: 1000 1 260px;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  min-width: min-content;
+  width: min-content;
   max-width: 420px;
 }
 
@@ -1082,8 +1101,9 @@ body {
 }
 
 .title-end .filter-field {
-  flex: 1 1 64px;
-  min-width: 64px;
+  flex: 1 1 140px;
+  width: 140px;
+  min-width: 140px;
   max-width: 220px;
 }
 

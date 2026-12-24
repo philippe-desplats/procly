@@ -35,116 +35,100 @@ const MEASURED = {
   openInEditor: 133,
   openInTerminal: 149.1,
   release: 79.7,
+  showOrphans: 103,
   updatedAt: 110.8,
   refresh: 68.5,
-  /** A path of some 45 characters in the small monospace face, with its icon. */
-  path: 340,
-  /** "Main worktree" in the small size, the widest thing that sits beside the name of a folder. */
-  legend: 80,
   /** "Overview" in the title size. */
   overview: 75,
-  /**
-   * What a scrollbar takes from the column where the system always shows it. The screen of a Worktree loses 2, one for
-   * its pane and one for the page.
-   */
+  /** What a scrollbar takes from the column where the system always shows it. */
   scrollbar: 17,
+  /** The gap between 2 facts, and the least a path is cut to: its icon and a few characters. */
+  factGap: 12,
+  cutPath: 40,
 };
 
 /**
- * The name of a folder in the title size, a little wider than `acme-web`, which the 164 px title column of the
- * previous layout cut at 1280 px together with its legend.
+ * The Worktrees of the recorded answer: the width of the title with its mark, of each fact, and of the buttons. A
+ * Removed Worktree has 1 button.
  */
-const NAME = 90;
+const BUTTONS = [MEASURED.openInEditor, MEASURED.openInTerminal, MEASURED.release];
+const WORKTREES = {
+  web: { title: 126, branch: 44, path: 126, slug: 45, buttons: BUTTONS },
+  "web-login": { title: 95, branch: 105, path: 167, slug: 86, buttons: BUTTONS },
+  "web-old": { title: 146, branch: 65, path: 153, slug: 73, buttons: [MEASURED.showOrphans] },
+};
 
-/** The widths the center column takes beside the sidebar: at 1280 px, at the 1100 px of a new window, and at 960 px. */
-const COLUMN = { at1280: 1044, at1100: 864, narrowest: 724 };
+/** The widths the center column takes beside the sidebar, by the width of the window. */
+const COLUMN = { 960: 724, 1100: 864, 1280: 1044, 1440: 1204 };
 
-interface Item {
-  name: string;
-  /** The width it asks for, which is what decides whether it fits on the line. */
-  size: number;
-  /** The least it can be squeezed to without something leaving the column or being cut. */
-  least: number;
-}
+type Window = keyof typeof COLUMN;
 
 /** The width the controls ask for: when the answer was read, and Refresh. */
 const CONTROLS = MEASURED.updatedAt + 8 + MEASURED.refresh;
 
-/**
- * How the filter and the controls stand on a title line, as one group: it asks for its basis, never under its field at
- * its narrowest beside the controls.
- */
-function filterAndControls(): Item {
-  const group = declarations(".title-bar .title-end");
-  const basis = px((value(group, "flex") ?? "").split(/\s+/)[2]);
-  const field = px(value(declarations(".title-end .filter-field"), "min-width"));
-  const least = field + px(value(group, "gap")) + CONTROLS;
-  return { name: "filter and controls", size: Math.max(basis, least), least };
+/** The room of a title line in a window, with a scrollbar that takes `scrollbar` px from it. */
+function room(window: Window, scrollbar: number): number {
+  const bar = declarations(".title-bar");
+  const [, right = "", , left = ""] = (value(bar, "padding") ?? "").split(/\s+/);
+  return COLUMN[window] - scrollbar - px(left) - px(right);
 }
 
-/** Puts the items on lines in turn, one that does not fit starting the next one. A `null` gap means no wrapping. */
-function broken(items: Item[], inner: number, gap: number | null): Item[][] {
+/** The least the filter and the controls ask for together: the field at its floor beside them. */
+function filterAndControls(): number {
+  const floor = px(value(declarations(".title-end .filter-field"), "width"));
+  return floor + px(value(declarations(".title-bar .title-end"), "gap")) + CONTROLS;
+}
+
+interface Item {
+  name: string;
+  size: number;
+}
+
+/** Puts the items on lines in turn, one that does not fit starting the next one. */
+function broken(items: Item[], inner: number): string[][] {
   const lines: Item[][] = [[]];
   for (const item of items) {
     const line = lines.at(-1) ?? [];
-    const taken = line.reduce((sum, one) => sum + one.size + (gap ?? 0), 0);
-    if (gap !== null && line.length > 0 && taken + item.size > inner) {
+    const taken = line.reduce((sum, one) => sum + one.size + 8, 0);
+    if (line.length > 0 && taken + item.size > inner) {
       lines.push([item]);
     } else {
       line.push(item);
     }
   }
-  return lines;
+  return lines.map((line) => line.map((item) => item.name));
 }
 
 /**
- * Lays the title line of a Worktree out the way a wrapping flex line does: the items go on a line in turn, and an item
- * that does not fit starts the next one. Returns the lines of items, what overflows the column, and the width the
- * title gets on its own line.
+ * Lays out the title line of a Worktree with a filter. The line breaks on the least widths: the title whole, the path
+ * of its facts cut. What is left of the line of the title goes to the title block first, up to the width of its facts
+ * whole. Returns the lines, and how much of the path shows.
  */
-function layOut(column: number): { lines: Item[][]; overflow: string[]; titleWidth: number } {
-  const bar = declarations(".title-bar");
-  const [, right = "", , left = ""] = (value(bar, "padding") ?? "").split(/\s+/);
-  const inner = column - px(left) - px(right);
-  const wraps = value(bar, "flex-wrap") === "wrap";
-  const gaps = (value(bar, "gap") ?? "").split(/\s+/);
-  const gap = px(gaps[1] ?? gaps[0]);
-  const groupGap = px(value(declarations(".title-actions"), "gap"));
-  const block = (value(declarations(".title-block"), "flex") ?? "").split(/\s+/);
-  // A basis of auto is the width of its words: the name, the gap of its line and the legend. The path under it adds
-  // nothing, it is given no width of its own.
-  const words = NAME + px(value(declarations(".title-line"), "gap")) + MEASURED.legend;
-  const shrinks = block[1] !== "0";
-  const group = (name: string, sizes: number[]): Item => {
-    const size = sizes.reduce((sum, one) => sum + one, 0) + groupGap * (sizes.length - 1);
-    return { name, size, least: Math.max(...sizes) };
-  };
-  // The title of a Worktree asks for a width of its own on top of its words, which its facts are read in.
-  const least = /min\(100%, (\d+)px\)/.exec(
-    value(declarations(".worktree-bar .title-block"), "min-width") ?? "",
+function layOut(name: keyof typeof WORKTREES, window: Window, scrollbar: number) {
+  const worktree = WORKTREES[name];
+  const facts = worktree.branch + worktree.slug + 2 * MEASURED.factGap;
+  const least = Math.max(worktree.title, facts + MEASURED.cutPath);
+  const natural = Math.max(worktree.title, facts + worktree.path);
+  const buttons = worktree.buttons.reduce((sum, one) => sum + one, 0) + 8 * (worktree.buttons.length - 1);
+  const inner = room(window, scrollbar);
+  const lines = broken(
+    [
+      { name: "title", size: least },
+      { name: "buttons", size: buttons },
+      { name: "filter", size: filterAndControls() },
+    ],
+    inner,
   );
-  const asked = block[2] === "auto" ? words : px(block[2]);
-  const items: Item[] = [
-    {
-      name: "title",
-      size: Math.max(asked, Math.min(inner, Number(least?.[1] ?? 0))),
-      least: shrinks ? 0 : words,
-    },
-    group("actions", [MEASURED.openInEditor, MEASURED.openInTerminal, MEASURED.release]),
-    filterAndControls(),
-  ];
-  const lines = broken(items, inner, wraps ? gap : null);
-  const overflow = lines
-    .filter((line) => line.reduce((sum, one) => sum + one.size + gap, -gap) > inner)
-    .flatMap((line) =>
-      // The items of a crowded line give up width down to their least, and what cannot is what leaves the column.
-      line.reduce((sum, one) => sum + one.least + gap, -gap) > inner ? line.map((one) => one.name) : [],
-    );
-  const own = lines.find((line) => line.some((one) => one.name === "title")) ?? [];
-  const others = own.filter((one) => one.name !== "title").reduce((sum, one) => sum + one.size + gap, 0);
-  // The title grows into what its line leaves, and never shrinks below its words.
-  return { lines, overflow, titleWidth: Math.max(inner - others, shrinks ? 0 : words) };
+  const first = lines[0] ?? [];
+  const others =
+    (first.includes("buttons") ? buttons + 8 : 0) + (first.includes("filter") ? filterAndControls() + 8 : 0);
+  const block = Math.min(natural, inner - others);
+  return { lines, path: Math.min(worktree.path, block - facts), whole: worktree.path };
 }
+
+const ONE_LINE = [["title", "buttons", "filter"]];
+const FILTER_BELOW = [["title", "buttons"], ["filter"]];
+const BOTH_SCROLLBARS = [0, MEASURED.scrollbar];
 
 describe("the title line of a screen", () => {
   // jsdom loads no stylesheet and lays nothing out, so the layout is read from the CSS text and worked out from it.
@@ -155,80 +139,113 @@ describe("the title line of a screen", () => {
     expect(value(bar, "min-height")).toBe("52px");
   });
 
-  // The buttons leave no room for the group on the first line, even at 1280 px.
-  it.each([
-    ["at 1280 px", COLUMN.at1280],
-    ["at 1100 px", COLUMN.at1100],
-  ])("shows the path whole %s, with the filter and the controls on a second line", (_, column) => {
-    const { lines, overflow, titleWidth } = layOut(column);
+  describe.each(BOTH_SCROLLBARS)("with a scrollbar of %i px", (scrollbar) => {
+    it.each([
+      ["web", 1280, ONE_LINE],
+      ["web", 1100, FILTER_BELOW],
+      ["web", 960, FILTER_BELOW],
+      ["web-login", 1440, ONE_LINE],
+      ["web-login", 1100, FILTER_BELOW],
+      ["web-old", 960, ONE_LINE],
+    ] as const)(
+      "of %s at %i px sends the filter down only when it cannot share it",
+      (name, window, lines) => {
+        expect(layOut(name, window, scrollbar).lines).toEqual(lines);
+      },
+    );
 
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([
-      ["title", "actions"],
-      ["filter and controls"],
-    ]);
-    expect(overflow).toEqual([]);
-    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
+    it.each([
+      ["web", 960],
+      ["web", 1280],
+      ["web-login", 1440],
+      ["web-login", 1100],
+    ] as const)("of %s at %i px shows the path whole", (name, window) => {
+      const { path, whole } = layOut(name, window, scrollbar);
+
+      expect(path).toBe(whole);
+    });
+
+    it("cuts the path of a Removed Worktree rather than take a second line", () => {
+      const { path, whole } = layOut("web-old", 960, scrollbar);
+
+      expect(path).toBeLessThan(whole);
+      expect(path).toBeGreaterThanOrEqual(MEASURED.cutPath);
+    });
+
+    it.each([960, 1100] as const)(
+      "of the Overview holds the title, the filter and the controls on one line at %i px",
+      (window) => {
+        const items = [
+          { name: "title", size: MEASURED.overview },
+          { name: "filter", size: filterAndControls() },
+        ];
+
+        expect(broken(items, room(window, scrollbar))).toEqual([["title", "filter"]]);
+      },
+    );
   });
 
-  it.each([
-    ["", 0],
-    [", the scrollbars taking their share", 2 * MEASURED.scrollbar],
-  ])("keeps everything under the title on one line at the narrowest window%s", (_, taken) => {
-    const { lines, overflow, titleWidth } = layOut(COLUMN.narrowest - taken);
-
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([
-      ["title"],
-      ["actions", "filter and controls"],
-    ]);
-    expect(overflow).toEqual([]);
-    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
-  });
-
-  it.each([
-    ["at 1100 px", COLUMN.at1100],
-    ["at the narrowest window", COLUMN.narrowest - MEASURED.scrollbar],
-  ])("holds the whole title of the Overview, the filter and the controls on one line %s", (_, column) => {
-    const bar = declarations(".title-bar");
-    const [, right = "", , left = ""] = (value(bar, "padding") ?? "").split(/\s+/);
-    // The title block of the Overview asks for nothing but its least width, which is the title with its counts gone.
-    const items: Item[] = [
-      { name: "title", size: MEASURED.overview, least: MEASURED.overview },
-      filterAndControls(),
-    ];
-
-    const lines = broken(items, column - px(left) - px(right), 8);
-
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title", "filter and controls"]]);
-  });
-
-  it("never cuts the title of the Overview: the counts give way to it", () => {
-    expect(value(declarations(".overview-bar .title"), "flex")).toBe("none");
-    const block = declarations(".overview-bar .title-block");
-    expect(value(block, "flex")).toBe("1 1 0");
-    // Its least width is that of its words, the counts asking for none.
-    expect(value(block, "min-width")).toBe("min-content");
-    const counts = declarations(".overview-summary");
-    expect(value(counts, "flex")).toBe("1 1 0");
-    expect(value(counts, "width")).toBe("0");
-  });
-
-  it("lets the filter give way first, down to its least width, before anything goes to a line of its own", () => {
+  it("gives the room of the title line to the title block first, then to the filter", () => {
+    const block = declarations(".title-bar.filterable .title-block");
+    // It breaks the line on its least width and grows up to the width of its content, far ahead of the filter.
+    expect(value(block, "flex")).toBe("1000 1 auto");
+    expect(value(block, "width")).toBe("min-content");
+    expect(value(block, "max-width")).toBe("max-content");
+    expect(value(block, "min-width")).toBe("0");
     const group = declarations(".title-bar .title-end");
-    // Its share of the room of a line dwarfs that of the title, so the field takes its width before the title grows.
-    expect(value(group, "flex")).toBe("1000 1 260px");
-    expect(value(group, "min-width")).toBe("min-content");
+    expect(value(group, "flex")).toBe("1 1 auto");
+    expect(value(group, "width")).toBe("min-content");
+    expect(value(group, "max-width")).toBe("420px");
     expect(value(group, "justify-content")).toBe("flex-end");
+  });
+
+  it("keeps what follows the title at the end of its line", () => {
+    for (const next of [".title-actions", ".title-end"]) {
+      const selector = `.title-bar.filterable .title-block + ${next}`;
+      expect(value(declarations(selector), "margin-left"), selector).toBe("auto");
+    }
+  });
+
+  it("narrows the field to a floor of 140 px, and no further", () => {
     const field = declarations(".title-end .filter-field");
-    expect(value(field, "flex")).toBe("1 1 64px");
-    expect(value(field, "min-width")).toBe("64px");
+    expect(value(field, "flex")).toBe("1 1 140px");
+    expect(value(field, "width")).toBe("140px");
+    expect(value(field, "min-width")).toBe("140px");
     expect(value(field, "max-width")).toBe("220px");
-    // The group takes no more than the field at its widest beside the controls, the rest goes to the title.
-    expect(px(value(group, "max-width"))).toBeGreaterThanOrEqual(220 + px(value(group, "gap")) + CONTROLS);
     // The controls keep their words on one line beside the field, which is the only one to shrink.
     const controls = declarations(".title-end .title-controls");
     expect(value(controls, "flex")).toBe("none");
     expect(value(controls, "flex-wrap")).toBe("nowrap");
   });
+
+  it("never wraps the facts beside a filter, and cuts the path alone", () => {
+    const facts = declarations(".title-bar.filterable .worktree-facts");
+    expect(value(facts, "display")).toBe("grid");
+    // The branch and the slug ask for their words, the path for as little as its icon and a few characters.
+    expect(value(facts, "grid-template-columns")).toBe(
+      `max-content minmax(${String(MEASURED.cutPath)}px, max-content) max-content`,
+    );
+    expect(value(facts, "width")).toBe("auto");
+    expect(value(facts, "min-width")).toBe("0");
+  });
+
+  it("never cuts the title of the Overview: the counts give way to it", () => {
+    const line = declarations(".overview-bar .title-line");
+    expect(value(line, "display")).toBe("grid");
+    expect(value(line, "grid-template-columns")).toBe("max-content minmax(0, max-content)");
+    const counts = declarations(".overview-summary");
+    expect(value(counts, "overflow")).toBe("hidden");
+    expect(value(counts, "text-overflow")).toBe("ellipsis");
+    expect(value(counts, "white-space")).toBe("nowrap");
+  });
+
+  it("lays the title line out the same whether the list under it scrolls", () => {
+    const center = declarations(".center");
+    expect(value(center, "scrollbar-gutter")).toBe("stable");
+    // Text for a screen reader, placed out of the flow, stays in the pane that scrolls instead of scrolling the page.
+    expect(value(center, "position")).toBe("relative");
+  });
+
   it("never shrinks the title below its words, and only cuts it at the width of the column", () => {
     const block = declarations(".title-block");
     expect(value(block, "flex")).toBe("1 0 auto");

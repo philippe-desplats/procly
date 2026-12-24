@@ -651,6 +651,17 @@ describe("Escape while a filter is on", () => {
   });
 });
 
+describe("the counts of the Overview, which the title line may cut", () => {
+  it("can be read whole in their tooltip", async () => {
+    const pane = await overview();
+
+    const counts = pane.querySelector(".overview-summary")!;
+
+    expect(counts.getAttribute("title")).toBe(counts.textContent);
+    expect(counts.textContent).toContain("Services");
+  });
+});
+
 describe("the filter field", () => {
   it.each([
     ["the Overview", null, ["title-block", "title-end"]],

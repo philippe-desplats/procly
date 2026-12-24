@@ -55,13 +55,21 @@ export function Overview({
 } & LineActs) {
   const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
   const nothingRuns = overviewIsEmpty(needsYou, worktrees, report.jobs_outside_repositories);
+  const counts = overviewSummary(report);
   return (
     <section aria-label="Overview">
       <TitleBar
         title="Overview"
         className="overview-bar"
         filterable={!nothingRuns}
-        beside={nothingRuns ? null : <span className="overview-summary">{overviewSummary(report)}</span>}
+        beside={
+          // The line may cut the counts, which the tooltip still gives whole.
+          nothingRuns ? null : (
+            <span className="overview-summary" title={counts}>
+              {counts}
+            </span>
+          )
+        }
       >
         {controls}
       </TitleBar>
