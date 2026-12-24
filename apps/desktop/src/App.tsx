@@ -284,23 +284,19 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const failure = acted === null ? null : failureKeyOf(acted);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
-  const { keep, release: stopWaiting } = drawer;
+  const { keep } = drawer;
   const { pin } = tabs;
   const control = useMemo(
     () => ({
       selection,
       select: setSelection,
-      // A double click has had its 2 clicks, so the drawer has nothing left to wait for.
-      pin: (target: Selection) => {
-        stopWaiting();
-        pin(target);
-      },
+      pin,
       keep,
       showMenu: (target: Selection) => {
         rowMenuOf.current(target);
       },
     }),
-    [selection, pin, keep, stopWaiting],
+    [selection, pin, keep],
   );
   const pinPicked = useCallback((): void => {
     if (selection !== null) {
@@ -556,6 +552,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
         context,
         selected,
         named,
+        screen: checking ? "Doctor" : orphans ? "Orphans" : null,
         worktrees,
         needsYou,
         drawer: { drawn, open: drawer.open },

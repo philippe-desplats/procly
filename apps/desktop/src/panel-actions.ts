@@ -5,7 +5,7 @@ import type { MenuChoice } from "./protocol/MenuChoice";
 import type { MenuContext } from "./protocol/MenuContext";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { Selected } from "./selection";
-import { leaseUrl } from "./SelectedPanel";
+import { leaseUrl, placeOf } from "./SelectedPanel";
 import { runs } from "./state";
 
 /** One entry of the Actions panel. */
@@ -48,8 +48,10 @@ export interface PanelInput {
   /** What the menu bar is told it may do, so that the panel offers nothing the menu would refuse. */
   context: MenuContext;
   selected: Selected | null;
-  /** What Enter runs on the selection, as the bottom bar named it. */
+  /** What Enter runs on the selection, or on a screen with nothing to pick, as the bottom bar named it. */
   named: NamedAction | null;
+  /** The name of a screen with a primary action of its own and no item to pick, the Orphans and Doctor. */
+  screen: "Orphans" | "Doctor" | null;
   worktrees: WorktreeStatus[];
   /** The lines of Needs you, which a Go to entry counts for its Worktree. */
   needsYou: NeedsYou[];
@@ -85,18 +87,6 @@ function itemName(selected: Selected): string {
       throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
     }
   }
-}
-
-/** The title of the section of the selection: its name and the folder it runs in. */
-function itemTitle(selected: Selected): string {
-  // Only a Job runs outside any Repository.
-  const folder =
-    selected.worktree === null
-      ? selected.kind === "job"
-        ? selected.job.cwd
-        : ""
-      : basename(selected.worktree.path);
-  return `${itemName(selected)} in ${folder}`;
 }
 
 function itemActions(input: PanelInput, selected: Selected): PanelAction[] {
@@ -228,10 +218,22 @@ function goTo(input: PanelInput): PanelAction[] {
 /** The entries of the panel, section by section, a section without an entry left out. */
 export function panelSections(input: PanelInput): PanelSection[] {
   const { selected, context } = input;
+  const { screen, named } = input;
   return [
+    // A screen with no item to pick has its own primary action, which comes first as that of an item does.
+    ...(screen === null || named === null
+      ? []
+      : [{ title: screen, from: screen, actions: [{ id: "named", label: named.label, run: named.run }] }]),
     ...(selected === null
       ? []
-      : [{ title: itemTitle(selected), from: itemName(selected), actions: itemActions(input, selected) }]),
+      : [
+          {
+            title: `${itemName(selected)} in ${placeOf(selected)}`,
+            // A result found by typing says it as the bottom bar does.
+            from: `${itemName(selected)} · ${placeOf(selected)}`,
+            actions: itemActions(input, selected),
+          },
+        ]),
     ...(context.worktree === null
       ? []
       : [

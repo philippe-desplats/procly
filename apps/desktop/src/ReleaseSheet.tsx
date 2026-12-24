@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
@@ -21,6 +21,7 @@ import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { KeptLease } from "./protocol/KeptLease";
 import type { ReleaseReport } from "./protocol/ReleaseReport";
 import { foreignId } from "./selection";
+import { Sheet, useReturnFocus } from "./Sheet";
 
 /** Whether a report says what a release would do, or what it did. Only the verbs of the headings differ. */
 type Tense = "preview" | "result";
@@ -225,6 +226,16 @@ export function ReleaseSheet({
   onChanged: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: "reading" });
+  const cancel = useRef<HTMLButtonElement>(null);
+  useReturnFocus();
+
+  // The buttons come back after a release that failed, and the focus goes to the one that does no harm.
+  const failed = phase.kind === "confirm" && phase.error !== null;
+  useEffect(() => {
+    if (failed) {
+      cancel.current?.focus();
+    }
+  }, [failed]);
 
   useEffect(() => {
     let current = true;
@@ -283,103 +294,104 @@ export function ReleaseSheet({
   const busy = phase.kind === "reading" || pending;
   const confirmLabel = phase.kind === "reading" ? "Reading…" : pending ? "Releasing…" : loss?.button;
   return (
-    <div className="overlay overlay-centered">
-      <div
-        className="sheet sheet-release sheet-tall"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="release-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !pending) {
-            onClose();
-          }
-        }}
-      >
-        <div className="sheet-body">
-          <h2 id="release-title" className="title">
-            {`Release ${label}?`}
-          </h2>
-          {listed ? (
-            <p role="alert" className="warning">
-              <GlyphMark glyph="warning" />
-              <span>
-                Git still lists this Worktree, so an agent may still be working in it. A release stops what it
-                runs.
-              </span>
-            </p>
-          ) : null}
-          {phase.kind === "failure" ? (
-            <p role="alert" className="error">
-              {phase.message}
-            </p>
-          ) : null}
-          {loss === null ? null : (
-            <p role="alert" className="callout">
-              <GlyphMark glyph="failure" />
-              <span>
-                <strong>What this release deletes cannot be brought back.</strong> {loss.callout}
-              </span>
-            </p>
-          )}
-          {phase.kind === "reading" ? (
-            <>
-              <p className="caption">Reading what a release would do…</p>
-              <SkeletonPlan />
-            </>
-          ) : null}
-          {report === null ? null : (
-            <>
-              {nothing ? (
-                <p>Procly holds nothing in this Worktree, so there is nothing to release.</p>
-              ) : stops ? (
-                <>
-                  <p>Each Service and Job is stopped with its whole process tree.</p>
-                  <p className="loss">What it held in memory is lost.</p>
-                </>
-              ) : report.compose_services.length > 0 ? (
-                <p>No Service or Job stops in this Worktree.</p>
-              ) : (
-                <p>Nothing runs in this Worktree.</p>
-              )}
-              <Plan report={report} tense="preview" ended={ended} untouched={untouched} />
-              {forgotten === "" ? null : (
-                <p>
-                  {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
-                </p>
-              )}
-              {nothing || loss !== null ? null : <p>No data is deleted.</p>}
-            </>
-          )}
-          <p className="caption">From a terminal, in the Worktree:</p>
-          <CopyBox text={releaseCommand(path)} />
-        </div>
-        {/* Outside the body, so that a release that failed says why where it is seen without scrolling. */}
-        {phase.kind === "confirm" && phase.error !== null ? (
-          <p role="alert" className="error sheet-error">
-            {phase.error}
+    <Sheet
+      overlay="overlay overlay-centered"
+      className="sheet sheet-release sheet-tall"
+      labelledBy="release-title"
+      busy={pending}
+      onEscape={onClose}
+    >
+      <div className="sheet-body">
+        <h2 id="release-title" className="title">
+          {`Release ${label}?`}
+        </h2>
+        {listed ? (
+          <p role="alert" className="warning">
+            <GlyphMark glyph="warning" />
+            <span>
+              Git still lists this Worktree, so an agent may still be working in it. A release stops what it
+              runs.
+            </span>
           </p>
         ) : null}
-        <div className="actions">
-          <button
-            type="button"
-            className="button danger"
-            disabled={report === null || nothing || pending}
-            aria-busy={busy || undefined}
-            onClick={() => {
-              if (report !== null) {
-                release(report);
-              }
-            }}
-          >
-            {busy ? <GlyphMark glyph="busy" /> : null}
-            {confirmLabel ?? "Release"}
-          </button>
-          <button type="button" className="button default" autoFocus disabled={pending} onClick={onClose}>
-            Cancel
-          </button>
-        </div>
+        {phase.kind === "failure" ? (
+          <p role="alert" className="error">
+            {phase.message}
+          </p>
+        ) : null}
+        {loss === null ? null : (
+          <p role="alert" className="callout">
+            <GlyphMark glyph="failure" />
+            <span>
+              <strong>What this release deletes cannot be brought back.</strong> {loss.callout}
+            </span>
+          </p>
+        )}
+        {phase.kind === "reading" ? (
+          <>
+            <p className="caption">Reading what a release would do…</p>
+            <SkeletonPlan />
+          </>
+        ) : null}
+        {report === null ? null : (
+          <>
+            {nothing ? (
+              <p>Procly holds nothing in this Worktree, so there is nothing to release.</p>
+            ) : stops ? (
+              <>
+                <p>Each Service and Job is stopped with its whole process tree.</p>
+                <p className="loss">What it held in memory is lost.</p>
+              </>
+            ) : report.compose_services.length > 0 ? (
+              <p>No Service or Job stops in this Worktree.</p>
+            ) : (
+              <p>Nothing runs in this Worktree.</p>
+            )}
+            <Plan report={report} tense="preview" ended={ended} untouched={untouched} />
+            {forgotten === "" ? null : (
+              <p>
+                {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
+              </p>
+            )}
+            {nothing || loss !== null ? null : <p>No data is deleted.</p>}
+          </>
+        )}
+        <p className="caption">From a terminal, in the Worktree:</p>
+        <CopyBox text={releaseCommand(path)} />
       </div>
-    </div>
+      {/* Outside the body, so that a release that failed says why where it is seen without scrolling. */}
+      {phase.kind === "confirm" && phase.error !== null ? (
+        <p role="alert" className="error sheet-error">
+          {phase.error}
+        </p>
+      ) : null}
+      <div className="actions">
+        <button
+          type="button"
+          className="button danger"
+          disabled={report === null || nothing || pending}
+          aria-busy={busy || undefined}
+          onClick={() => {
+            if (report !== null) {
+              release(report);
+            }
+          }}
+        >
+          {busy ? <GlyphMark glyph="busy" /> : null}
+          {confirmLabel ?? "Release"}
+        </button>
+        <button
+          ref={cancel}
+          type="button"
+          className="button default"
+          autoFocus
+          disabled={pending}
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+    </Sheet>
   );
 }
 
@@ -400,28 +412,31 @@ function ResultSheet({
   onDone: () => void;
 }) {
   return (
-    <div className="overlay overlay-centered">
-      <div className="sheet sheet-release" role="dialog" aria-modal="true" aria-labelledby="released-title">
-        <div className="sheet-body">
-          <h2 id="released-title" className="title">
-            {`Released ${label}`}
-          </h2>
-          {holdsNothing(report) ? (
-            <p>
-              {forgot
-                ? "Nothing ran in this Worktree."
-                : "Procly held nothing in this Worktree, nothing was released."}
-            </p>
-          ) : null}
-          {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
-          <Plan report={report} tense="result" ended={[]} untouched={untouched} />
-        </div>
-        <div className="actions">
-          <button type="button" className="button default" autoFocus onClick={onDone}>
-            Done
-          </button>
-        </div>
+    <Sheet
+      overlay="overlay overlay-centered"
+      className="sheet sheet-release"
+      labelledBy="released-title"
+      onEscape={onDone}
+    >
+      <div className="sheet-body">
+        <h2 id="released-title" className="title">
+          {`Released ${label}`}
+        </h2>
+        {holdsNothing(report) ? (
+          <p>
+            {forgot
+              ? "Nothing ran in this Worktree."
+              : "Procly held nothing in this Worktree, nothing was released."}
+          </p>
+        ) : null}
+        {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
+        <Plan report={report} tense="result" ended={[]} untouched={untouched} />
       </div>
-    </div>
+      <div className="actions">
+        <button type="button" className="button default" autoFocus onClick={onDone}>
+          Done
+        </button>
+      </div>
+    </Sheet>
   );
 }

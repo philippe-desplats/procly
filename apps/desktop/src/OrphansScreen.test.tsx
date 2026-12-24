@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -6,6 +7,7 @@ import { App } from "./App";
 import { createDaemonStore, type Update } from "./daemon";
 import recordedGc from "./fixtures/gc.json";
 import recordedStatus from "./fixtures/status.json";
+import { MENU_CHOICE } from "./menu";
 import { createOrphanScanStore } from "./orphan-scan";
 import type { Response } from "./protocol/Response";
 
@@ -347,6 +349,57 @@ describe("the Orphans screen", () => {
     const buttons = Array.from(dialog.querySelectorAll(".actions button"), (button) => button.textContent);
     expect(buttons).toEqual([ALL_SIX, "Cancel"]);
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("closes its result on Escape, and gives the focus back to what opened the sheet", async () => {
+    app({ deleting: () => gc });
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+    fireEvent.click(await screen.findByRole("button", { name: "Check all" }));
+    const opener = deleteButton();
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: ALL_SIX }));
+    const result = await screen.findByRole("dialog", { name: /^Deleted/ });
+
+    await act(async () => {
+      fireEvent.keyDown(result, { key: "Escape" });
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(deleteButton()).toHaveFocus();
+  });
+
+  it("gives the focus to Cancel when the deletion fails", async () => {
+    app({ deleting: () => Promise.reject({ kind: "unreachable", message: "no Daemon answers" }) });
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+    const dialog = await openSheetWithAll();
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: ALL_SIX }));
+    });
+
+    expect(within(dialog).getByText("no Daemon answers")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("highlights what Enter does in the Actions panel, first", async () => {
+    const calls = app();
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+    await screen.findByRole("heading", { name: "web-login" });
+    const looked = (): number => calls.filter((call) => call.command === "list_orphans").length;
+    const before = looked();
+
+    await act(() => emit(MENU_CHOICE, "actions"));
+
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Look Again");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    });
+    expect(looked()).toBe(before + 1);
+    expect(screen.getByRole("heading", { name: "Orphans", level: 2 })).toBeInTheDocument();
   });
 
   it("asks a question as its title, with how many Orphans are checked", async () => {

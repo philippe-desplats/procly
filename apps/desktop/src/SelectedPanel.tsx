@@ -139,13 +139,16 @@ function namingOf(selected: Followed): Naming {
   }
 }
 
-/** Where the selection runs, as the bottom bar names it: the folder of its Worktree, else the directory of the Job. */
-function placeOf(selected: Followed): string {
+/**
+ * Where the selection runs, as the bottom bar and the Actions panel name it: the folder of its Worktree, else the
+ * directory of the Job.
+ */
+export function placeOf(selected: Selected): string {
   // Only a Job runs outside any Repository.
-  if (selected.kind === "job") {
-    return selected.worktree === null ? selected.job.cwd : basename(selected.worktree.path);
+  if (selected.kind === "job" && selected.worktree === null) {
+    return selected.job.cwd;
   }
-  return basename(selected.worktree.path);
+  return basename(selected.worktree!.path);
 }
 
 /**
@@ -450,7 +453,7 @@ function ForeignPanel({
       {stop === null ? null : (
         <PrimaryAction
           label={`Copy ${stop}`}
-          target={{ name, where: basename(worktree.path) }}
+          target={{ name, where: placeOf({ kind: "foreign", worktree, process }) }}
           run={() => {
             copy(stop, `Copied ${stop}`);
           }}

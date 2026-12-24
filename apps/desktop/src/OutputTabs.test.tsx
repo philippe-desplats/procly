@@ -805,6 +805,19 @@ describe("the tabs past the width of the bar", () => {
     expect(more()).toHaveTextContent("+2");
   });
 
+  it("leave no menu under the Actions panel, which gives +N the focus back", async () => {
+    await open3();
+    resize(46 + 138);
+    fireEvent.click(more() as HTMLElement);
+    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
+
+    await act(() => emit(MENU_CHOICE, "actions"));
+
+    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    expect(more()).toHaveFocus();
+  });
+
   it("are picked from the menu, which then holds what left the bar", async () => {
     await open3();
     resize(46 + 2 * 138);
@@ -930,25 +943,15 @@ describe("the tabs past the width of the bar", () => {
     expect(find).toHaveFocus();
   });
 
-  it("let the Actions panel, then the menu, then the filter take an Escape", async () => {
+  it("let the menu, then the filter take an Escape", async () => {
     await open3();
     resize(46 + 138);
     const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
     fireEvent.change(field, { target: { value: "worker" } });
     fireEvent.click(more() as HTMLElement);
-    // ⌘K, which presses nothing outside the menu.
-    await act(async () => {
-      await emit(MENU_CHOICE, "actions");
-    });
     const escape = (): void => {
       fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
     };
-
-    escape();
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
-    expect(field.value).toBe("worker");
 
     escape();
 
@@ -1171,11 +1174,12 @@ describe("a double click on a tile the drawer would cover", () => {
   }
 
   /** The `detail`th click of a sequence, on whatever is drawn at this point when it comes. */
-  function press(point: { x: number; y: number }, detail: number): HTMLElement {
-    const target = under(point);
-    fireEvent.mouseDown(target, { detail });
-    fireEvent.mouseUp(target, { detail });
-    fireEvent.click(target, { detail });
+  function press(point: { x: number; y: number }, detail: number, on?: HTMLElement): HTMLElement {
+    const target = on ?? under(point);
+    const event = { detail, clientX: point.x, clientY: point.y };
+    fireEvent.mouseDown(target, event);
+    fireEvent.mouseUp(target, event);
+    fireEvent.click(target, event);
     return target;
   }
 
@@ -1193,40 +1197,107 @@ describe("a double click on a tile the drawer would cover", () => {
   const SHUT = WINDOW - BOTTOM_BAR - 38;
   const OPEN = WINDOW - BOTTOM_BAR - 200;
 
-  it("reaches the same tile twice and pins it, then opens the drawer with the tile above it", async () => {
+  it("opens at once on a tile it covers, and keeps the tile in view", async () => {
     await openFailing();
 
-    const first = press(at(MAIN_API), 1);
-    expect(first).toBe(pickers()[MAIN_API]);
-    wait(400);
-    // Nothing moved: the drawer waits for the 2nd click.
-    expect(drawerTop()).toBe(SHUT);
-    const second = press(at(MAIN_API), 2);
-    fireEvent.doubleClick(second, { detail: 2 });
+    press(at(MAIN_API), 1);
 
-    expect(second).toBe(first);
-    expect(titles()).toContain("api · main");
-    expect(titles()).not.toContain(`api · main, ${PREVIEW}`);
-    // The 2 clicks are done, so the drawer opens without waiting further and the list scrolls to show the tile.
     expect(drawerTop()).toBe(OPEN);
     expect(bottomOf(MAIN_API)).toBe(drawerTop());
+  });
+
+  it("pins the tile double clicked, whose 2nd click lands on the drawer and does nothing", async () => {
+    await openFailing();
+
+    const [first, second] = doubleClickAt(at(MAIN_API), 100);
+
+    expect(first).toBe(pickers()[MAIN_API]);
+    expect(second).not.toBe(first);
+    expect(titles()).toContain("api · main");
+    expect(titles()).not.toContain(`api · main, ${PREVIEW}`);
     expect(asked).toContain("last_update");
     expect(asked.filter((command) => command === "stop_service" || command === "restart_service")).toEqual(
       [],
     );
   });
 
-  it("opens after 500 ms on a single click, and keeps the tile in view", async () => {
+  it("lets a click that comes back to the same place within 1 s reach nothing of the drawer", async () => {
     await openFailing();
 
-    press(at(MAIN_API), 1);
-    wait(499);
-    expect(drawerTop()).toBe(SHUT);
-    expect(scrolled).toBe(0);
-    wait(1);
+    press(at(WORKER), 1);
+    wait(999);
+    const second = press(at(WORKER), 1);
+
+    expect(second).toHaveAccessibleName("Stop worker");
+    expect(asked).not.toContain("stop_service");
+
+    // The one after it is its own.
+    press(at(WORKER), 1);
+    expect(asked).toContain("stop_service");
+  });
+
+  it("takes a click at the same place for its own after 1 s", async () => {
+    await openFailing();
+
+    press(at(WORKER), 1);
+    wait(1000);
+    press(at(WORKER), 1);
+
+    expect(asked).toContain("stop_service");
+  });
+
+  it("takes a click elsewhere in the drawer for its own at once", async () => {
+    await openFailing();
+
+    press(at(WORKER), 1);
+    const stop = under(at(WORKER));
+    press({ x: at(WORKER).x + 6, y: at(WORKER).y }, 1, stop);
+
+    expect(asked).toContain("stop_service");
+  });
+
+  it("starts no resize on the handle with the 2nd press of a double click", async () => {
+    boxes = moved(MAIN_API, 207);
+    await openFailing();
+    const point = at(MAIN_API);
+    press(point, 1);
+    const handle = under(point);
+    expect(handle).toHaveAccessibleName("Resize Output");
+    handle.setPointerCapture = () => undefined;
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: point.x, clientY: point.y });
+    fireEvent.pointerMove(handle, { clientX: point.x, clientY: point.y - 3 });
 
     expect(drawerTop()).toBe(OPEN);
-    expect(bottomOf(MAIN_API)).toBe(drawerTop());
+  });
+
+  it("resizes from a press on the handle away from the place of the pick", async () => {
+    await openFailing();
+    press(at(LOGIN_API), 1);
+    const handle = within(drawer()).getByRole("separator", { name: "Resize Output" });
+    handle.setPointerCapture = () => undefined;
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: at(LOGIN_API).x, clientY: OPEN });
+    fireEvent.pointerMove(handle, { clientX: at(LOGIN_API).x, clientY: OPEN - 3 });
+
+    expect(drawerTop()).toBe(OPEN - 3);
+  });
+
+  it("lets the 2nd click of a double click on Show output reach no button of the drawer", async () => {
+    await openFailing();
+    const point = { x: 600, y: 300 };
+    const show = within(screen.getByRole("main")).getByRole("button", { name: "Show output, api" });
+
+    press(point, 1, show);
+    const mark = within(drawer()).getByRole("button", { name: "Mark as Seen" });
+    press(point, 2, mark);
+    fireEvent.doubleClick(mark, { detail: 2 });
+
+    expect(asked).toContain("last_update");
+    expect(asked).not.toContain("mark_seen");
+    // A click of its own marks the failure.
+    press(point, 1, mark);
+    expect(asked).toContain("mark_seen");
   });
 
   it("brings the whole tile above the drawer, what sits under its button included", async () => {
@@ -1234,19 +1305,8 @@ describe("a double click on a tile the drawer would cover", () => {
     await openFailing();
 
     press(at(MAIN_API), 1);
-    wait(500);
 
     expect(bottomOf(MAIN_API) + underButton).toBe(drawerTop());
-  });
-
-  it("waits for a tile that only the bottom bar puts under the drawer", async () => {
-    // Its bottom edge, at 262, is above where the drawer would start in a window with no bottom bar.
-    boxes = moved(MAIN_API, 190);
-    await openFailing();
-
-    expect(press(at(MAIN_API, 250), 1)).toBe(pickers()[MAIN_API]);
-
-    expect(drawerTop()).toBe(SHUT);
   });
 
   it("stays open when a tile it covers in part is picked", async () => {
@@ -1269,7 +1329,7 @@ describe("a double click on a tile the drawer would cover", () => {
     expect(scrolled).toBe(0);
   });
 
-  it("opens at once on a tile picked from the keyboard, which has no 2nd click to wait for", async () => {
+  it("opens on a tile picked from the keyboard, and keeps it in view", async () => {
     await openFailing();
 
     fireEvent.click(pickers()[MAIN_API] as Element);
@@ -1290,7 +1350,6 @@ describe("a double click on a tile the drawer would cover", () => {
   it("leaves the list where the developer scrolled it when the drawer is hidden and shown again", async () => {
     await openFailing();
     press(at(MAIN_API), 1);
-    wait(500);
     fireEvent.click(within(drawer()).getByRole("button", { name: "Hide Output" }));
     scrolled = 0;
 
@@ -1299,11 +1358,11 @@ describe("a double click on a tile the drawer would cover", () => {
     expect(scrolled).toBe(0);
   });
 
-  it("never reaches Stop when the system allows longer between the 2 clicks than the drawer waits", async () => {
+  it("never reaches Stop when the system allows longer than 1 s between the 2 clicks", async () => {
     // `worker`, a Service that runs, on a tile drawn where the Stop of the drawer lands on it.
     await openFailing();
 
-    const [first, second] = doubleClickAt(at(WORKER), 700);
+    const [first, second] = doubleClickAt(at(WORKER), 1500);
 
     expect(first).toBe(pickers()[WORKER]);
     expect(second).toHaveAccessibleName("Stop worker");
@@ -1327,7 +1386,7 @@ describe("a double click on a tile the drawer would cover", () => {
       }),
     );
 
-    const [first, second] = doubleClickAt(at(LINE), 700);
+    const [first, second] = doubleClickAt(at(LINE), 1500);
 
     expect(first).toBe(pickers()[LINE]);
     expect(second).toHaveAccessibleName("Restart api");

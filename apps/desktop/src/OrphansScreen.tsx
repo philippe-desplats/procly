@@ -18,6 +18,7 @@ import { reportOfScan, useOrphanScan, type OrphanScan, type OrphanScanStore } fr
 import { PrimaryAction } from "./PrimaryAction";
 import type { GcReport } from "./protocol/GcReport";
 import type { Orphan } from "./protocol/Orphan";
+import { Sheet, useReturnFocus } from "./Sheet";
 import { StateGlyph } from "./StateMark";
 import { TitleBar } from "./TitleBar";
 
@@ -57,6 +58,8 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
 
   // Enter looks again and never deletes, on the button that opens the sheet included: the deletion goes through a click,
   // Space or ⌘⌫. Every other control keeps its own Enter.
+  const looksAt = (focused: Element): boolean =>
+    focused === deleteButton.current || focused.closest(`${TYPED_IN}, ${PRESSED}`) === null;
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const target = event.target instanceof Element ? event.target : null;
     const onDelete = target !== null && target === deleteButton.current;
@@ -69,7 +72,7 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
     }
     if (event.key === "Enter") {
       const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-      if (!modified && (onDelete || (target?.closest(`${TYPED_IN}, ${PRESSED}`) ?? null) === null)) {
+      if (!modified && (target === null || looksAt(target))) {
         event.preventDefault();
         void store.run();
       }
@@ -113,6 +116,7 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
       <PrimaryAction
         label="Look Again"
         listens={false}
+        runsAt={looksAt}
         run={() => {
           void store.run();
         }}
@@ -304,6 +308,16 @@ function CollectSheet({
   const [state, setState] = useState<
     { kind: "confirm"; error: string | null } | { kind: "deleting" } | { kind: "result"; report: GcReport }
   >({ kind: "confirm", error: null });
+  const cancel = useRef<HTMLButtonElement>(null);
+  useReturnFocus();
+
+  // The buttons come back after a deletion that failed, and the focus goes to the one that does no harm.
+  const failed = state.kind === "confirm" && state.error !== null;
+  useEffect(() => {
+    if (failed) {
+      cancel.current?.focus();
+    }
+  }, [failed]);
 
   function collect(): void {
     setState({ kind: "deleting" });
@@ -325,63 +339,64 @@ function CollectSheet({
   const effects = collectionEffects(shown);
   const loss = lossSentence(shown);
   return (
-    <div className="overlay overlay-centered">
-      <div
-        className="sheet sheet-release"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="collect-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !pending) {
-            onClose();
-          }
-        }}
-      >
-        <div className="sheet-body">
-          <h2 id="collect-title" className="title">
-            {`Delete ${orphansCount(shown.length)}?`}
-          </h2>
-          {loss === null ? null : (
-            <p role="alert" className="callout">
-              <GlyphMark glyph="failure" />
-              <span>{loss}</span>
-            </p>
-          )}
-          <p>Each one is deleted from the Daemon and from disk:</p>
-          <ul aria-label="What it deletes" className="list">
-            {effects.map((effect) => (
-              <li key={effect.text} className={effect.loss ? "item loss" : "item"}>
-                {effect.text}
-              </li>
-            ))}
-          </ul>
-          <p className={loss === null ? undefined : "loss"}>This cannot be undone.</p>
-          <p className="caption">From a terminal, which deletes every Orphan it finds, not only these:</p>
-          <CopyBox text={COLLECT_COMMAND} />
-        </div>
-        {state.kind === "confirm" && state.error !== null ? (
-          <p role="alert" className="error sheet-error">
-            {state.error}
+    <Sheet
+      overlay="overlay overlay-centered"
+      className="sheet sheet-release"
+      labelledBy="collect-title"
+      busy={pending}
+      onEscape={onClose}
+    >
+      <div className="sheet-body">
+        <h2 id="collect-title" className="title">
+          {`Delete ${orphansCount(shown.length)}?`}
+        </h2>
+        {loss === null ? null : (
+          <p role="alert" className="callout">
+            <GlyphMark glyph="failure" />
+            <span>{loss}</span>
           </p>
-        ) : null}
-        <div className="actions">
-          <button
-            type="button"
-            className="button danger"
-            disabled={pending}
-            aria-busy={pending || undefined}
-            onClick={collect}
-          >
-            {pending ? <GlyphMark glyph="busy" /> : null}
-            {pending ? "Deleting…" : deletionLabel(shown)}
-          </button>
-          {/* Cancel sits on the right and takes the focus, so that Enter never deletes by reflex. */}
-          <button type="button" className="button default" autoFocus disabled={pending} onClick={onClose}>
-            Cancel
-          </button>
-        </div>
+        )}
+        <p>Each one is deleted from the Daemon and from disk:</p>
+        <ul aria-label="What it deletes" className="list">
+          {effects.map((effect) => (
+            <li key={effect.text} className={effect.loss ? "item loss" : "item"}>
+              {effect.text}
+            </li>
+          ))}
+        </ul>
+        <p className={loss === null ? undefined : "loss"}>This cannot be undone.</p>
+        <p className="caption">From a terminal, which deletes every Orphan it finds, not only these:</p>
+        <CopyBox text={COLLECT_COMMAND} />
       </div>
-    </div>
+      {state.kind === "confirm" && state.error !== null ? (
+        <p role="alert" className="error sheet-error">
+          {state.error}
+        </p>
+      ) : null}
+      <div className="actions">
+        <button
+          type="button"
+          className="button danger"
+          disabled={pending}
+          aria-busy={pending || undefined}
+          onClick={collect}
+        >
+          {pending ? <GlyphMark glyph="busy" /> : null}
+          {pending ? "Deleting…" : deletionLabel(shown)}
+        </button>
+        {/* Cancel sits on the right and takes the focus, so that Enter never deletes by reflex. */}
+        <button
+          ref={cancel}
+          type="button"
+          className="button default"
+          autoFocus
+          disabled={pending}
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+    </Sheet>
   );
 }
 
@@ -389,38 +404,41 @@ function CollectSheet({
 function ResultSheet({ report, kept, onDone }: { report: GcReport; kept: number; onDone: () => void }) {
   const deleted = report.orphans.filter((orphan) => orphan.deleted).length;
   return (
-    <div className="overlay overlay-centered">
-      <div className="sheet sheet-release" role="dialog" aria-modal="true" aria-labelledby="result-title">
-        <div className="sheet-body">
-          <h2 id="result-title" className="title">
-            {`Deleted ${orphansCount(deleted)}`}
-          </h2>
-          <ul className="list">
-            {report.orphans.map((orphan) => (
-              <li key={orphanKey(orphan)} className="item item-block">
-                <span className="item-name">{describeOrphan(orphan).what}</span>
-                <span className="caption">{removedWorktreeLabel(orphan.worktree)}</span>
-                {orphan.deleted ? (
-                  <span className="muted">Deleted</span>
-                ) : (
-                  <span className="error">{`Not deleted: ${orphan.error ?? "the Daemon gave no reason"}`}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {report.warnings.map((warning) => (
-            <p key={warning} className="caption">
-              {warning}
-            </p>
+    <Sheet
+      overlay="overlay overlay-centered"
+      className="sheet sheet-release"
+      labelledBy="result-title"
+      onEscape={onDone}
+    >
+      <div className="sheet-body">
+        <h2 id="result-title" className="title">
+          {`Deleted ${orphansCount(deleted)}`}
+        </h2>
+        <ul className="list">
+          {report.orphans.map((orphan) => (
+            <li key={orphanKey(orphan)} className="item item-block">
+              <span className="item-name">{describeOrphan(orphan).what}</span>
+              <span className="caption">{removedWorktreeLabel(orphan.worktree)}</span>
+              {orphan.deleted ? (
+                <span className="muted">Deleted</span>
+              ) : (
+                <span className="error">{`Not deleted: ${orphan.error ?? "the Daemon gave no reason"}`}</span>
+              )}
+            </li>
           ))}
-          {kept === 0 ? null : <p className="caption">{`${orphansCount(kept)} kept, unchecked`}</p>}
-        </div>
-        <div className="actions">
-          <button type="button" className="button default" autoFocus onClick={onDone}>
-            Done
-          </button>
-        </div>
+        </ul>
+        {report.warnings.map((warning) => (
+          <p key={warning} className="caption">
+            {warning}
+          </p>
+        ))}
+        {kept === 0 ? null : <p className="caption">{`${orphansCount(kept)} kept, unchecked`}</p>}
       </div>
-    </div>
+      <div className="actions">
+        <button type="button" className="button default" autoFocus onClick={onDone}>
+          Done
+        </button>
+      </div>
+    </Sheet>
   );
 }

@@ -299,6 +299,7 @@ function Actions({
         type="button"
         className="button"
         aria-label={`Show output, ${name}`}
+        data-opens-output
         onClick={() => {
           onShowOutput(targetOfLine(line));
         }}

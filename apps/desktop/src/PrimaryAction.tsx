@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useEffectEvent, useRef } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 /** The primary action as something other than the bar offers it: what it is called and what runs it. */
@@ -31,19 +31,26 @@ export interface ActionTarget {
   where: string;
 }
 
+/** Enter is for the action while nothing has the focus, or the picked row or tile. */
+function onSelection(focused: Element): boolean {
+  return focused === document.body || focused.matches(PICKED);
+}
+
 /**
  * The primary action of what is on show, drawn in the bottom bar with what it acts on and its `↵` keycap, and run by
  * Enter. What owns the action renders it, so that what it starts, and how it goes, stay where they are drawn. At most
- * one is rendered. A screen that handles Enter itself gives `listens={false}`, so that the key runs it once.
+ * one is rendered. A screen that handles Enter itself gives `listens={false}`, so that the key runs it once, and
+ * `runsAt`, where its Enter runs it.
  *
  * Enter runs it only while nothing has the focus, or the picked row or tile: whatever else has it, a button, a field or
- * the resize handle of the drawer, keeps the key.
+ * the resize handle of the drawer, keeps the key. The keycap shows only while Enter would run it.
  */
 export function PrimaryAction({
   label,
   target,
   disabled = false,
   listens = true,
+  runsAt = onSelection,
   run,
 }: {
   label: string;
@@ -51,6 +58,7 @@ export function PrimaryAction({
   target?: ActionTarget;
   disabled?: boolean;
   listens?: boolean;
+  runsAt?: (focused: Element) => boolean;
   run: () => void;
 }) {
   const { element: slot, name } = useContext(PrimaryActionSlot);
@@ -87,8 +95,7 @@ export function PrimaryAction({
     ) {
       return;
     }
-    const focused = event.target;
-    if (focused !== document.body && !(focused instanceof Element && focused.matches(PICKED))) {
+    if (!(event.target instanceof Element && runsAt(event.target))) {
       return;
     }
     // Or the picked button would be pressed too.
@@ -110,6 +117,29 @@ export function PrimaryAction({
     };
   }, [listens, hidden]);
 
+  const button = useRef<HTMLButtonElement>(null);
+  const [enterRuns, setEnterRuns] = useState(true);
+  const follow = useEffectEvent(() => {
+    const focused = document.activeElement ?? document.body;
+    // On its own button, Enter presses it.
+    setEnterRuns(focused === button.current || runsAt(focused));
+  });
+  // After each render too: what is picked may have changed with the focus where it was.
+  useEffect(() => {
+    follow();
+  });
+  useEffect(() => {
+    const moved = (): void => {
+      follow();
+    };
+    document.addEventListener("focusin", moved);
+    document.addEventListener("focusout", moved);
+    return () => {
+      document.removeEventListener("focusin", moved);
+      document.removeEventListener("focusout", moved);
+    };
+  }, []);
+
   if (slot === null || hidden) {
     return null;
   }
@@ -122,14 +152,15 @@ export function PrimaryAction({
         </span>
       )}
       <button
+        ref={button}
         type="button"
         className="button action-bar-run"
-        aria-keyshortcuts="Enter"
+        aria-keyshortcuts={enterRuns ? "Enter" : undefined}
         disabled={disabled}
         onClick={run}
       >
         {label}
-        <kbd aria-hidden="true">↵</kbd>
+        {enterRuns ? <kbd aria-hidden="true">↵</kbd> : null}
       </button>
     </>,
     slot,

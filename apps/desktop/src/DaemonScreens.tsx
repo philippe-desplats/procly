@@ -7,6 +7,7 @@ import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon"
 import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
 import { GlyphMark } from "./Glyph";
+import { Sheet, useReturnFocus } from "./Sheet";
 import { formatMoment } from "./time";
 
 /** The command that has a session manager keep the Daemon running, which the developer runs in a terminal. */
@@ -317,49 +318,49 @@ function DaemonOfAnotherVersion({ daemon, app, store }: { daemon: number; app: n
 /** The sheet before a restart: what it does, what it costs, the command it stands for. Cancel is the default. */
 function RestartSheet({ store, onCancel }: { store: DaemonStore; onCancel: () => void }) {
   const restart = useAction(() => store.restartDaemon());
+  const cancel = useRef<HTMLButtonElement>(null);
+  useReturnFocus();
+
+  // The buttons come back after a restart that failed, and the focus goes to the one that does no harm.
+  const failed = !restart.pending && restart.error !== null;
+  useEffect(() => {
+    if (failed) {
+      cancel.current?.focus();
+    }
+  }, [failed]);
+
   return (
-    <div className="overlay">
-      <div
-        className="sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="restart-title"
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !restart.pending) {
-            onCancel();
-          }
-        }}
-      >
-        <h2 id="restart-title" className="title">
-          Restart the Daemon?
-        </h2>
-        <p>This stops the Daemon, then starts the one this app embeds.</p>
-        <p className="loss">Every Service and Job stops, in every Worktree.</p>
-        <p>Services come back once your agents or you run procly up again. Jobs do not come back.</p>
-        <p className="caption">The same, from a terminal:</p>
-        <CopyBox text={STOP_DAEMON} />
-        {restart.error === null ? null : (
-          <p role="alert" className="error">
-            {restart.error}
-          </p>
-        )}
-        {restart.pending ? <p className="caption">Restarting…</p> : null}
-        <div className="actions">
-          <button type="button" className="button danger" disabled={restart.pending} onClick={restart.start}>
-            Restart the Daemon
-          </button>
-          {/* Cancel sits on the right and takes the focus, so that Enter never restarts by reflex. */}
-          <button
-            type="button"
-            className="button default"
-            autoFocus
-            disabled={restart.pending}
-            onClick={onCancel}
-          >
-            Cancel
-          </button>
-        </div>
+    <Sheet className="sheet" labelledBy="restart-title" busy={restart.pending} onEscape={onCancel}>
+      <h2 id="restart-title" className="title">
+        Restart the Daemon?
+      </h2>
+      <p>This stops the Daemon, then starts the one this app embeds.</p>
+      <p className="loss">Every Service and Job stops, in every Worktree.</p>
+      <p>Services come back once your agents or you run procly up again. Jobs do not come back.</p>
+      <p className="caption">The same, from a terminal:</p>
+      <CopyBox text={STOP_DAEMON} />
+      {restart.error === null ? null : (
+        <p role="alert" className="error">
+          {restart.error}
+        </p>
+      )}
+      {restart.pending ? <p className="caption">Restarting…</p> : null}
+      <div className="actions">
+        <button type="button" className="button danger" disabled={restart.pending} onClick={restart.start}>
+          Restart the Daemon
+        </button>
+        {/* Cancel sits on the right and takes the focus, so that Enter never restarts by reflex. */}
+        <button
+          ref={cancel}
+          type="button"
+          className="button default"
+          autoFocus
+          disabled={restart.pending}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
       </div>
-    </div>
+    </Sheet>
   );
 }
