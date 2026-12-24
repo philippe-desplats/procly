@@ -41,6 +41,12 @@ describe("the window", () => {
     expect(declarations(".drawer")).toMatch(/flex:\s*none\s*;/);
   });
 
+  it("keeps a bar across its whole bottom, of the height the bounds of the drawer leave it", () => {
+    // Drawer.tsx takes these 36 px off the most it gives an open drawer, which drawer.test.tsx holds.
+    expect(declarations(".window")).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\) 36px\s*;/);
+    expect(declarations(".action-bar")).toMatch(/grid-column:\s*1 \/ -1\s*;/);
+  });
+
   it("lets the window alone size the open drawer, so that its handle announces the height it is drawn at", () => {
     expect(css).not.toMatch(/\.drawer-open\b/);
     expect(declarations(".drawer")).not.toMatch(/(min|max)-height/);
