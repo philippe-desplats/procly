@@ -12,6 +12,18 @@ function declarations(selector: string): string {
   return match?.[1] ?? "";
 }
 
+/** The value `selector` gives `property`, empty when it gives none. */
+function valueOf(selector: string, property: string): string {
+  return new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]*);`).exec(declarations(selector))?.[1]?.trim() ?? "";
+}
+
+/** The lengths of a value, in pixels, such as `[4, 14]` for `4px 14px`. */
+function pixels(selector: string, property: string): number[] {
+  return valueOf(selector, property)
+    .split(/\s+/)
+    .map((length) => Number.parseFloat(length));
+}
+
 // jsdom lays nothing out, so the shape of the window is read from the CSS text.
 describe("the window", () => {
   it("has 2 columns, the sidebar and the screen, which takes the width the right inspector had", () => {
@@ -36,15 +48,24 @@ describe("the window", () => {
 });
 
 describe("the names in the drawer", () => {
-  it.each([".drawer-title", ".drawer-label"])(
-    "gives the name in %s its whole width before what follows it takes any",
-    (selector) => {
-      // A track up to the width of the name is filled first, the track of the legend takes what is left.
-      expect(declarations(selector)).toMatch(
-        /grid-template-columns:\s*auto minmax\(0, max-content\) minmax\(0, 1fr\)\s*;/,
-      );
-    },
-  );
+  it("gives the name in the header its whole width before where the item runs takes any", () => {
+    // Tracks, which a line of flex items has not: it would cut the name along with the legend.
+    expect(declarations(".drawer-title")).toMatch(/display:\s*grid\s*;/);
+    // A track up to the width of the name is filled first, the track of the legend takes what is left.
+    expect(declarations(".drawer-title")).toMatch(
+      /grid-template-columns:\s*auto minmax\(0, max-content\) minmax\(0, 1fr\)\s*;/,
+    );
+  });
+
+  it("lets a long command give way before its Worktree in the bar, and cuts no short name there", () => {
+    expect(declarations(".drawer-label")).toMatch(/display:\s*grid\s*;/);
+    // 2 tracks that grow together, each up to its text: the shorter text is whole first, and the longer takes the rest.
+    expect(declarations(".drawer-label")).toMatch(
+      /grid-template-columns:\s*auto minmax\(0, max-content\) minmax\(0, max-content\)\s*;/,
+    );
+    // Packed at the start, or the track of the glyph would take the room that is left.
+    expect(declarations(".drawer-label")).toMatch(/justify-content:\s*start\s*;/);
+  });
 
   it("cuts a name or a legend that does not fit with an ellipsis, on one line", () => {
     for (const selector of [
@@ -72,6 +93,70 @@ describe("the header of the drawer", () => {
       /grid-template-areas:\s*"about actions"\s*"facts facts"\s*;/,
     );
   });
+
+  it.each([
+    [".drawer-head", "padding", "4px 14px"],
+    [".drawer-head", "gap", "2px 16px"],
+    [".drawer-head", "line-height", "1.3"],
+    [".drawer-head p", "margin", "0"],
+    [".drawer-head .facts", "gap", "1px 12px"],
+    [".drawer-head .port", "padding", "0 6px"],
+    [".drawer-head .button", "padding", "1px 8px"],
+    [".drawer-about", "gap", "1px 14px"],
+    [".controls", "gap", "2px"],
+    [".controls .caption", "line-height", "1"],
+  ])("keeps %s compact: %s is %s", (selector, property, value) => {
+    expect(valueOf(selector, property)).toBe(value);
+  });
+
+  /**
+   * The height of the header in the window of 1100 px by 720 px, added up from the stylesheet. How many lines the text
+   * takes there was measured in a real engine, on a Service, a Job and a Compose service: jsdom lays nothing out.
+   */
+  function headerHeight(item: "service" | "job" | "compose"): number {
+    const small = 11;
+    const body = 13;
+    const line = Number(valueOf(".drawer-head", "line-height"));
+    const [above = 0] = pixels(".drawer-head", "padding");
+    const [between = 0] = pixels(".drawer-head", "gap");
+    const [phrases = 0] = pixels(".drawer-about", "gap");
+    const [stacked = 0] = pixels(".controls", "gap");
+    const border = 2;
+    const button = body * line + 2 * (pixels(".drawer-head .button", "padding")[0] ?? 0) + border;
+    const port = small * line + 2 * (pixels(".drawer-head .port", "padding")[0] ?? 0) + border;
+    const copyBox =
+      small * Number(valueOf(".copybox code", "line-height")) +
+      2 * (pixels(".copybox", "padding")[0] ?? 0) +
+      border;
+    const about = (lines: number): number => lines * body * line + (lines - 1) * phrases;
+    const rows = {
+      service: { first: Math.max(about(1), button), facts: port },
+      job: {
+        first: Math.max(
+          about(2),
+          small * Number(valueOf(".controls .caption", "line-height") || line) + stacked + copyBox,
+        ),
+        facts: small * line,
+      },
+      compose: { first: Math.max(about(3), button + stacked + copyBox), facts: port },
+    }[item];
+    return 2 * above + rows.first + between + rows.facts + 1;
+  }
+
+  it.each([
+    ["service", 186],
+    ["job", 176],
+    ["compose", 149],
+  ] as const)(
+    "leaves the output of a %s more than the %i px it had beside the center, in a window 720 px high",
+    (item, before) => {
+      // 40 percent of the window, as drawer.test.tsx holds, less the bar and the line under it.
+      const under = 288 - 38 - 1;
+
+      // 3 px are kept for what the sum rounds.
+      expect(under - headerHeight(item)).toBeGreaterThanOrEqual(before + 3);
+    },
+  );
 });
 
 describe("the header of a Foreign process", () => {
@@ -86,6 +171,13 @@ describe("the header of a Foreign process", () => {
 });
 
 describe("the output of a Service", () => {
+  it("is not pushed out of the drawer by a long reason why it could not be read, which scrolls instead", () => {
+    const failure = declarations(".output-failure");
+    expect(failure).toMatch(/flex:\s*0 1 auto\s*;/);
+    expect(failure).toMatch(/min-height:\s*0\s*;/);
+    expect(failure).toMatch(/overflow-y:\s*auto\s*;/);
+  });
+
   it("keeps its lines whole and scrolls sideways, until Wrap folds them", () => {
     expect(declarations(".output")).toMatch(/white-space:\s*pre\s*;/);
     expect(declarations(".output.wrap")).toMatch(/white-space:\s*pre-wrap\s*;/);
