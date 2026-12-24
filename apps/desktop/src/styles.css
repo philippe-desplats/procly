@@ -180,10 +180,37 @@ body {
   padding: 0 8px 0 14px;
 }
 
-.drawer-bar .button {
+/* A tool of the bar, an icon alone so that the tabs keep the room. */
+.tool {
+  display: grid;
   flex: none;
-  padding: 2px 8px;
-  font-size: var(--size-small);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+.tool svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tool:hover,
+.tool[aria-pressed="true"],
+.tool[aria-expanded="true"],
+.tool[data-on="true"] {
+  background: var(--raise);
+  color: var(--text);
 }
 
 /* The tabs of the Output, in the room the tools leave. Its width is not that of its content: the tabs that fit are
@@ -390,17 +417,12 @@ body {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
 }
 
 .drawer-tools .caption {
-  margin: 0;
+  margin: 0 4px 0 0;
   white-space: nowrap;
-}
-
-/* A tool that is on, such as Follow. */
-.drawer-tools .button[aria-pressed="true"] {
-  background: var(--raise);
 }
 
 /* The header takes what it needs and the output the rest. When the drawer is too low for both, the header gives its

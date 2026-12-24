@@ -12,6 +12,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { ToolButton } from "./ToolButton";
+
 /** The height of a collapsed drawer, which is its bar alone, as the stylesheet draws it. */
 const BAR = 38;
 /** The least height of an open drawer, which leaves room under its bar for the header and some lines. */
@@ -183,9 +185,12 @@ export function Drawer({
         {tabs}
         <div className="drawer-tools">
           <div className="drawer-slot" ref={setSlot} />
-          <button type="button" className="button" title={`${action} ⌘J`} onClick={drawer.toggle}>
-            {action}
-          </button>
+          <ToolButton
+            icon={drawer.open ? "hide" : "show"}
+            label={action}
+            title={`${action} ⌘J`}
+            onClick={drawer.toggle}
+          />
         </div>
       </div>
       <ToolsSlot.Provider value={slot}>{children}</ToolsSlot.Provider>

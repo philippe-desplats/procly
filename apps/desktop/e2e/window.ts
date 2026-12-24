@@ -156,7 +156,8 @@ export async function openingDrawer(within = 60_000): Promise<void> {
     "the open Output drawer",
     async () => {
       if ((await textOf(DRAWER)) === null) {
-        await press("Show Output");
+        // An icon, which has a name and no text.
+        await pressNamed("Show Output");
       }
       return (await textOf(DRAWER)) !== null;
     },

@@ -620,6 +620,54 @@ describe("a tab picked", () => {
   });
 });
 
+describe("the tools of the bar", () => {
+  /** Each button of the tools: its accessible name, its tooltip and the text it draws. */
+  const tools = (): [string | null, string, string][] =>
+    [...drawer().querySelectorAll<HTMLElement>(".drawer-tools button")].map((button) => [
+      button.getAttribute("aria-label"),
+      button.title,
+      button.textContent,
+    ]);
+
+  const icon = (name: string, title = name): [string, string, string] => [name, title, ""];
+
+  it("are icons, each with its name for a screen reader and in a tooltip", async () => {
+    await open();
+
+    fireEvent.click(row("api", "web"));
+
+    expect(tools()).toEqual([
+      icon("Find"),
+      icon("Wrap"),
+      icon("Follow"),
+      icon("Copy Logs Command"),
+      icon("Show Output", "Show Output ⌘J"),
+    ]);
+  });
+
+  it("add Refresh in place of Follow for a Compose service, and say when Wrap is on", async () => {
+    const compose = changed((status) => {
+      worktreeAt(status, "/p/work/acme/web").containers = [
+        { service: "db", project: "web-main", compose: "postgres", port: 24002 },
+      ];
+    });
+    await open(answered(compose));
+    fireEvent.click(row("db", "web"));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Show Output" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap" }));
+
+    expect(tools()).toEqual([
+      icon("Refresh"),
+      icon("Find"),
+      icon("No Wrap"),
+      icon("Copy Logs Command"),
+      icon("Hide Output", "Hide Output ⌘J"),
+    ]);
+    expect(within(drawer()).getByRole("button", { name: "No Wrap" })).toHaveAttribute("data-on", "true");
+  });
+});
+
 describe("the tabs past the width of the bar", () => {
   /** The width jsdom gives the strip of tabs, which lays nothing out: 0 until a test sets one. */
   let width = 0;
