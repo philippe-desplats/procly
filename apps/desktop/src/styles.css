@@ -2857,7 +2857,8 @@ body {
   margin-top: 12px;
 }
 
-.orphan-head .subtitle {
+.orphan-head .subtitle,
+.orphan-head .caption {
   margin: 0;
 }
 

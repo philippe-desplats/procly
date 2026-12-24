@@ -14,7 +14,6 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 
 const AT = 1_793_907_200_000;
 const LOGIN = "/p/work/acme/web-login";
-const LONG = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
 type Status = StatusReport & { response: "status" };
 
