@@ -2049,12 +2049,12 @@ body {
   align-self: center;
 }
 
-/* What the developer just did, under the title bar, over the middle of the center. */
+/* What the developer just did, under the title bar, over the middle of the center, above the overlay of a sheet. */
 .toast-region {
   position: fixed;
   top: 60px;
   left: calc(236px + (100% - 236px) / 2);
-  z-index: 3;
+  z-index: 11;
   transform: translateX(-50%);
   pointer-events: none;
 }

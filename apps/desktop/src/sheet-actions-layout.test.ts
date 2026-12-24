@@ -72,4 +72,10 @@ describe("the overlay of a sheet", () => {
     expect(zIndex(".title-bar")).toBeGreaterThan(0);
     expect(zIndex(".overlay")).toBeGreaterThan(zIndex(".title-bar"));
   });
+
+  // A confirmation inside a sheet may answer with a toast alone, which the backdrop would otherwise dim or hide.
+  it("stays under the toast, which takes no click", () => {
+    expect(zIndex(".toast-region")).toBeGreaterThan(zIndex(".overlay"));
+    expect(declarations(".toast-region")).toMatch(/pointer-events:\s*none\s*;/);
+  });
 });
