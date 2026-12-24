@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { basename } from "./labels";
 import { commandIn } from "./services";
+import { jobEndWord, serviceEndText } from "./state";
 import type { AppliedRetention } from "./protocol/AppliedRetention";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { ReleaseReport } from "./protocol/ReleaseReport";
@@ -61,6 +62,44 @@ export function deletedDirectory(report: ReleaseReport): string | null {
 }
 
 /**
+ * What a release deletes for good, as its report says it: the Isolated containers a Retention policy deletes with their
+ * volumes, and the output directory with the logs. Null when it deletes nothing.
+ */
+export function lossOf(report: ReleaseReport): { button: string; callout: string } | null {
+  const containers = report.retention;
+  const logs = deletedDirectory(report) !== null;
+  if (containers.length === 0 && !logs) {
+    return null;
+  }
+  const counted =
+    containers.length === 0
+      ? []
+      : [`${containers.length} Isolated ${containers.length === 1 ? "Container" : "Containers"}`];
+  const button = `Release and Delete ${[...counted, ...(logs ? ["Logs"] : [])].join(" and ")}`;
+
+  const named = containers.map(
+    (applied) => `${applied.service} of the removed Worktree ${basename(applied.worktree)}`,
+  );
+  const clauses = [
+    ...(named.length === 0
+      ? []
+      : [
+          named.length === 1
+            ? `the Isolated container ${named[0]}, with its volumes`
+            : `the Isolated containers ${listOf(named)}, with their volumes`,
+        ]),
+    ...(logs ? ["the logs of the Services and Jobs of this Worktree"] : []),
+  ];
+  return { button, callout: `Deletes ${clauses.join(", and ")}.` };
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listOf(words: string[]): string {
+  const last = words.at(-1) ?? "";
+  return words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${last}` : last;
+}
+
+/**
  * What a release does to the Isolated container of a Worktree already removed, worded from one entry of the report:
  * the removed Worktree, the Service and the Retention policy that deletes the container now. The Worktree being
  * released keeps its own container, so the line never says "its" of it.
@@ -85,14 +124,37 @@ export interface Ended {
   services: number;
 }
 
+/** An ended Service or Job of a Worktree, as the plan of a release lists it. */
+export interface EndedItem {
+  kind: "service" | "job";
+  name: string;
+  /** How it ended, in the words of the rows of the window. */
+  word: string;
+}
+
 /**
- * How many ended Jobs and ended Services the status holds for a Worktree. The dry run lists only what runs, so the
- * sheet counts the rest from the status the window already has, with no request of its own.
+ * The ended Services and Jobs the status holds for a Worktree. The dry run lists only what runs, so the sheet reads
+ * the rest from the status the window already has, with no request of its own.
  */
-export function endedIn(worktree: Pick<WorktreeStatus, "jobs" | "services">): Ended {
+export function endedItems(worktree: Pick<WorktreeStatus, "jobs" | "services">): EndedItem[] {
+  return [
+    ...worktree.services.flatMap((service) =>
+      service.state === "ended"
+        ? [{ kind: "service" as const, name: service.service, word: serviceEndText(service.end) }]
+        : [],
+    ),
+    ...worktree.jobs.flatMap((job) =>
+      job.state === "ended"
+        ? [{ kind: "job" as const, name: `Job ${job.id}`, word: jobEndWord(job.end, false).word }]
+        : [],
+    ),
+  ];
+}
+
+export function endedCounts(items: EndedItem[]): Ended {
   return {
-    jobs: worktree.jobs.filter((job) => job.state === "ended").length,
-    services: worktree.services.filter((service) => service.state === "ended").length,
+    jobs: items.filter((item) => item.kind === "job").length,
+    services: items.filter((item) => item.kind === "service").length,
   };
 }
 

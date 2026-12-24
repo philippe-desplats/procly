@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { endedIn, endedWords, holdsNothing } from "./release";
+import { endedCounts, endedItems, endedWords, holdsNothing } from "./release";
 import type { ReleaseReport } from "./protocol/ReleaseReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 
 const exited = { kind: "exited", code: 1 } as const;
 
 describe("the ended items a release forgets", () => {
-  it("counts the ended Jobs and the ended Services, not the ones that run or restart", () => {
+  it("lists the ended Services and Jobs with how each ended, not the ones that run or restart", () => {
     const worktree: Pick<WorktreeStatus, "jobs" | "services"> = {
       jobs: [
         { id: "a", command: "make", cwd: "/p", state: "running" },
@@ -29,7 +29,11 @@ describe("the ended items a release forgets", () => {
       ],
     };
 
-    expect(endedIn(worktree)).toEqual({ jobs: 1, services: 1 });
+    expect(endedItems(worktree)).toEqual([
+      { kind: "service", name: "old", word: "exited 1" },
+      { kind: "job", name: "Job b", word: "exited 1" },
+    ]);
+    expect(endedCounts(endedItems(worktree))).toEqual({ jobs: 1, services: 1 });
   });
 
   it("words each kind alone, in the singular for one, and nothing when none is left", () => {

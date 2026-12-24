@@ -42,7 +42,7 @@ import {
 } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
-import { endedIn, type Ended } from "./release";
+import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
 import { foreignToShow, resolve, selectedKey, type Selection } from "./selection";
@@ -157,7 +157,8 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     path: string;
     label: string;
     listed: boolean;
-    ended: Ended;
+    branch: string | null;
+    ended: EndedItem[];
     foreign: ForeignProcess[];
   } | null>(null);
 
@@ -265,7 +266,8 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
       path: worktree.path,
       label: basename(worktree.path),
       listed: worktree.listed,
-      ended: endedIn(worktree),
+      branch: worktree.branch ?? null,
+      ended: endedItems(worktree),
       foreign: worktree.foreign ?? [],
     });
   };
@@ -608,6 +610,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
             path={releasing.path}
             label={releasing.label}
             listed={releasing.listed}
+            branch={releasing.branch}
             ended={releasing.ended}
             foreign={releasing.foreign}
             onClose={() => {

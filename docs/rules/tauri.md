@@ -42,7 +42,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 - **ALWAYS** send `gc --apply` from the app as `Request::Gc { apply: true, only }`, with `only` listing the Orphans of the dry run the developer confirmed, never as a bare apply.
   - `gc --apply` deletes the Isolated containers that are Orphans and their volumes, from what it finds when it runs, so a bare apply could delete data the sheet never showed. The Daemon deletes only the listed Orphans that still are, and reports the others as not deleted with the reason.
   - ADR 0009: `only` is the one request field the app sends that the CLI does not offer, and `procly gc --apply` keeps deleting every Orphan it finds.
-  - Example: the sheet keeps the `orphans` of the last `Gc { apply: false }`, and its Delete button sends them back unchanged as `only`.
+  - Example: the sheet keeps the `orphans` of the last `Gc { apply: false }` that were checked when it opened, and its delete button sends them back unchanged as `only`.
 
 - **NEVER** let the app guess the `procly` executable, pass the sidecar it embeds explicitly to `connect_or_start` and to every CLI command.
   - Inside a Tauri bundle `current_exe()` is the app, and starting it with `daemon` would launch a second app instead of the Daemon. A `procly` found on the `PATH` may be another release, whose Daemon the app could not talk to.
