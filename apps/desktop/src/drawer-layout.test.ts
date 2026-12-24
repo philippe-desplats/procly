@@ -41,6 +41,19 @@ describe("the window", () => {
     expect(declarations(".drawer")).toMatch(/flex:\s*none\s*;/);
   });
 
+  it("keeps a bar across its whole bottom, of the height the bounds of the drawer leave it", () => {
+    // Drawer.tsx takes these 36 px off the most it gives an open drawer, which drawer.test.tsx holds.
+    expect(declarations(".window")).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\) 36px\s*;/);
+    expect(declarations(".action-bar")).toMatch(/grid-column:\s*1 \/ -1\s*;/);
+  });
+
+  it("lets a long command in the bar give way without taking the room of its Worktree", () => {
+    // 2 tracks that grow together, each up to its text: the shorter text is whole first, and the longer takes the rest.
+    expect(declarations(".action-bar-target")).toMatch(
+      /grid-template-columns:\s*minmax\(0, max-content\) minmax\(0, max-content\)\s*;/,
+    );
+  });
+
   it("lets the window alone size the open drawer, so that its handle announces the height it is drawn at", () => {
     expect(css).not.toMatch(/\.drawer-open\b/);
     expect(declarations(".drawer")).not.toMatch(/(min|max)-height/);

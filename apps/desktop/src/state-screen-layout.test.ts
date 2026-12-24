@@ -21,9 +21,14 @@ describe("the state screen layout", () => {
     expect(Number(/padding:\s*(\d+)px\b/.exec(screen)?.[1])).toBeGreaterThanOrEqual(52);
   });
 
-  it("puts a centered column of 480 px at the top, not in the middle of the window", () => {
+  it("puts a column of 540 px in the middle of the window, as the mockup does, and never above its top", () => {
+    const screen = declarations(".state-screen");
+    expect(screen).toMatch(/flex-direction:\s*column\s*;/);
+    // `safe` keeps the top of a column taller than the window reachable by scrolling.
+    expect(screen).toMatch(/justify-content:\s*safe center\s*;/);
     const column = declarations(".state-column");
-    expect(column).toMatch(/max-width:\s*480px\s*;/);
+    expect(column).toMatch(/width:\s*100%\s*;/);
+    expect(column).toMatch(/max-width:\s*540px\s*;/);
     expect(column).toMatch(/margin:\s*0 auto\s*;/);
     expect(column).toMatch(/display:\s*flex\s*;/);
     expect(column).toMatch(/flex-direction:\s*column\s*;/);
@@ -32,25 +37,31 @@ describe("the state screen layout", () => {
     expect(css).not.toMatch(/\.state-screen::(before|after)/);
   });
 
-  it("gives the checks the 620 px of their own block, and no rule narrows it again", () => {
-    expect(declarations(".state-screen > section")).toMatch(/max-width:\s*620px\s*;/);
-    const narrowing = [...css.matchAll(/(\.state-[a-z-]+[^{]*)\{([^}]*max-width:\s*480px[^}]*)\}/g)].map(
-      (match) => match[1]?.trim(),
-    );
-    expect(narrowing).toEqual([".state-column"]);
+  it("gives the checks a block of their own, as wide as the column", () => {
+    const checks = declarations(".state-screen > section");
+    expect(checks).toMatch(/width:\s*100%\s*;/);
+    expect(checks).toMatch(/max-width:\s*540px\s*;/);
   });
 
-  it("draws the brand mark at the 22 px of the mockup", () => {
+  it("draws the brand mark at 60 px, and at 48 px on the empty Overview, as the mockup does", () => {
     const mark = declarations(".state-column > .brand-mark");
-    expect(mark).toMatch(/width:\s*22px\s*;/);
-    expect(mark).toMatch(/height:\s*22px\s*;/);
+    expect(mark).toMatch(/width:\s*60px\s*;/);
+    expect(mark).toMatch(/height:\s*60px\s*;/);
+    const small = declarations(".state-column.overview-empty > .brand-mark");
+    expect(small).toMatch(/width:\s*48px\s*;/);
+    expect(small).toMatch(/height:\s*48px\s*;/);
+  });
+
+  it("greys the last state while the Daemon does not answer, but never under a sheet", () => {
+    // A filter would pull the fixed sheet of a screen into the pane, so a pane holding one is left as it is.
+    const greyed = declarations(
+      '.workspace.stale > .center:not(:has([role="dialog"])),\n.workspace.stale > .drawer',
+    );
+    expect(greyed).toMatch(/opacity:\s*0\.55\s*;/);
+    expect(greyed).toMatch(/filter:\s*saturate\(0\.35\)\s*;/);
   });
 
   it("leaves the top of the window to the traffic lights, and lets it move the window", () => {
     expect(declarations(".state-drag")).toMatch(/position:\s*fixed\s*;/);
-  });
-
-  it("centers the line of the Daemon in the column, as the text around it", () => {
-    expect(declarations(".state-column > .daemon-line")).toMatch(/justify-content:\s*center\s*;/);
   });
 });

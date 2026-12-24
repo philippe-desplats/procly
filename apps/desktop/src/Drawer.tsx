@@ -6,6 +6,8 @@ const BAR = 38;
 const LEAST = 200;
 /** What an open drawer always leaves above it, for the title line of the screen and the first items of its list. */
 const CENTER = 200;
+/** The height of the bottom bar of the window, under the drawer, as the stylesheet draws it. */
+const BOTTOM_BAR = 36;
 /** Dragged under this height, the drawer collapses. */
 const COLLAPSES = 100;
 /** How far one press of an arrow key moves the edge. */
@@ -30,7 +32,7 @@ function useWindowHeight(): number {
 
 /** The most an open drawer takes of a window `within` px high. */
 function highest(within: number): number {
-  return Math.max(LEAST, within - CENTER);
+  return Math.max(LEAST, within - BOTTOM_BAR - CENTER);
 }
 
 /** `height` within the bounds of an open drawer in a window `within` px high. */

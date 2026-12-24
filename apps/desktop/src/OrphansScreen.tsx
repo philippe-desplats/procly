@@ -15,6 +15,7 @@ import {
   removedWorktreeLabel,
 } from "./orphans";
 import { reportOfScan, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
+import { PrimaryAction } from "./PrimaryAction";
 import type { GcReport } from "./protocol/GcReport";
 import type { Orphan } from "./protocol/Orphan";
 import { StateGlyph } from "./StateMark";
@@ -108,6 +109,14 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
 
   return (
     <section aria-label="Orphans">
+      {/* The listener above answers Enter, so the bar only names it and runs the same scan on a click. */}
+      <PrimaryAction
+        label="Look Again"
+        listens={false}
+        run={() => {
+          void store.run();
+        }}
+      />
       <TitleBar
         title="Orphans"
         under="What removed Worktrees left behind, in every Repository."
