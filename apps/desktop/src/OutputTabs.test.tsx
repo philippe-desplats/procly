@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import recorded from "./fixtures/status-overview.json";
+import { MENU_CHOICE } from "./menu";
 import type { Response } from "./protocol/Response";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { StatusReport } from "./protocol/StatusReport";
@@ -631,6 +632,30 @@ describe("a tab picked", () => {
     expect(labels()).toEqual(["api · main"]);
   });
 
+  it("keeps the filter that hides its item, and the bar offers nothing on it", async () => {
+    await open();
+    // The other button of the bar opens the Actions panel.
+    const primary = (): HTMLElement | null =>
+      within(screen.getByRole("contentinfo", { name: "Action bar" }))
+        .queryAllByRole("button")
+        .find((button) => button.getAttribute("aria-keyshortcuts") === "Enter") ?? null;
+    doubleClick(row("api", "web"));
+    fireEvent.click(row("worker", "web"));
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
+    fireEvent.change(field, { target: { value: "worker" } });
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    expect(field.value).toBe("worker");
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+    expect(center().queryByRole("button", { name: /^api/ })).not.toBeInTheDocument();
+    expect(primary()).not.toBeInTheDocument();
+
+    // The same pick offers its action once the screen draws it again.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(primary()).toBeInTheDocument();
+  });
+
   it("goes to the Worktree of its item when the screen on show does not list it", async () => {
     await open(answered(withJob()));
     doubleClick(row("api", "web"));
@@ -820,6 +845,119 @@ describe("the tabs past the width of the bar", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(within(drawer()).queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    ["on an entry of the menu", (): void => undefined],
+    // Tab leaves the menu open behind it, so the Escape has to reach it from anywhere.
+    [
+      "gone from it",
+      (): void => {
+        row("worker", "web").focus();
+      },
+    ],
+  ])("close the menu before a filter takes an Escape, with the focus %s", async (_, move) => {
+    await open3();
+    resize(46 + 138);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
+    fireEvent.change(field, { target: { value: "worker" } });
+    fireEvent.click(more() as HTMLElement);
+    move();
+    const escape = (): void => {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    };
+
+    escape();
+
+    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+    expect(field.value).toBe("worker");
+
+    escape();
+
+    expect(field.value).toBe("");
+  });
+
+  it("leave an Escape to a sheet opened over the menu, which stays for the next one", async () => {
+    await open3();
+    resize(46 + 138);
+    openMain();
+    fireEvent.click(more() as HTMLElement);
+    // A key that presses Release… opens the sheet with no press outside the menu.
+    fireEvent.click(center().getByRole("button", { name: "Release…" }));
+    const sheet = await screen.findByRole("dialog");
+    // What a webview does between 2 listeners of a key: the sheet is no longer a dialog of the page.
+    sheet.addEventListener("keydown", () => {
+      sheet.removeAttribute("role");
+    });
+
+    fireEvent.keyDown(within(sheet).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+
+    expect(sheet).not.toBeInTheDocument();
+    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
+  });
+
+  /** Opens the Find field of the output on show, which a Tab reaches with the menu still open behind it. */
+  function findField(): HTMLElement {
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Show Output" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Find" }));
+    const find = within(drawer()).getByRole("searchbox", { name: "Find in output" });
+    find.focus();
+    return find;
+  }
+
+  it("keep the field of Find whole on the Escape that closes the menu", async () => {
+    await open3();
+    resize(46 + 138);
+    const find = findField();
+    fireEvent.click(more() as HTMLElement);
+    find.focus();
+
+    // `false` when the window keeps the key, whose default action empties a search field in a webview.
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(false);
+
+    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("leave the next Escape alone once the menu is closed", async () => {
+    await open3();
+    resize(46 + 138);
+    fireEvent.click(more() as HTMLElement);
+    fireEvent.keyDown(within(drawer()).getByRole("menu"), { key: "Escape" });
+    const find = findField();
+
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(true);
+
+    expect(find).toHaveFocus();
+  });
+
+  it("let the Actions panel, then the menu, then the filter take an Escape", async () => {
+    await open3();
+    resize(46 + 138);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
+    fireEvent.change(field, { target: { value: "worker" } });
+    fireEvent.click(more() as HTMLElement);
+    // ⌘K, which presses nothing outside the menu.
+    await act(async () => {
+      await emit(MENU_CHOICE, "actions");
+    });
+    const escape = (): void => {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    };
+
+    escape();
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
+    expect(field.value).toBe("worker");
+
+    escape();
+
+    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+    expect(field.value).toBe("worker");
+
+    escape();
+
+    expect(field.value).toBe("");
   });
 
   it("mark +N while it holds an unseen failure", async () => {

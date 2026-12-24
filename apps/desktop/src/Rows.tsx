@@ -7,6 +7,11 @@ export function RemovedMark({ worktree }: { worktree: WorktreeStatus }) {
   return worktree.listed ? null : <span className="mark">Removed</span>;
 }
 
+/** What names a Foreign process: its command, or the name of its container. */
+export function foreignName(process: ForeignProcess): string {
+  return process.kind === "process" ? process.command : process.name;
+}
+
 /** What a Foreign process leaves to say after its name, quietly: its pid, or the Compose project and service it is. */
 export function foreignDetail(process: ForeignProcess): string {
   return process.kind === "process"

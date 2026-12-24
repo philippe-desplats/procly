@@ -4,6 +4,8 @@ import type { FailureKey } from "./daemon";
 import type { DoctorStore } from "./doctor";
 import { WorktreeChecks } from "./DoctorScreen";
 import { FactIcon } from "./FactIcon";
+import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
+import { NoMatch } from "./FilterField";
 import { GlyphMark } from "./Glyph";
 import type { JobStatus } from "./protocol/JobStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
@@ -22,6 +24,17 @@ export function worktreeIsEmpty(worktree: WorktreeStatus): boolean {
     (worktree.foreign ?? []).length === 0 &&
     (worktree.containers ?? []).length === 0
   );
+}
+
+/**
+ * How many Services the section holds, out of how many it has while a filter is on, and otherwise whether Compose
+ * services are among them.
+ */
+function servicesMeta(shown: number, declared: number, containers: number, query: string): string {
+  if (query !== "") {
+    return matchedCount(shown, declared);
+  }
+  return containers === 0 ? String(shown) : `${String(shown)}, Compose services included`;
 }
 
 /** What the screen says when nothing runs, and where what a Removed Worktree left behind waits. */
@@ -46,8 +59,8 @@ function NothingRuns({ listed }: { listed: boolean }) {
 
 /**
  * One Worktree in detail: what runs in it that Procly did not start, then its Services, its Isolated Compose services
- * among them, and its Jobs, as tiles, then its Doctor checks. It draws what the status returns and nothing else. A tile
- * picks the item for the drawer, which holds the Stop and the Restart.
+ * among them, and its Jobs, as tiles, then its Doctor checks. It draws what the status returns and nothing else, or
+ * what the filter keeps of it. A tile picks the item for the drawer, which holds the Stop and the Restart.
  */
 export function WorktreeScreen({
   worktree,
@@ -80,9 +93,12 @@ export function WorktreeScreen({
 }) {
   const items = useRef<HTMLDivElement>(null);
   useTileArrows(items);
-  const foreign = worktree.foreign ?? [];
-  const containers = worktree.containers ?? [];
-  const services = worktree.services.length + containers.length;
+  const { query } = useFilter();
+  const kept = matchingItems(worktree, query);
+  const { foreign, containers, jobs } = kept;
+  const services = kept.services.length + containers.length;
+  const declared = worktree.services.length + (worktree.containers ?? []).length;
+  const empty = worktreeIsEmpty(worktree);
   return (
     <section>
       <WorktreeHeader
@@ -94,15 +110,21 @@ export function WorktreeScreen({
           onRelease(worktree);
         }}
         onShowOrphans={onShowOrphans}
+        filterable={!empty}
       />
       {banner}
-      {worktreeIsEmpty(worktree) ? <NothingRuns listed={worktree.listed} /> : null}
+      {empty ? <NothingRuns listed={worktree.listed} /> : null}
+      {query !== "" && kept.shown === 0 && !empty ? <NoMatch /> : null}
       <div ref={items}>
         {foreign.length === 0 ? null : (
           <Section
             title="Foreign processes"
             badges={<span className="badge badge-warn">{foreign.length}</span>}
-            meta="Procly never stops a process it did not start"
+            meta={
+              query === ""
+                ? "Procly never stops a process it did not start"
+                : matchedCount(foreign.length, (worktree.foreign ?? []).length)
+            }
           >
             <ul className="list tiles">
               {foreign.map((process) => (
@@ -112,14 +134,9 @@ export function WorktreeScreen({
           </Section>
         )}
         {services === 0 ? null : (
-          <Section
-            title="Services"
-            meta={
-              containers.length === 0 ? String(services) : `${String(services)}, Compose services included`
-            }
-          >
+          <Section title="Services" meta={servicesMeta(services, declared, containers.length, query)}>
             <ul className="list tiles">
-              {worktree.services.map((service) => (
+              {kept.services.map((service) => (
                 <ServiceTile
                   key={service.service}
                   service={service}
@@ -134,10 +151,13 @@ export function WorktreeScreen({
             </ul>
           </Section>
         )}
-        {worktree.jobs.length === 0 ? null : (
-          <Section title="Jobs" meta={String(worktree.jobs.length)}>
+        {jobs.length === 0 ? null : (
+          <Section
+            title="Jobs"
+            meta={query === "" ? String(jobs.length) : matchedCount(jobs.length, worktree.jobs.length)}
+          >
             <ul className="list tiles">
-              {worktree.jobs.map((job) => (
+              {jobs.map((job) => (
                 <JobTile key={job.id} job={job} seen={seen} meta="" />
               ))}
             </ul>
@@ -193,24 +213,37 @@ export function OutsideRepositoriesScreen({
 }) {
   const groups = useRef<HTMLDivElement>(null);
   useTileArrows(groups);
-  const directories = [...new Set(jobs.map((job) => job.cwd))];
+  const { query } = useFilter();
+  const kept = jobs.filter((job) => matchesOutsideJob(query, job));
+  const directories = [...new Set(kept.map((job) => job.cwd))];
   return (
     <section aria-label="Outside Repositories">
-      <TitleBar title="Outside Repositories" under="Jobs started from a directory in no git Repository">
+      <TitleBar
+        title="Outside Repositories"
+        under="Jobs started from a directory in no git Repository"
+        filterable
+      >
         {controls}
       </TitleBar>
-      <Section title="Jobs" meta={String(jobs.length)}>
-        <div ref={groups}>
-          {directories.map((directory) => (
-            <DirectoryJobs
-              key={directory}
-              directory={directory}
-              jobs={jobs.filter((job) => job.cwd === directory)}
-              seen={seen}
-            />
-          ))}
-        </div>
-      </Section>
+      {kept.length === 0 ? (
+        <NoMatch />
+      ) : (
+        <Section
+          title="Jobs"
+          meta={query === "" ? String(jobs.length) : matchedCount(kept.length, jobs.length)}
+        >
+          <div ref={groups}>
+            {directories.map((directory) => (
+              <DirectoryJobs
+                key={directory}
+                directory={directory}
+                jobs={kept.filter((job) => job.cwd === directory)}
+                seen={seen}
+              />
+            ))}
+          </div>
+        </Section>
+      )}
       <p className="foot-note">
         A Job started outside a Repository holds no Lease. Its folder is not a Worktree, so nothing releases
         it.

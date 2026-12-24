@@ -1,11 +1,13 @@
 import { useRef, type ReactNode } from "react";
 
+import { FilterField } from "./FilterField";
 import { useClearance } from "./useClearance";
 
 /**
  * The line a screen opens with: its title, and what the screen says about itself at the other end, such as when the
  * last answer was read and the button that asks for another. The title keeps the width of its words: when the line is
- * too narrow for everything, the actions and the controls go down to a line of their own rather than cutting it.
+ * too narrow for everything, the filter of the screen gives way first, down to its least width, then what follows the
+ * title goes down to a line of its own rather than cutting it, the filter and the controls together.
  */
 export function TitleBar({
   title,
@@ -14,6 +16,7 @@ export function TitleBar({
   under,
   facts,
   actions,
+  filterable = false,
   className,
   children,
 }: {
@@ -28,14 +31,18 @@ export function TitleBar({
   facts?: ReactNode;
   /** The buttons that act on what the screen shows, between the title and the controls. */
   actions?: ReactNode;
+  /** Whether the screen lists items to filter, which puts the field of the filter beside the controls. */
+  filterable?: boolean;
   className?: string;
   /** The controls at the end of the line: when the answer was read, and Refresh. */
   children?: ReactNode;
 }) {
   const bar = useRef<HTMLElement>(null);
   useClearance(bar);
+  const controls = children === undefined ? null : <div className="title-controls">{children}</div>;
+  const classes = ["title-bar", ...(className === undefined ? [] : [className])];
   return (
-    <header ref={bar} className={className === undefined ? "title-bar" : `title-bar ${className}`}>
+    <header ref={bar} className={[...classes, ...(filterable ? ["filterable"] : [])].join(" ")}>
       <div className="title-block" title={tooltip}>
         <div className="title-line">
           <h2 className="title">{title}</h2>
@@ -45,7 +52,14 @@ export function TitleBar({
         {facts}
       </div>
       {actions === undefined ? null : <div className="title-actions">{actions}</div>}
-      {children === undefined ? null : <div className="title-controls">{children}</div>}
+      {filterable ? (
+        <div className="title-end">
+          <FilterField />
+          {controls}
+        </div>
+      ) : (
+        controls
+      )}
     </header>
   );
 }
