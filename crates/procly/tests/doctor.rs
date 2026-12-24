@@ -1349,11 +1349,20 @@ fn a_service_running_on_the_lease_of_a_pinned_branch_its_worktree_has_since_left
 #[test]
 fn a_service_of_a_worktree_on_a_pinned_branch_runs_on_every_lease_of_that_service() {
     let setup = Setup::healthy();
-    let ports = format!("ports = {{ http = {}, admin = {} }}", free_port(), free_port());
-    let (develop, _http) = pinned_develop(&setup, &format!("{ports}\nhealth = {{ port = 'http' }}"));
-    let admin = printed_lease(&setup, &develop, "PORT_ADMIN");
+    let (develop, _http) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
     assert_success(&setup.run(&develop, &["up", "web"]));
-    let _server = ForeignServer::start(&setup.main_worktree, admin);
+    // A Port name declared once `web` runs gets a Lease it was not started on, as in a Worktree.
+    let declared = std::fs::read_to_string(develop.join("procly.toml")).expect("read the configuration");
+    let with_admin = declared.replacen(
+        "ports = { http = ",
+        &format!(
+            "health = {{ port = 'http' }}\nports = {{ admin = {}, http = ",
+            free_port()
+        ),
+        1,
+    );
+    write(&develop, "procly.toml", &with_admin);
+    let _server = ForeignServer::start(&setup.main_worktree, printed_lease(&setup, &develop, "PORT_ADMIN"));
 
     let document = json_succeeded(&setup.doctor());
 
@@ -1450,6 +1459,71 @@ fn the_prompt_treats_a_foreign_process_on_the_lease_of_a_pinned_branch_as_on_the
         problem = develop_lease_held_by(port, &server)
     );
     assert!(prompt.ends_with(&listed), "{prompt}");
+}
+
+/// The start of the problem `doctor` reports for a process holding the Lease `port` of `web.http` of the Pinned branch
+/// `develop`, up to the name of that process.
+fn develop_lease_held(port: u16) -> String {
+    format!("lease web.http port {port} of the Pinned branch develop is held by process ")
+}
+
+#[test]
+fn a_job_of_procly_on_the_lease_of_a_pinned_branch_is_a_problem() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let server = format!("{} --port {port}", test_server().display());
+    assert_success(&setup.run(&develop, &["run", &server]));
+    eventually("the Job to listen", || listens(port));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert!(
+        message(&document, "leased_ports").starts_with(&develop_lease_held(port)),
+        "{}",
+        message(&document, "leased_ports")
+    );
+}
+
+#[test]
+fn another_service_listening_on_the_lease_of_a_pinned_branch_is_a_problem() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let configuration = std::fs::read_to_string(develop.join("procly.toml")).expect("read the configuration");
+    write(
+        &develop,
+        "procly.toml",
+        &format!(
+            "{configuration}[services.squatter]\nrun = '{} --port {port}'\n",
+            test_server().display()
+        ),
+    );
+    assert_success(&setup.run(&develop, &["up", "squatter"]));
+    assert!(listens(port));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert!(
+        message(&document, "leased_ports").starts_with(&develop_lease_held(port)),
+        "{}",
+        message(&document, "leased_ports")
+    );
+}
+
+#[test]
+fn a_service_reattached_on_the_lease_of_a_pinned_branch_its_worktree_has_since_left_is_no_foreign_process() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    assert_success(&setup.run(&develop, &["up", "web"]));
+    git(&develop, &["switch", "--quiet", "--create", "feature"]);
+    setup.procly.kill_daemon();
+    assert_success(&setup.run(&develop, &["status"]));
+    assert!(listens(port));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
 }
 
 #[test]
