@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useRef } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
 import { basename, worktreeTooltip } from "./labels";
@@ -14,8 +14,8 @@ import { foreignDetail, RemovedMark } from "./Rows";
 import { foreignId } from "./selection";
 import { foreignWord, jobWord, serviceWord } from "./state";
 import { Tile } from "./Tile";
-import { isArrow, neighbour } from "./tile-grid";
 import { leaseFact, serviceFacts } from "./tile-facts";
+import { useTileArrows } from "./useTileArrows";
 
 /**
  * Every item of the answer as tiles, grouped by Worktree, the Worktrees that need the developer first, in the order the
@@ -33,13 +33,15 @@ export function TileGroups({
   /** When the answer was read, the day the times are compared with. */
   at: number;
 }) {
+  const groups = useRef<HTMLDivElement>(null);
+  useTileArrows(groups);
   const needy = new Set(needsYou.map((line) => line.worktree));
   const worktrees = report.repositories
     .flatMap((repository) => repository.worktrees)
     .filter((worktree) => itemsIn(worktree) > 0)
     .sort((a, b) => Number(needy.has(b.path)) - Number(needy.has(a.path)));
   return (
-    <div className="tile-groups" onKeyDown={moveAcross}>
+    <div className="tile-groups" ref={groups}>
       {worktrees.map((worktree) => (
         <WorktreeGroup key={worktree.path} worktree={worktree} seen={seen} at={at} />
       ))}
@@ -57,25 +59,6 @@ export function TileGroups({
       )}
     </div>
   );
-}
-
-/**
- * Moves from the tile that has the focus to the one the arrow key points at, and picks it, so that the developer browses
- * without the mouse. An arrow with a modifier, or on a port pill, is left alone.
- */
-function moveAcross(event: KeyboardEvent<HTMLDivElement>): void {
-  if (!isArrow(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
-    return;
-  }
-  const tiles = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".tile-select")];
-  const from = tiles.find((tile) => tile === event.target);
-  if (from === undefined) {
-    return;
-  }
-  event.preventDefault();
-  const to = neighbour(from, tiles, event.key);
-  to?.focus();
-  to?.click();
 }
 
 function itemsIn(worktree: WorktreeStatus): number {

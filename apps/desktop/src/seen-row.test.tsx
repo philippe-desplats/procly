@@ -211,7 +211,7 @@ describe("the lines and tiles of the Overview", () => {
     const drawn = overviewItems(true);
 
     for (const text of drawn.querySelectorAll(
-      ".needs-line .item-name, .needs-line .word, .tile[data-seen] .tile-name, .tile[data-seen] .word",
+      ".needs-line .item-name, .needs-line .word, .needs-line .glyph, .tile[data-seen] .tile-name, .tile[data-seen] .word, .tile[data-seen] .glyph",
     )) {
       expect(colourOf(text), `.${text.className}`).toEqual(muted);
     }

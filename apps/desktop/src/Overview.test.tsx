@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -431,7 +432,7 @@ describe("the tiles of the Overview", () => {
       glyph: "failure",
       name: "api",
       kind: "Process · exited 1",
-      meta: "started 2026-11-04 19:31",
+      meta: "4 Nov 19:31",
       fact: "Lease 18742",
       ports: ["18742"],
     });
@@ -649,37 +650,37 @@ describe("copying from the Overview", () => {
   });
 });
 
+/**
+ * jsdom lays nothing out, so each tile is given the box of a grid of 3 columns: the 6 tiles of `web` on 2 rows, then
+ * the 2 of `web-login`, the one of `web-old` and the one outside any Repository, a row each.
+ */
+function laidOut(pane: HTMLElement): void {
+  const at: [top: number, column: number][] = [
+    [0, 0],
+    [0, 1],
+    [0, 2],
+    [90, 0],
+    [90, 1],
+    [90, 2],
+    [220, 0],
+    [220, 1],
+    [350, 0],
+    [480, 0],
+  ];
+  const buttons = [...pane.querySelectorAll<HTMLElement>(".tile-select")];
+  expect(buttons).toHaveLength(at.length);
+  for (const [index, button] of buttons.entries()) {
+    const [top, column] = at[index] ?? [0, 0];
+    const left = column * 210;
+    button.getBoundingClientRect = () => new DOMRect(left, top, 200, 80);
+  }
+}
+
+function nameOf(element: Element | null): string {
+  return element?.querySelector(".tile-name")?.textContent ?? "";
+}
+
 describe("the arrow keys on the tiles", () => {
-  /**
-   * jsdom lays nothing out, so each tile is given the box of a grid of 3 columns: the 6 tiles of `web` on 2 rows, then
-   * the 2 of `web-login`, the one of `web-old` and the one outside any Repository, a row each.
-   */
-  function laidOut(pane: HTMLElement): void {
-    const at: [top: number, column: number][] = [
-      [0, 0],
-      [0, 1],
-      [0, 2],
-      [90, 0],
-      [90, 1],
-      [90, 2],
-      [220, 0],
-      [220, 1],
-      [350, 0],
-      [480, 0],
-    ];
-    const buttons = [...pane.querySelectorAll<HTMLElement>(".tile-select")];
-    expect(buttons).toHaveLength(at.length);
-    for (const [index, button] of buttons.entries()) {
-      const [top, column] = at[index] ?? [0, 0];
-      const left = column * 210;
-      button.getBoundingClientRect = () => new DOMRect(left, top, 200, 80);
-    }
-  }
-
-  function nameOf(element: Element | null): string {
-    return element?.querySelector(".tile-name")?.textContent ?? "";
-  }
-
   /** Focuses the tile `from` of `group`, presses `key` on it, and says which tile has the focus. */
   async function pressing(key: string, from: string, folder: string, modifiers = {}): Promise<string> {
     const pane = await overview();
@@ -741,6 +742,135 @@ describe("the arrow keys on the tiles", () => {
     fireEvent.keyDown(pill, { key: "ArrowRight" });
 
     expect(document.activeElement).toBe(pill);
+  });
+});
+
+// WebKit on macOS, the engine of the window, gives no focus to a clicked button: a tile is picked and the focus stays on
+// the body. jsdom gives none to a click either.
+describe("the arrow keys once a tile is picked without the focus", () => {
+  async function picked(): Promise<{ pane: HTMLElement; names: () => string[] }> {
+    const pane = await overview();
+    laidOut(pane);
+    fireEvent.click(within(group(pane, "web")).getByRole("button", { name: /^api/ }));
+    expect(document.activeElement).toBe(document.body);
+    const names = (): string[] =>
+      [...pane.querySelectorAll('.tile-select[aria-pressed="true"] .tile-name')].map(
+        (name) => name.textContent ?? "",
+      );
+    return { pane, names };
+  }
+
+  /** Presses the right arrow where the focus is, and says whether the window left its default alone. */
+  function right(): boolean {
+    return fireEvent.keyDown(document.activeElement ?? document.body, { key: "ArrowRight" });
+  }
+
+  it("move from the picked tile, and give the focus to the tile they pick", async () => {
+    const { names } = await picked();
+
+    expect(right()).toBe(false);
+
+    expect(names()).toEqual(["worker"]);
+    expect(nameOf(document.activeElement)).toBe("worker");
+  });
+
+  it("do nothing while no tile is picked", async () => {
+    const pane = await overview();
+    laidOut(pane);
+
+    expect(right()).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("are left to the drawer once the developer pressed in it, until they press in the center again", async () => {
+    const { pane, names } = await picked();
+
+    fireEvent.mouseDown(screen.getByRole("region", { name: "Output" }));
+    expect(right()).toBe(true);
+    expect(names()).toEqual(["api"]);
+
+    fireEvent.mouseDown(pane);
+    expect(right()).toBe(false);
+    expect(names()).toEqual(["worker"]);
+  });
+
+  it("are left to another control that has the focus", async () => {
+    const { names } = await picked();
+    screen.getByRole("button", { name: "Refresh" }).focus();
+
+    expect(right()).toBe(true);
+    expect(names()).toEqual(["api"]);
+  });
+
+  it("are left to a sheet that is open, even with the focus on nothing", async () => {
+    const { names } = await picked();
+    await act(async () => {
+      await emit("menu-choice", "release");
+    });
+    await screen.findByRole("dialog");
+    (document.activeElement as HTMLElement).blur();
+
+    expect(right()).toBe(true);
+    expect(names()).toEqual(["api"]);
+  });
+});
+
+describe("a Seen failure", () => {
+  it("keeps the shape of its glyph and draws it muted, on its line and on its tile", async () => {
+    const pane = await overview(answered(tiles, { seen: [API_KEY] }));
+
+    for (const where of [
+      within(needsYouOf(pane)).getByRole("list", { name: "Seen" }),
+      group(pane, "web-login"),
+    ]) {
+      const glyph = where.querySelector("li svg");
+      expect(glyph).toHaveAttribute("data-glyph", "failure");
+      expect(glyph?.closest(".state-glyph")).toHaveClass("tone-muted");
+    }
+  });
+
+  it("is red while it is not Seen, on its line and on its tile", async () => {
+    const pane = await overview(answered(tiles, { needsYou: [API_FAILURE] }));
+
+    for (const where of [needsYouOf(pane), group(pane, "web-login")]) {
+      expect(where.querySelector("li svg")?.closest(".state-glyph")).toHaveClass("tone-fail");
+    }
+  });
+});
+
+describe("a long text on a tile", () => {
+  it("has the whole name of its item in a title", async () => {
+    const pane = await overview();
+
+    const name = group(pane, "web").querySelector(".tile-name");
+    expect(name).toHaveAttribute("title", "api");
+    expect(within(pane).getByText("bun test --watch")).toHaveAttribute("title", "bun test --watch");
+  });
+
+  it("gives a start of today its time, and the whole date in a title", async () => {
+    const pane = await overview();
+
+    const facts = group(pane, "web").querySelector(".tile-facts");
+    expect(facts).toHaveTextContent("started 17:35");
+    expect(facts).toHaveAttribute("title", "started 2026-11-05 17:35:00");
+  });
+
+  it("gives a start of another day its day and its time, short enough to be read, and the whole date in a title", async () => {
+    const pane = await overview(answered(tiles, { needsYou: [API_FAILURE] }));
+
+    const facts = group(pane, "web-login").querySelector(".tile-facts");
+    expect(facts?.querySelector(".tile-meta")).toHaveTextContent(/^4 Nov 19:31$/);
+    expect(facts).toHaveAttribute("title", "started 2026-11-04 19:31:22");
+  });
+
+  it("has no title on a line of facts that says no start", async () => {
+    const pane = await overview();
+
+    for (const tile of [...group(pane, "web").querySelectorAll(".tile")]) {
+      if (/^cron|^db/.test(tile.querySelector(".tile-name")?.textContent ?? "")) {
+        expect(tile.querySelector(".tile-facts")).not.toHaveAttribute("title");
+      }
+    }
   });
 });
 

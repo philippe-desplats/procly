@@ -39,6 +39,6 @@ describe("the facts of a Process service", () => {
   it("say when it started while it is starting, with no uptime yet", () => {
     const facts = serviceFacts({ ...base, state: "starting" } as ServiceStatus, false, AT);
 
-    expect(facts).toEqual({ meta: "started 19:34", fact: "" });
+    expect(facts).toMatchObject({ meta: "started 19:34", fact: "" });
   });
 });

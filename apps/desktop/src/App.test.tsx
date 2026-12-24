@@ -283,7 +283,7 @@ describe("the Overview", () => {
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
     expect(within(overviewPane).queryByText(/\bago\b/)).not.toBeInTheDocument();
-    expect(within(overviewPane).getByText("started 2026-11-04 19:31")).toBeInTheDocument();
+    expect(within(overviewPane).getByText("4 Nov 19:31")).toBeInTheDocument();
     expect(screen.getByText("Updated at 19:35:00")).toBeInTheDocument();
   });
 

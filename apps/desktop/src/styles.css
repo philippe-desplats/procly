@@ -926,8 +926,10 @@ body {
   min-width: 0;
 }
 
+/* A long command gives way before the Worktree does, as in the bar of the drawer. It shrinks so much faster that the
+   Worktree loses no pixel to it, which would draw an ellipsis, and only gives way once the command cannot. */
 .needs-line .item-main {
-  flex: 0 1 auto;
+  flex: 0 10000 auto;
 }
 
 .needs-line .item-main .item-name {
@@ -935,7 +937,7 @@ body {
 }
 
 .needs-line .item-where {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
 
 .needs-line .item-ports {

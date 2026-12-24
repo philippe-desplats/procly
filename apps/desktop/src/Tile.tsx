@@ -50,8 +50,11 @@ export function Tile({
     >
       {/* The stylesheet keeps room for the port pills laid over the end of this line. */}
       <span className="tile-line" style={{ "--ports": ports.length } as CSSProperties}>
-        <StateGlyph tone={state.tone} glyph={state.glyph} />
-        <span className="tile-name mono">{name}</span>
+        {/* A Seen failure keeps its shape and loses its red. */}
+        <StateGlyph tone={seen ? "muted" : state.tone} glyph={state.glyph} />
+        <span className="tile-name mono" title={name}>
+          {name}
+        </span>
       </span>
       <span className="tile-kind">
         {kind}
@@ -62,7 +65,7 @@ export function Tile({
           </>
         ) : null}
       </span>
-      <span className="tile-facts">
+      <span className="tile-facts" title={facts.title}>
         <span className="tile-meta">{facts.meta}</span>
         <span className="tile-fact mono">{facts.fact}</span>
       </span>

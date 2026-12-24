@@ -165,7 +165,9 @@ function Line({
     return worktree === undefined ? { where: basename(path), whereTitle: path } : worktreeWhere(worktree);
   };
   const copy = useCopy();
-  const row = { target: targetOfLine(line), seen, className: "needs-line" };
+  // A Seen failure keeps the shape of its glyph and loses its red.
+  const muted = seen ? { glyphTone: "muted" as const } : {};
+  const row = { target: targetOfLine(line), seen, className: "needs-line", ...muted };
   switch (line.kind) {
     case "service": {
       const service = worktrees

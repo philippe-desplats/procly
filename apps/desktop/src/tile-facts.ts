@@ -1,5 +1,5 @@
 import type { ServiceStatus } from "./protocol/ServiceStatus";
-import { formatMinute } from "./time";
+import { formatMoment, formatShortMoment } from "./time";
 
 /**
  * The last line of a tile: facts the `Response` holds, the one about time on the left and the one that names the item on
@@ -8,6 +8,8 @@ import { formatMinute } from "./time";
 export interface TileFacts {
   meta: string;
   fact: string;
+  /** The whole date of the start the line says in short. */
+  title?: string;
 }
 
 /** How long something has run, to the largest 2 units that say it. */
@@ -42,10 +44,14 @@ export function serviceFacts(service: ServiceStatus, failed: boolean, at: number
   if (service.state === "stopped") {
     return { meta: "never started", fact: "" };
   }
-  const started = `started ${formatMinute(service.started_at, at)}`;
+  const short = formatShortMoment(service.started_at, at);
+  // "started 4 Nov 19:31" does not fit the line of a tile, so the day of another day stands for the word.
+  const started = short.includes(" ") ? short : `started ${short}`;
+  // Compared with the start of time, so that the title always carries the date.
+  const title = `started ${formatMoment(service.started_at, 0)}`;
   if (service.state === "healthy") {
-    return { meta: `up ${formatUptime(at - service.started_at)}`, fact: started };
+    return { meta: `up ${formatUptime(at - service.started_at)}`, fact: started, title };
   }
   const leased = service.state === "restarting" || (service.state === "ended" && failed);
-  return { meta: started, fact: leased ? leaseFact(service.port) : "" };
+  return { meta: started, fact: leased ? leaseFact(service.port) : "", title };
 }
