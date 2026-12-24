@@ -46,11 +46,8 @@ function Fix({ fix, worktree }: { fix: string; worktree: string | null }) {
   );
 }
 
-/**
- * The glyph of a status. It is decorative, so the word of the status is kept as text a screen reader reads and the eye
- * does not see.
- */
-function StatusGlyph({ status }: { status: CheckStatus }) {
+/** The glyph of a status. It is decorative, so whoever draws it writes the status in words for a screen reader. */
+export function StatusGlyph({ status }: { status: CheckStatus }) {
   const { tone, glyph } = statusWord(status);
   return (
     <span className={`check-glyph tone-${tone}`}>
@@ -59,7 +56,10 @@ function StatusGlyph({ status }: { status: CheckStatus }) {
   );
 }
 
-/** One check: the message as the main line, the name of the check as a caption, then the fix and where to look. */
+/**
+ * One check. A problem has its message as the main line, then its status word and name under it, where to look beside
+ * them and its fixes below. A check with nothing to act on holds in one line: its message and its name.
+ */
 function CheckItem({
   check,
   worktree,
@@ -69,23 +69,38 @@ function CheckItem({
   worktree: string | null;
   show: ShowActions | undefined;
 }) {
+  const { word, tone } = statusWord(check.status);
+  if (!isProblem(check) && check.fix === null) {
+    return (
+      <li className="item check check-quiet" data-check={check.name} data-status={check.status}>
+        <StatusGlyph status={check.status} />
+        <span className="visually-hidden">{word}</span>
+        <p className="check-message" title={check.message}>
+          {check.message}
+        </p>
+        <code className="check-name">{check.name}</code>
+      </li>
+    );
+  }
   const action = show?.(check) ?? null;
   return (
     <li className="item check" data-check={check.name} data-status={check.status}>
       <StatusGlyph status={check.status} />
       <div className="check-text">
-        <span className="visually-hidden">{statusWord(check.status).word}</span>
         <p className="check-message">{check.message}</p>
-        <code className="check-name">{check.name}</code>
+        <p className="check-meta">
+          <span className={`check-word tone-${tone}`}>{word}</span>
+          <code className="check-name">{check.name}</code>
+        </p>
       </div>
-      {check.fix === null && action === null ? null : (
+      {action === null ? null : (
+        <button type="button" className="button check-action" onClick={action.onShow}>
+          {action.label}
+        </button>
+      )}
+      {check.fix === null ? null : (
         <div className="check-fixes">
-          {check.fix === null ? null : <Fix fix={check.fix} worktree={worktree} />}
-          {action === null ? null : (
-            <button type="button" className="button" onClick={action.onShow}>
-              {action.label}
-            </button>
-          )}
+          <Fix fix={check.fix} worktree={worktree} />
         </div>
       )}
     </li>
@@ -97,29 +112,32 @@ function isProblem(check: Check): boolean {
   return check.status === "failed" || check.status === "warning";
 }
 
+/** "1 check", "3 warnings": a count with its noun. */
+export function counted(count: number, noun: string): string {
+  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 /** "4 checks passed, 1 skipped": what the fold holds, with the skipped checks named only when there are some. */
 function foldedText(folded: Check[]): string {
   const skipped = folded.filter((check) => check.status === "skipped").length;
   const passed = folded.length - skipped;
-  const checks = (count: number): string => (count === 1 ? "1 check" : `${String(count)} checks`);
   if (passed === 0) {
-    return `${checks(skipped)} skipped`;
+    return `${counted(skipped, "check")} skipped`;
   }
-  return skipped === 0 ? `${checks(passed)} passed` : `${checks(passed)} passed, ${String(skipped)} skipped`;
+  const passedText = `${counted(passed, "check")} passed`;
+  return skipped === 0 ? passedText : `${passedText}, ${String(skipped)} skipped`;
 }
 
-/** The line the passed and skipped checks fold into, with the button that unfolds them. */
+/** The line the passed and skipped checks fold into: the whole line is the button that unfolds them. */
 function FoldRow({ folded, open, onToggle }: { folded: Check[]; open: boolean; onToggle: () => void }) {
   const passed = folded.some((check) => check.status === "passed");
   return (
     <li className="item check-fold">
-      <StatusGlyph status={passed ? "passed" : "skipped"} />
-      <div className="check-fold-line">
-        <span className="check-fold-text">{foldedText(folded)}</span>
-        <button type="button" className="fold-toggle" aria-expanded={open} onClick={onToggle}>
-          {open ? "Hide" : "Show"}
-        </button>
-      </div>
+      <button type="button" className="fold-toggle" aria-expanded={open} onClick={onToggle}>
+        <StatusGlyph status={passed ? "passed" : "skipped"} />
+        <span className="fold-text">{foldedText(folded)}</span>
+        <span className="fold-word">{open ? "Hide" : "Show"}</span>
+      </button>
     </li>
   );
 }

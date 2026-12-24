@@ -1077,18 +1077,17 @@ body {
   color: var(--text);
 }
 
-/* A check: its glyph in a narrow column, then the message as the main line and the name of the check as a caption. */
-.item.check,
-.item.check-fold {
+/* A check: its glyph in a narrow column, then the message with the status and name of the check under it, where to look
+   at their end and the fix below them. */
+.item.check {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px 10px;
   padding: 12px 0;
 }
 
-.worktree-checks .item.check,
-.worktree-checks .item.check-fold {
+.worktree-checks .item.check {
   padding: 8px 0;
 }
 
@@ -1112,18 +1111,40 @@ body {
   overflow-wrap: anywhere;
 }
 
+.check-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: var(--size-small);
+}
+
+.check-word {
+  font-weight: 600;
+}
+
+.check-word.tone-warn {
+  color: var(--warn);
+}
+
+.check-word.tone-fail {
+  color: var(--fail);
+}
+
 .check-name {
   color: var(--faint);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: var(--size-small);
 }
 
+.check-action {
+  grid-column: 3;
+  grid-row: 1;
+}
+
 .check-fixes {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px;
+  grid-column: 2 / -1;
   margin-top: 4px;
 }
 
@@ -1133,17 +1154,109 @@ body {
   gap: 4px;
 }
 
-/* The line the passed checks fold into: the Show button follows its text, quiet as a caption. */
-.item.check-fold {
+/* A check with nothing to act on: its message and its name on one line, the message cut when it is long. */
+.item.check-quiet {
   align-items: center;
-  color: var(--muted);
+  padding: 8px 0;
 }
 
-.check-fold-line {
+.check-quiet .check-message {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The line the passed checks fold into, a button from one edge to the other. */
+.item.check-fold {
+  display: block;
+  padding: 0;
+}
+
+.fold-toggle {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.fold-text {
+  flex: 1;
+}
+
+.fold-word {
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.fold-toggle:hover,
+.fold-toggle:hover .fold-word {
+  color: var(--text);
+}
+
+/* What doctor found, in one line before the checks. */
+.doctor-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.doctor-summary-text {
+  font-weight: 600;
+}
+
+.doctor-summary-count {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The prompt for the developer's own agent: a title line with its Copy button, then the whole text in its box. */
+.agent {
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-head .subtitle {
+  margin: 0;
+}
+
+.agent .caption {
+  margin: 4px 0 10px;
+}
+
+.agent-prompt {
+  max-height: 148px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--side);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* The foot of the Doctor screen: where the checks that are not here can be found. */
@@ -1151,20 +1264,6 @@ body {
   margin: 14px 0 0;
   color: var(--faint);
   font-size: var(--size-small);
-}
-
-.fold-toggle {
-  padding: 0 2px;
-  border: 0;
-  background: transparent;
-  color: var(--faint);
-  font: inherit;
-  font-size: var(--size-small);
-  cursor: default;
-}
-
-.fold-toggle:hover {
-  color: var(--text);
 }
 
 /* Text for a screen reader that the eye does not see, where the glyph beside it carries the meaning. */
@@ -1176,10 +1275,6 @@ body {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-.prompt {
-  margin-top: 16px;
 }
 
 .banner {
