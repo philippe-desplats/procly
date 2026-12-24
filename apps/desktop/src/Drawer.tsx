@@ -1,4 +1,14 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 
 /** The height of a collapsed drawer, which is its bar alone, as the stylesheet draws it. */
 const BAR = 38;
@@ -94,8 +104,24 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
   );
 }
 
-/** The Output drawer, docked under the center: its handle, then what `children` puts in its bar and under it. */
-export function Drawer({ drawer, children }: { drawer: DrawerControl; children: ReactNode }) {
+/** Where the content of the drawer puts its tools, in the bar, which stays as it is when another item is picked. */
+const ToolsSlot = createContext<HTMLElement | null>(null);
+
+/**
+ * The Output drawer, docked under the center: its handle, its bar, which holds `tabs`, the tools of the content and the
+ * button that shows or hides the rest, then what `children` puts under the bar.
+ */
+export function Drawer({
+  drawer,
+  tabs,
+  children,
+}: {
+  drawer: DrawerControl;
+  tabs: ReactNode;
+  children: ReactNode;
+}) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const action = drawer.open ? "Hide Output" : "Show Output";
   return (
     <section
       aria-label="Output"
@@ -103,7 +129,16 @@ export function Drawer({ drawer, children }: { drawer: DrawerControl; children: 
       style={drawer.open ? { height: drawer.height } : undefined}
     >
       <ResizeHandle drawer={drawer} />
-      {children}
+      <div className="drawer-bar">
+        {tabs}
+        <div className="drawer-tools">
+          <div className="drawer-slot" ref={setSlot} />
+          <button type="button" className="button" title={`${action} ⌘J`} onClick={drawer.toggle}>
+            {action}
+          </button>
+        </div>
+      </div>
+      <ToolsSlot.Provider value={slot}>{children}</ToolsSlot.Provider>
     </section>
   );
 }
@@ -162,33 +197,22 @@ function ResizeHandle({ drawer }: { drawer: DrawerControl }) {
 }
 
 /**
- * What the drawer holds for one item: its bar, with the name of the item, the tools of its output and the button that
- * shows or hides the rest, then its body. A collapsed drawer hides the body and keeps it mounted: Restart, Stop and
- * Find in Output of the menu bar are carried out by what it holds.
+ * What the drawer holds for one item: the tools of its output, in the bar, then its body. A collapsed drawer hides the
+ * body and keeps it mounted: Restart, Stop and Find in Output of the menu bar are carried out by what it holds.
  */
 export function DrawerContent({
   drawer,
-  label,
   tools,
   children,
 }: {
   drawer: DrawerControl;
-  label: ReactNode;
   tools?: ReactNode;
   children: ReactNode;
 }) {
-  const action = drawer.open ? "Hide Output" : "Show Output";
+  const slot = useContext(ToolsSlot);
   return (
     <>
-      <div className="drawer-bar">
-        <div className="drawer-label">{label}</div>
-        <div className="drawer-tools">
-          {tools}
-          <button type="button" className="button" title={`${action} ⌘J`} onClick={drawer.toggle}>
-            {action}
-          </button>
-        </div>
-      </div>
+      {slot === null || tools === undefined ? null : createPortal(tools, slot)}
       <div className="drawer-body" hidden={!drawer.open}>
         {children}
       </div>

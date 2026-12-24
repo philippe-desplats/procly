@@ -45,10 +45,20 @@ import {
 } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
+import { OutputTabs } from "./OutputTabs";
+import { useOutputTabs, type OutputTab } from "./tabs";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
-import { foreignId, foreignToShow, resolve, selectedKey, type Selection } from "./selection";
+import {
+  foreignId,
+  foreignToShow,
+  resolve,
+  sameSelection,
+  selectedKey,
+  targetOfLine,
+  type Selection,
+} from "./selection";
 import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
 import { SettingsScreen } from "./SettingsScreen";
@@ -130,15 +140,17 @@ export function App({
   }
   // The context menu of a row reads the newest answer, which a callback made once would not see.
   const rowMenuOf = useRef<(target: Selection) => void>(() => undefined);
+  const tabs = useOutputTabs(snapshot.kind === "status" ? snapshot : null);
   const control = useMemo(
     () => ({
       selection,
       select: setSelection,
+      pin: tabs.pin,
       showMenu: (target: Selection) => {
         rowMenuOf.current(target);
       },
     }),
-    [selection],
+    [selection, tabs.pin],
   );
   // Which ends are failures is Rust's to say, the rows and the drawer draw them from this.
   const failures = useMemo(
@@ -283,6 +295,22 @@ export function App({
   };
   const onMarkUnseen = (key: FailureKey): void => {
     store.markUnseen(key).catch(() => undefined);
+  };
+
+  // A tab of an item the screen on show does not list takes the developer to the one that does, its Worktree or the
+  // Jobs outside Repositories. The Overview lists the Services and what is in Needs you.
+  const openTab = ({ selection: target, item }: OutputTab): void => {
+    const listed = outside
+      ? item.worktree === null
+      : current === null
+        ? item.kind === "service" ||
+          item.kind === "compose" ||
+          needsYou.some((line) => sameSelection(targetOfLine(line), target))
+        : item.worktree?.path === current.path;
+    if (!listed) {
+      setView(item.worktree === null ? { kind: "outside" } : { kind: "worktree", path: item.worktree.path });
+    }
+    setSelection(target);
   };
 
   const showMenu = useContextMenu();
@@ -570,9 +598,20 @@ export function App({
               )}
             </main>
             {drawn ? (
-              <Drawer drawer={drawer}>
+              <Drawer
+                drawer={drawer}
+                tabs={
+                  <OutputTabs
+                    tabs={tabs.shown(snapshot.report, selection)}
+                    selection={selection}
+                    onOpen={openTab}
+                    onPin={tabs.pin}
+                    onClose={tabs.close}
+                  />
+                }
+              >
                 {selected === null ? (
-                  <DrawerContent drawer={drawer} label="Output">
+                  <DrawerContent drawer={drawer}>
                     <p className="hint">
                       {outside ? "Select a Job." : "Select a Service or a Job to see its output."}
                     </p>
@@ -1029,22 +1068,6 @@ function lineKey(line: NeedsYou): string {
       return `job:${line.id}`;
     case "foreign":
       return `foreign:${line.worktree}:${foreignId(line.process)}`;
-    default: {
-      const unhandled: never = line;
-      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
-/** The item a line of Needs you picks for the drawer. */
-function targetOfLine(line: NeedsYou): Selection {
-  switch (line.kind) {
-    case "service":
-      return { kind: "service", worktree: line.worktree, service: line.service };
-    case "job":
-      return { kind: "job", id: line.id };
-    case "foreign":
-      return { kind: "foreign", worktree: line.worktree, process: foreignId(line.process) };
     default: {
       const unhandled: never = line;
       throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);

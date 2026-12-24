@@ -1,0 +1,597 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "./App";
+import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
+import recorded from "./fixtures/status-overview.json";
+import type { Response } from "./protocol/Response";
+import type { ServiceStatus } from "./protocol/ServiceStatus";
+import type { StatusReport } from "./protocol/StatusReport";
+import type { WorktreeStatus } from "./protocol/WorktreeStatus";
+
+const AT = 1_793_907_200_000;
+const LOGIN = "/p/work/acme/web-login";
+const LONG = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
+
+type Status = StatusReport & { response: "status" };
+
+/** 3 Repositories, 6 Worktrees: `api` runs in web/main and failed in web-login. */
+const overview = recorded as unknown as Status;
+
+function answered(report: Status = overview, needsYou: NeedsYou[] = []): Update {
+  return { at_ms: AT, response: report as Response, needs_you: needsYou, seen: [] };
+}
+
+/** The recorded answer, changed by `change`. */
+function changed(change: (status: Status) => void): Status {
+  const copy = structuredClone(overview);
+  change(copy);
+  return copy;
+}
+
+function worktreeAt(status: Status, path: string): WorktreeStatus {
+  const found = status.repositories
+    .flatMap((repository) => repository.worktrees)
+    .find((worktree) => worktree.path === path);
+  if (found === undefined) {
+    throw new Error(`the recorded answer has no Worktree at ${path}`);
+  }
+  return found;
+}
+
+/** A Service `api` that runs, for a Worktree that has none. */
+const API: ServiceStatus = {
+  service: "api",
+  port: 18799,
+  reattached: false,
+  restartable: true,
+  started_at: AT,
+  state: "healthy",
+};
+
+/** Plays the Rust side, which keeps the window following whatever it asks. */
+function rust(last: Update): void {
+  mockIPC(
+    (command) => {
+      switch (command) {
+        case "last_update":
+          return last;
+        case "follow_logs":
+          return new Promise<void>(() => undefined);
+        case "service_logs":
+          return { response: "logs", output: "" };
+        case "refresh":
+        case "stop_follow":
+        case "set_menu_context":
+          return undefined;
+        default:
+          return Promise.reject(new Error(`unexpected command ${command}`));
+      }
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+async function open(last: Update = answered()): Promise<HTMLElement> {
+  rust(last);
+  render(<App store={createDaemonStore()} />);
+  return await screen.findByRole("region", { name: "Overview" });
+}
+
+function drawer(): HTMLElement {
+  return screen.getByRole("region", { name: "Output" });
+}
+
+function tabs(): HTMLElement[] {
+  return within(drawer()).queryAllByRole("tab");
+}
+
+/** The label of each tab, in the order they are drawn. */
+const labels = (): string[] => tabs().map((tab) => tab.textContent);
+
+/** The row of the center that picks `name` in the Worktree whose folder is `folder`. */
+function row(name: string, folder: string): HTMLElement {
+  const found = within(screen.getByRole("main"))
+    .getAllByRole("button", { name: new RegExp(`^${name}`) })
+    // The first text of the column is the folder, which a Removed mark may follow.
+    .filter((button) => button.querySelector(".item-where")?.firstChild?.textContent === folder);
+  expect(found).toHaveLength(1);
+  return found[0] as HTMLElement;
+}
+
+/** A double click as a browser sends it: the click that picks, then the second one and `dblclick`. */
+function doubleClick(element: HTMLElement | undefined): void {
+  const target = element as HTMLElement;
+  fireEvent.click(target);
+  fireEvent.click(target);
+  fireEvent.doubleClick(target);
+}
+
+/** Opens web/main. Every Repository has a `main` Worktree, the tooltip of the sidebar tells them apart by folder. */
+function openMain(): void {
+  const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+  fireEvent.click(within(sidebar).getByTitle(/Folder: web Slug: web$/));
+}
+
+async function tick(update: Update): Promise<void> {
+  await act(async () => {
+    await emit("daemon-update", update);
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+describe("the preview tab", () => {
+  it("is the only tab, and each click replaces it with the item picked", async () => {
+    await open();
+    expect(tabs()).toEqual([]);
+
+    fireEvent.click(row("api", "web"));
+    expect(labels()).toEqual(["api · main"]);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+    expect(tabs()[0]).toHaveAttribute("title", "api · main, preview, double click to keep it open");
+
+    fireEvent.click(row("worker", "web"));
+
+    expect(labels()).toEqual(["worker · main"]);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("a pinned tab", () => {
+  it("is made by a double click on an item, and survives every click after it", async () => {
+    await open();
+
+    doubleClick(row("api", "web"));
+    expect(labels()).toEqual(["api · main"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · main");
+
+    fireEvent.click(row("worker", "web"));
+    expect(labels()).toEqual(["api · main", "worker · main"]);
+    fireEvent.click(row("site", "docs-preview"));
+    fireEvent.click(row("site", "docs-old"));
+
+    expect(labels()).toEqual(["api · main", "site · docs-old"]);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "false");
+    expect(tabs()[1]).toHaveAttribute("aria-selected", "true");
+
+    // The pinned item picked again is its own tab, and no preview is left beside it.
+    fireEvent.click(row("api", "web"));
+    expect(labels()).toEqual(["api · main"]);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("is made by the pin button of the preview tab, which then closes it", async () => {
+    await open();
+    fireEvent.click(row("api", "web"));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Keep api · main open" }));
+
+    expect(tabs()[0]).toHaveAttribute("title", "api · main");
+    expect(within(drawer()).queryByRole("button", { name: /^Keep / })).toBeNull();
+    fireEvent.click(row("worker", "web"));
+    expect(labels()).toEqual(["api · main", "worker · main"]);
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+
+    expect(labels()).toEqual(["worker · main"]);
+  });
+
+  it("is made by a double click on the preview tab", async () => {
+    await open();
+    fireEvent.click(row("api", "web"));
+
+    doubleClick(tabs()[0]);
+    fireEvent.click(row("worker", "web"));
+
+    expect(labels()).toEqual(["api · main", "worker · main"]);
+  });
+
+  it("becomes the preview tab again when it is closed while its item is picked and it is the only one", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+
+    expect(labels()).toEqual(["api · main"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · main, preview, double click to keep it open");
+  });
+
+  it("leaves the pick to the tab before it when the active one is closed", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+    doubleClick(row("worker", "web"));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+
+    expect(labels()).toEqual(["api · main"]);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+    expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+/** The `api` of web-login, which exited with code 1, as a line of Needs you. */
+const LOGIN_FAILURE: NeedsYou = {
+  kind: "service",
+  worktree: LOGIN,
+  service: "api",
+  started_at: 1_793_820_682_000,
+  end: { kind: "exited", code: 1 },
+};
+
+const LOGIN_TAB = `api · ${LONG}`;
+
+describe("closing a tab from the keyboard", () => {
+  it("leaves the focus on the tab before it, not nowhere", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+    doubleClick(row("worker", "web"));
+    doubleClick(row("site", "docs-preview"));
+    fireEvent.click(row("api", "web"));
+    const button = within(drawer()).getByRole("button", { name: "Close worker · main" });
+    button.focus();
+
+    fireEvent.click(button);
+
+    expect(tabs()[0]).toHaveFocus();
+  });
+});
+
+describe("an unseen failure", () => {
+  it("has a pinned tab of its own without anything being picked", async () => {
+    await open(answered(overview, [LOGIN_FAILURE]));
+
+    expect(labels()).toEqual([LOGIN_TAB]);
+    expect(tabs()[0]).toHaveAttribute("title", LOGIN_TAB);
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "false");
+    expect(within(drawer()).getByRole("button", { name: `Close ${LOGIN_TAB}` })).toBeInTheDocument();
+  });
+
+  it("gets one when it happens while another item is read, and keeps it", async () => {
+    await open();
+    fireEvent.click(row("worker", "web"));
+
+    await tick(answered(overview, [LOGIN_FAILURE]));
+    expect(labels()).toEqual([LOGIN_TAB, "worker · main"]);
+
+    // Marked as Seen, it leaves Needs you and keeps its tab.
+    await tick(answered(overview, []));
+    expect(labels()).toEqual([LOGIN_TAB, "worker · main"]);
+  });
+
+  it("is told apart from the same Service of another Worktree by its label", async () => {
+    await open(answered(overview, [LOGIN_FAILURE]));
+
+    fireEvent.click(row("api", "web"));
+
+    expect(labels()).toEqual([LOGIN_TAB, "api · main"]);
+  });
+
+  it("stays closed once the developer closed its tab, until the Service fails again", async () => {
+    await open(answered(overview, [LOGIN_FAILURE]));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: `Close ${LOGIN_TAB}` }));
+    await tick(answered(overview, [LOGIN_FAILURE]));
+    expect(tabs()).toEqual([]);
+
+    const again = changed((status) => {
+      const service = worktreeAt(status, LOGIN).services[0];
+      if (service !== undefined) {
+        service.started_at += 60_000;
+      }
+    });
+    await tick(answered(again, [{ ...LOGIN_FAILURE, started_at: LOGIN_FAILURE.started_at + 60_000 }]));
+
+    expect(labels()).toEqual([LOGIN_TAB]);
+  });
+});
+
+describe("the other items a tab holds", () => {
+  const webMain = "/p/work/acme/web";
+  const NODE = { kind: "process" as const, pid: 4812, command: "node server.js", ports: [3000] };
+  const SHELL = { id: "o-1", command: "npx serve", cwd: "/tmp/demo" };
+
+  it("pins nothing for a Foreign process of Needs you, which is no failure", async () => {
+    const foreign = changed((status) => {
+      worktreeAt(status, webMain).foreign = [NODE];
+    });
+
+    await open(answered(foreign, [{ kind: "foreign", worktree: webMain, process: NODE }]));
+
+    expect(tabs()).toEqual([]);
+    fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: /node server\.js/ }));
+    expect(labels()).toEqual(["node server.js · main"]);
+  });
+
+  it("pins a failed Job, and stays on the Overview, which lists it in Needs you", async () => {
+    const ended = { id: "j-7", command: "make test", cwd: webMain };
+    const end = { kind: "exited" as const, code: 2 };
+    const withJob = changed((status) => {
+      worktreeAt(status, webMain).jobs = [{ ...ended, state: "ended", end }];
+    });
+    await open(answered(withJob, [{ kind: "job", worktree: webMain, id: "j-7", command: "make test", end }]));
+    expect(labels()).toEqual(["make test · main"]);
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("names the folder of a Job outside Repositories, and goes back to the screen that lists it", async () => {
+    const outside = changed((status) => {
+      status.jobs_outside_repositories = [{ ...SHELL, state: "running" }];
+    });
+    await open(answered(outside));
+    fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
+    doubleClick(await screen.findByRole("button", { name: /npx serve/ }));
+    expect(labels()).toEqual(["npx serve · demo"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Overview/ }));
+    doubleClick(row("api", "web"));
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+    const screenOfJobs = within(screen.getByRole("main")).getByRole("region", {
+      name: "Outside Repositories",
+    });
+    expect(within(screenOfJobs).getByRole("button", { name: /npx serve/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // From there, a tab of a Worktree goes back to it, since that screen does not list its item.
+    fireEvent.click(tabs()[1] as HTMLElement);
+    expect(within(screen.getByRole("main")).getByRole("heading", { name: "web" })).toBeInTheDocument();
+  });
+
+  it("holds an Isolated Compose service, which the Overview lists", async () => {
+    const compose = changed((status) => {
+      worktreeAt(status, webMain).containers = [
+        { service: "db", project: "web-main", compose: "postgres", port: 24002 },
+      ];
+    });
+    await open(answered(compose));
+    doubleClick(row("db", "web"));
+    fireEvent.click(row("api", "web"));
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(labels()).toEqual(["db · main"]);
+  });
+});
+
+describe("the label of a tab", () => {
+  it("adds nothing to 2 Jobs of the same command in the same Worktree", async () => {
+    const webMain = "/p/work/acme/web";
+    const twice = changed((status) => {
+      worktreeAt(status, webMain).jobs = ["j-1", "j-2"].map((id) => ({
+        id,
+        command: "make watch",
+        cwd: webMain,
+        state: "running" as const,
+      }));
+    });
+    await open(answered(twice));
+    openMain();
+
+    const [first, second] = await screen.findAllByRole("button", { name: /make watch/ });
+    doubleClick(first);
+    fireEvent.click(second as HTMLElement);
+
+    expect(labels()).toEqual(["make watch · main", "make watch · main"]);
+  });
+
+  it("names the Repository when 2 of them have a Worktree of the same name", async () => {
+    const twice = changed((status) => {
+      worktreeAt(status, "/p/work/acme/docs").services = [API];
+    });
+    await open(answered(twice));
+
+    doubleClick(row("api", "web"));
+    fireEvent.click(row("api", "docs"));
+
+    expect(labels()).toEqual(["api · main (web)", "api · main (docs)"]);
+  });
+
+  it("gives the folder of the Worktree when their Repositories have the same name too", async () => {
+    const twins = changed((status) => {
+      const docs = status.repositories[1];
+      if (docs !== undefined) {
+        docs.git_common_dir = "/p/other/web/.git";
+      }
+      worktreeAt(status, "/p/work/acme/docs").services = [API];
+    });
+    await open(answered(twins));
+
+    doubleClick(row("api", "web"));
+    fireEvent.click(row("api", "docs"));
+
+    expect(labels()).toEqual(["api · main (/p/work/acme/web)", "api · main (/p/work/acme/docs)"]);
+  });
+});
+
+describe("a tab picked", () => {
+  const webMain = "/p/work/acme/web";
+
+  /** web/main also runs a Job, which the Overview does not list. */
+  const withJob = (): Status =>
+    changed((status) => {
+      worktreeAt(status, webMain).jobs = [
+        { id: "a1b2c3d4", command: "make watch", cwd: webMain, state: "running" },
+      ];
+    });
+
+  it("picks its item and stays on the screen that lists it", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+    fireEvent.click(row("worker", "web"));
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
+    expect(labels()).toEqual(["api · main"]);
+  });
+
+  it("goes to the Worktree of its item when the screen on show does not list it", async () => {
+    await open(answered(withJob()));
+    doubleClick(row("api", "web"));
+    fireEvent.click(screen.getByRole("button", { name: /^feature\/a-very-long/ }));
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    const center = screen.getByRole("main");
+    // A Worktree screen is titled by its folder.
+    expect(within(center).getByRole("heading", { name: "web" })).toBeInTheDocument();
+    expect(within(center).getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
+    expect(labels()).toEqual(["api · main"]);
+  });
+
+  it("goes to the Worktree of a Job, which the Overview does not list", async () => {
+    await open(answered(withJob()));
+    openMain();
+    doubleClick(await screen.findByRole("button", { name: /make watch/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Overview/ }));
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    const center = screen.getByRole("main");
+    expect(await within(center).findByRole("button", { name: /make watch/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+});
+
+describe("the tabs past the width of the bar", () => {
+  /** The width jsdom gives the strip of tabs, which lays nothing out: 0 until a test sets one. */
+  let width = 0;
+
+  beforeEach(() => {
+    width = 0;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function resize(next: number): void {
+    width = next;
+    fireEvent(window, new Event("resize"));
+  }
+
+  /** 3 pinned tabs, the last one picked. */
+  async function open3(): Promise<void> {
+    await open();
+    doubleClick(row("api", "web"));
+    doubleClick(row("worker", "web"));
+    doubleClick(row("site", "docs-preview"));
+  }
+
+  const more = (): HTMLElement | null => within(drawer()).queryByRole("button", { name: /more tabs?$/ });
+
+  it("all show while they fit, each at its least width of 136 px", async () => {
+    await open3();
+
+    resize(3 * 138);
+
+    expect(tabs()).toHaveLength(3);
+    expect(more()).toBeNull();
+  });
+
+  it("go into the +N menu, and the tab picked stays in the bar", async () => {
+    await open3();
+
+    resize(3 * 138 - 1);
+
+    expect(labels()).toEqual(["api · main", "site · docs-preview"]);
+    expect(more()).toHaveTextContent("+1");
+    expect(more()).toHaveAccessibleName("1 more tab");
+    expect(more()).toHaveAttribute("aria-expanded", "false");
+
+    resize(46 + 138);
+
+    expect(labels()).toEqual(["site · docs-preview"]);
+    expect(more()).toHaveTextContent("+2");
+    expect(more()).toHaveAccessibleName("2 more tabs");
+  });
+
+  it("are picked from the menu, which then holds what left the bar", async () => {
+    await open3();
+    resize(46 + 2 * 138);
+
+    fireEvent.click(more() as HTMLElement);
+
+    expect(more()).toHaveAttribute("aria-expanded", "true");
+    const menu = within(drawer()).getByRole("menu");
+    const entries = within(menu).getAllByRole("menuitem");
+    expect(entries.map((entry) => entry.textContent)).toEqual(["worker · main"]);
+    expect(entries[0]).toHaveFocus();
+
+    fireEvent.click(entries[0] as HTMLElement);
+
+    expect(within(drawer()).queryByRole("menu")).toBeNull();
+    expect(labels()).toEqual(["api · main", "worker · main"]);
+    expect(tabs()[1]).toHaveAttribute("aria-selected", "true");
+    expect(row("worker", "web")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("leave the menu on Escape with the focus back on +N, and on a press outside it", async () => {
+    await open3();
+    resize(46 + 138);
+    const button = more() as HTMLElement;
+
+    fireEvent.click(button);
+    fireEvent.keyDown(within(drawer()).getByRole("menu"), { key: "Escape" });
+    expect(within(drawer()).queryByRole("menu")).toBeNull();
+    expect(button).toHaveFocus();
+
+    fireEvent.click(button);
+    fireEvent.pointerDown(document.body);
+    expect(within(drawer()).queryByRole("menu")).toBeNull();
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(within(drawer()).queryByRole("menu")).toBeNull();
+  });
+
+  it("move the focus between the entries of the menu with the arrows", async () => {
+    await open3();
+    resize(46 + 138);
+    fireEvent.click(more() as HTMLElement);
+    const menu = within(drawer()).getByRole("menu");
+    const [first, second] = within(menu).getAllByRole("menuitem");
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(second).toHaveFocus();
+  });
+});
+
+describe("a pinned tab whose item the Daemon no longer reports", () => {
+  it("is dropped, and does not come back with a later item of the same name", async () => {
+    await open();
+    doubleClick(row("worker", "web"));
+    doubleClick(row("api", "web"));
+
+    const without = changed((status) => {
+      const main = worktreeAt(status, "/p/work/acme/web");
+      main.services = main.services.filter((service) => service.service !== "worker");
+    });
+    expect(labels()).toEqual(["worker · main", "api · main"]);
+    await tick(answered(without));
+    expect(labels()).toEqual(["api · main"]);
+
+    await tick(answered());
+    expect(labels()).toEqual(["api · main"]);
+  });
+});

@@ -24,7 +24,7 @@ import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
 import { inWorktree } from "./shell";
 import { runs, type StateWord } from "./state";
-import { State, StateGlyph } from "./StateMark";
+import { State } from "./StateMark";
 import { formatMoment } from "./time";
 
 /** What to follow or read for the selection. A Service or a Job is followed, a Compose service is read once. */
@@ -93,6 +93,11 @@ function statementOf(selected: Followed, failed: boolean): Statement {
   }
 }
 
+/** The state of what is selected, as its glyph draws it. */
+export function stateOf(selected: Selected, failed: boolean): StateWord {
+  return selected.kind === "foreign" ? foreignStatement().state : statementOf(selected, failed).state;
+}
+
 /** The name of what is selected, and what it is with where it runs. */
 interface Naming {
   name: string;
@@ -129,31 +134,6 @@ function namingOf(selected: Followed): Naming {
       throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
     }
   }
-}
-
-/** Whose output the bar of the drawer holds: the glyph of its state, its name, and its Worktree when it has one. */
-function Label({
-  state,
-  name,
-  worktree,
-}: {
-  state: StateWord;
-  name: string;
-  worktree: WorktreeStatus | null;
-}) {
-  return (
-    <>
-      <StateGlyph {...state} />
-      <span className="drawer-name mono" title={name}>
-        {name}
-      </span>
-      {worktree === null ? null : (
-        <span className="drawer-where" title={worktreeLabel(worktree)}>
-          {worktreeLabel(worktree)}
-        </span>
-      )}
-    </>
-  );
 }
 
 /**
@@ -270,7 +250,6 @@ function FollowedPanel({
   return (
     <DrawerContent
       drawer={drawer}
-      label={<Label state={statement.state} name={naming.name} worktree={selected.worktree} />}
       tools={
         <OutputTools
           output={output}
@@ -420,7 +399,7 @@ function ForeignPanel({
   const stop = stopCommand(process);
   const name = process.kind === "process" ? process.command : process.name;
   return (
-    <DrawerContent drawer={drawer} label={<Label state={statement.state} name={name} worktree={worktree} />}>
+    <DrawerContent drawer={drawer}>
       <Header
         state={statement.state}
         naming={{ name, mono: true, where: `Foreign ${process.kind} in ${worktreeLabel(worktree)}` }}

@@ -6,6 +6,8 @@ import { sameSelection, type Selection } from "./selection";
 export interface SelectionControl {
   selection: Selection | null;
   select: (selection: Selection) => void;
+  /** Keeps the Output of an item in a tab of its own, which a double click on its row asks for. */
+  pin: (selection: Selection) => void;
   /** Shows the context menu of a row, which a right-click on it asks for once the row is selected. */
   showMenu: (selection: Selection) => void;
 }
@@ -13,6 +15,7 @@ export interface SelectionControl {
 export const SelectionContext = createContext<SelectionControl>({
   selection: null,
   select: () => undefined,
+  pin: () => undefined,
   showMenu: () => undefined,
 });
 
@@ -32,7 +35,7 @@ export function SelectableRow({
   trail?: ReactNode;
   children: ReactNode;
 }) {
-  const { selection, select, showMenu } = useContext(SelectionContext);
+  const { selection, select, pin, showMenu } = useContext(SelectionContext);
   const picked = sameSelection(selection, target);
   return (
     <li
@@ -52,6 +55,9 @@ export function SelectableRow({
         aria-pressed={picked}
         onClick={() => {
           select(target);
+        }}
+        onDoubleClick={() => {
+          pin(target);
         }}
       >
         {children}

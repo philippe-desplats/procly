@@ -57,23 +57,8 @@ describe("the names in the drawer", () => {
     );
   });
 
-  it("lets a long command give way before its Worktree in the bar, and cuts no short name there", () => {
-    expect(declarations(".drawer-label")).toMatch(/display:\s*grid\s*;/);
-    // 2 tracks that grow together, each up to its text: the shorter text is whole first, and the longer takes the rest.
-    expect(declarations(".drawer-label")).toMatch(
-      /grid-template-columns:\s*auto minmax\(0, max-content\) minmax\(0, max-content\)\s*;/,
-    );
-    // Packed at the start, or the track of the glyph would take the room that is left.
-    expect(declarations(".drawer-label")).toMatch(/justify-content:\s*start\s*;/);
-  });
-
   it("cuts a name or a legend that does not fit with an ellipsis, on one line", () => {
-    for (const selector of [
-      ".drawer-title .title",
-      ".drawer-title .caption",
-      ".drawer-name",
-      ".drawer-where",
-    ]) {
+    for (const selector of [".drawer-title .title", ".drawer-title .caption", ".drawer-tab-label"]) {
       expect(declarations(selector), selector).toMatch(/text-overflow:\s*ellipsis\s*;/);
       expect(declarations(selector), selector).toMatch(/overflow:\s*hidden\s*;/);
     }
@@ -82,6 +67,37 @@ describe("the names in the drawer", () => {
   it("never cuts where the output stands in the bar", () => {
     expect(declarations(".drawer-tools")).toMatch(/flex:\s*none\s*;/);
     expect(declarations(".drawer-tools .caption")).not.toMatch(/overflow|flex/);
+  });
+});
+
+describe("the tabs in the bar of the drawer", () => {
+  it("never shrinks a tab under the width its label can be read at, which the +N menu counts with", () => {
+    expect(valueOf(".drawer-tab", "min-width")).toBe("136px");
+    // The gap after each tab is the rest of the 138 px one of them takes.
+    expect(valueOf(".drawer-tablist", "gap")).toBe("2px");
+  });
+
+  it("takes the room the tools leave, whatever the tabs hold, and clips nothing else", () => {
+    // A width of its own, not that of its content, or the strip would be measured from the tabs it decides.
+    expect(valueOf(".drawer-tabs", "flex")).toBe("1 1 0");
+    expect(valueOf(".drawer-tabs", "min-width")).toBe("0");
+    expect(valueOf(".drawer-tablist", "overflow")).toBe("hidden");
+    // The menu of the hidden tabs is drawn outside what the strip clips.
+    expect(valueOf(".drawer-tabs", "overflow")).toBe("");
+    // Room for the focus ring of the tabs at both ends, which the clipping would cut.
+    expect(valueOf(".drawer-tablist", "margin")).toBe("0 -3px");
+    expect(valueOf(".drawer-tablist", "padding")).toBe("0 3px");
+  });
+
+  it("sets the preview tab in italics, and no pinned one", () => {
+    expect(valueOf(".drawer-tab-preview .drawer-tab-label", "font-style")).toBe("italic");
+    expect(declarations(".drawer-tab-label")).not.toMatch(/font-style/);
+  });
+
+  it("opens the menu of the hidden tabs upward, over the screen, so that a collapsed drawer shows it", () => {
+    expect(valueOf(".drawer-menu", "position")).toBe("absolute");
+    expect(valueOf(".drawer-menu", "bottom")).toBe("calc(100% + 4px)");
+    expect(declarations(".drawer-menu")).not.toMatch(/(?:^|;)\s*top:/);
   });
 });
 

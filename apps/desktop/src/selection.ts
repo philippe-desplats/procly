@@ -1,3 +1,4 @@
+import type { NeedsYou } from "./daemon";
 import type { ContainerStatus } from "./protocol/ContainerStatus";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { JobStatus } from "./protocol/JobStatus";
@@ -33,6 +34,22 @@ export type Followed = Exclude<Selected, { kind: "foreign" }>;
  */
 export function foreignId(process: ForeignProcess): string {
   return process.kind === "process" ? `pid:${String(process.pid)}` : `container:${process.name}`;
+}
+
+/** The item a line of Needs you picks for the drawer. */
+export function targetOfLine(line: NeedsYou): Selection {
+  switch (line.kind) {
+    case "service":
+      return { kind: "service", worktree: line.worktree, service: line.service };
+    case "job":
+      return { kind: "job", id: line.id };
+    case "foreign":
+      return { kind: "foreign", worktree: line.worktree, process: foreignId(line.process) };
+    default: {
+      const unhandled: never = line;
+      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 /**
