@@ -3,7 +3,7 @@ import { useContext, useState } from "react";
 import type { DaemonSnapshot, FailureKey, NeedsYou } from "./daemon";
 import type { DoctorState } from "./doctor";
 import { GlyphMark } from "./Glyph";
-import { basename, repositoryLabel, worktreeTooltip } from "./labels";
+import { basename, needsYouCount, repositoryLabel, worktreeTooltip } from "./labels";
 import { FailuresContext, reasonOf, type Reason } from "./needs-you";
 import type { OrphanScan } from "./orphan-scan";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
@@ -14,11 +14,6 @@ import { SidebarFooter } from "./SidebarFooter";
 
 /** From this many Worktrees the sidebar is compact. */
 const COMPACT_FROM = 7;
-
-/** "3 need you", "1 needs you": the size of Needs you, said on the Overview entry. */
-function needsYouCount(count: number): string {
-  return `${count} ${count === 1 ? "needs" : "need"} you`;
-}
 
 /** "1 Job", "2 Jobs": what the Outside Repositories entry holds, which is only drawn while a Job runs there. */
 function jobsOutside(count: number): string {

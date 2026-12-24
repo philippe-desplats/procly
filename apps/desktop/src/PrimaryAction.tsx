@@ -1,8 +1,20 @@
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useRef } from "react";
 import { createPortal } from "react-dom";
 
-/** Where the bottom bar draws the primary action, `null` while there is no bar. */
-export const PrimaryActionSlot = createContext<HTMLElement | null>(null);
+/** The primary action as something other than the bar offers it: what it is called and what runs it. */
+export interface NamedAction {
+  label: string;
+  run: () => void;
+}
+
+/**
+ * Where the bottom bar draws the primary action, `element`, `null` while there is no bar or while it shows none, and
+ * `name`, told the primary action on show, `null` once there is none.
+ */
+export const PrimaryActionSlot = createContext<{
+  element: HTMLElement | null;
+  name: (named: NamedAction | null) => void;
+}>({ element: null, name: () => undefined });
 
 /**
  * Whether what a primary action acts on is out of sight, so that there is no action: the bar names nothing and Enter
@@ -41,8 +53,28 @@ export function PrimaryAction({
   listens?: boolean;
   run: () => void;
 }) {
-  const slot = useContext(PrimaryActionSlot);
+  const { element: slot, name } = useContext(PrimaryActionSlot);
   const hidden = useContext(PrimaryActionHidden);
+  // The named action runs the newest `run`, which may be long after it was named.
+  const latest = useRef(run);
+  useEffect(() => {
+    latest.current = run;
+  });
+  useEffect(() => {
+    // An action out of sight is named to nobody, so that the Actions panel does not offer it first.
+    if (hidden) {
+      return undefined;
+    }
+    name({
+      label,
+      run: () => {
+        latest.current();
+      },
+    });
+    return () => {
+      name(null);
+    };
+  }, [name, label, hidden]);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;

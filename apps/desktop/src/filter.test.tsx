@@ -747,6 +747,12 @@ describe("the filter field", () => {
 
 const bar = (): HTMLElement => screen.getByRole("contentinfo", { name: "Action bar" });
 
+/** What the bar names Enter does, `null` when it names nothing: its other button opens the Actions panel. */
+const primary = (): HTMLElement | null =>
+  within(bar())
+    .queryAllByRole("button")
+    .find((button) => button.getAttribute("aria-keyshortcuts") === "Enter") ?? null;
+
 /** Picks the tile `name` of the group `group`. */
 function pick(pane: HTMLElement, group: string, name: string): void {
   const heading = [...pane.querySelectorAll(".tile-group-name")].find((one) => one.textContent === group);
@@ -862,6 +868,64 @@ const ACTIONS = [
   },
 ];
 
+describe("the Actions panel over a filtered screen", () => {
+  const actions = (): void => {
+    fireEvent.click(within(bar()).getByRole("button", { name: /^Actions/ }));
+  };
+  const search = (): HTMLInputElement =>
+    screen.getByRole<HTMLInputElement>("combobox", { name: "Search for actions" });
+
+  it("closes on the 1st Escape and keeps the filter, which the 2nd clears", async () => {
+    await overview();
+    type("api");
+    actions();
+
+    press("Escape");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(field().value).toBe("api");
+
+    press("Escape");
+
+    expect(field().value).toBe("");
+  });
+
+  it("keeps what is typed while it is open away from the filter", async () => {
+    await overview();
+    type("api");
+    actions();
+
+    type("stop");
+
+    expect(search().value).toBe("stop");
+    expect(field().value).toBe("api");
+    // Nor does a letter pressed with the focus on nothing go to the filter.
+    search().blur();
+    expect(press("a")).toBe(true);
+    expect(field().value).toBe("api");
+  });
+
+  it("does not put the action of a hidden selection first, so that Enter runs nothing", async () => {
+    const effects = recordEffects(answered(tiles, [API_FAILURE]));
+    render(<App store={createDaemonStore()} />);
+    const pane = await screen.findByRole("region", { name: "Overview" });
+    pick(pane, "web-login", "api");
+    fireEvent.change(field(), { target: { value: "cron" } });
+    actions();
+
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    press("Enter");
+    await act(async () => undefined);
+    expect(effects()).toEqual([]);
+
+    // Once the screen draws the selection again, its action comes first.
+    press("Escape");
+    fireEvent.change(field(), { target: { value: "" } });
+    actions();
+    expect(screen.getByRole("option", { selected: true }).textContent).toMatch(/^Restart/);
+  });
+});
+
 describe("the primary action while a filter is on", () => {
   it.each(ACTIONS)(
     "of $of is neither named nor run while the filter hides it, and is back once it shows",
@@ -871,11 +935,11 @@ describe("the primary action while a filter is on", () => {
       const pane = await screen.findByRole("region", { name: "Overview" });
       const unpicked = bar().textContent;
       pick(pane, group, name);
-      expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+      expect(primary()?.textContent).toBe(`${label}↵`);
 
       fireEvent.change(field(), { target: { value: hiding } });
 
-      expect(within(bar()).queryByRole("button")).toBeNull();
+      expect(primary()).toBeNull();
       expect(bar().textContent).toBe(unpicked);
       expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(true);
       expect(effects()).toEqual([]);
@@ -886,7 +950,7 @@ describe("the primary action while a filter is on", () => {
 
       fireEvent.change(field(), { target: { value: keeping } });
 
-      expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+      expect(primary()?.textContent).toBe(`${label}↵`);
       expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(false);
       await act(async () => undefined);
       expect(effects()).toEqual([effect]);
@@ -909,11 +973,11 @@ describe("the primary action while a filter is on", () => {
     const linted: NeedsYou = { ...BUILD_FAILURE, id: "c3c3c3c3", command: "bun run lint" };
     const pane = await overview(answered(doubled, [BUILD_FAILURE, linted]));
     pick(pane, group, name);
-    expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+    expect(primary()?.textContent).toBe(`${label}↵`);
 
     fireEvent.change(field(), { target: { value: typed } });
 
-    expect(within(bar()).queryByRole("button")).toBeNull();
+    expect(primary()).toBeNull();
   });
 
   it("is back once the filter is cleared", async () => {
@@ -922,11 +986,11 @@ describe("the primary action while a filter is on", () => {
     const pane = await screen.findByRole("region", { name: "Overview" });
     pick(pane, "web-login", "api");
     type("cron");
-    expect(within(bar()).queryByRole("button")).toBeNull();
+    expect(primary()).toBeNull();
 
     press("Escape");
 
-    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
+    expect(primary()?.textContent).toBe("Restart↵");
     expect(effects()).toEqual([]);
   });
 
@@ -951,13 +1015,13 @@ describe("the primary action while a filter is on", () => {
     await overview(answered(tiles, [API_FAILURE]));
     const center = openWorktree("web-login");
     fireEvent.click(center.querySelector<HTMLElement>(".tile-select")!);
-    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
+    expect(primary()?.textContent).toBe("Restart↵");
 
     fireEvent.change(field(), { target: { value: "build" } });
-    expect(within(bar()).queryByRole("button")).toBeNull();
+    expect(primary()).toBeNull();
 
     fireEvent.change(field(), { target: { value: "api" } });
-    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
+    expect(primary()?.textContent).toBe("Restart↵");
   });
 });
 

@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { FailureKey } from "./daemon";
+import { useTauriEvent } from "./doctor";
 import { sameFailure } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
+import type { MenuChoice } from "./protocol/MenuChoice";
 import type { MenuContext } from "./protocol/MenuContext";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { Selected } from "./selection";
@@ -15,6 +17,29 @@ import { runs } from "./state";
  * `MenuChoice`, the type ts-rs exports from the items of Rust.
  */
 export const MENU_CHOICE = "menu-choice";
+
+/** The event of the window itself that hands a choice of the Actions panel to what carries out those of the menu bar. */
+const PANEL_CHOICE = "procly:panel-choice";
+
+/** Has `choice` carried out as if the menu bar had sent it. */
+export function chooseInWindow(choice: MenuChoice): void {
+  window.dispatchEvent(new CustomEvent(PANEL_CHOICE, { detail: choice }));
+}
+
+/** Calls `handler` with each choice to carry out, whether the menu bar sent it or the Actions panel did. */
+export function useMenuChoice(handler: (choice: MenuChoice) => void): void {
+  useTauriEvent<MenuChoice>(MENU_CHOICE, handler);
+  const chosen = useEffectEvent(handler);
+  useEffect(() => {
+    const listen = (event: Event): void => {
+      chosen((event as CustomEvent<MenuChoice>).detail);
+    };
+    window.addEventListener(PANEL_CHOICE, listen);
+    return () => {
+      window.removeEventListener(PANEL_CHOICE, listen);
+    };
+  }, []);
+}
 
 /** What holds while nothing is selected, which is also what Rust starts from. */
 const NOTHING: MenuContext = {
