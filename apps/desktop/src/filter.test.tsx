@@ -674,7 +674,9 @@ describe("the filter field", () => {
 
     const bar = field().closest("header")!;
 
-    // The stylesheet shares the line between these, and sends the field down with the controls.
+    // The stylesheet shares the line between these, and sends the field down with the controls, on a line it knows
+    // to hold a filter.
+    expect(bar.classList.contains("filterable")).toBe(true);
     expect([...bar.children].map((part) => part.className)).toEqual(parts);
     expect([...bar.lastElementChild!.children].map((part) => part.className)).toEqual([
       "filter-field",
