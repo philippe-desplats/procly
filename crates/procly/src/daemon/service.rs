@@ -137,6 +137,8 @@ pub(crate) struct Service {
     topology: Topology,
     /// The Services it covers when it is a Group.
     covers: Vec<String>,
+    /// The port of every Lease it was started on.
+    lease_ports: Vec<u16>,
     /// Whether a previous Daemon started the Service, and this one found it running when it started.
     reattached: bool,
     /// When the Service last started, in milliseconds since the Unix epoch on the clock of the Daemon. Set again by
@@ -379,6 +381,13 @@ impl Services {
             .collect()
     }
 
+    /// Whether a running Service was started on `port`, one of the ports of its Leases.
+    pub(crate) fn runs_on(&self, port: u16) -> bool {
+        self.table()
+            .values()
+            .any(|service| service.is_running() && service.lease_ports.contains(&port))
+    }
+
     /// Every running Service of `worktree`, or only the one named `name`, sorted by name.
     fn running_in(&self, worktree: &Path, name: Option<&str>) -> Vec<(String, Arc<Service>)> {
         let mut running: Vec<_> = self
@@ -510,6 +519,7 @@ impl Services {
             port: record.port,
             topology: record.topology(),
             covers: record.covers.clone(),
+            lease_ports: record.lease_ports.clone(),
             reattached: true,
             started_at: AtomicU64::new(epoch_millis(&self.clock)),
             output,
@@ -545,6 +555,7 @@ impl Services {
             port: record.port,
             topology: record.topology(),
             covers: record.covers.clone(),
+            lease_ports: record.lease_ports.clone(),
             reattached: false,
             started_at: AtomicU64::new(epoch_millis(&self.clock)),
             output: Arc::new(Mutex::new(OutputBuffer::new(output::CAPACITY))),
@@ -748,6 +759,7 @@ fn spawn(
         port: spec.health.port,
         topology: spec.topology.clone(),
         covers: spec.covers.clone(),
+        lease_ports: spec.lease_ports.clone(),
         reattached: false,
         started_at: AtomicU64::new(epoch_millis(&clock)),
         output,
@@ -1495,6 +1507,7 @@ mod tests {
                 },
             },
             covers: covers.iter().map(|&covered| covered.to_owned()).collect(),
+            lease_ports: Vec::new(),
             reattached: false,
             started_at: AtomicU64::new(0),
             output: Arc::new(Mutex::new(OutputBuffer::new(output::CAPACITY))),
