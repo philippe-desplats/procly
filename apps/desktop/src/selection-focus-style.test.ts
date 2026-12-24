@@ -75,8 +75,9 @@ describe("a selected row or entry", () => {
 });
 
 describe("the lime of the brand", () => {
-  it("fills a button, never a larger area", () => {
+  it("fills a button or the track of a switch, never a larger area", () => {
     expect(selectorsDeclaring(/background[^;]*:\s*var\(--(brand-lime|focus|switch-on)/)).toEqual([
+      ".switch:checked",
       ".button.brand",
     ]);
   });
