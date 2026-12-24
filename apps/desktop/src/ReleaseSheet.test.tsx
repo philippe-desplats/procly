@@ -51,6 +51,7 @@ function scene(options: {
   ended?: boolean | undefined;
   running?: boolean | undefined;
   foreign?: ForeignProcess[] | undefined;
+  detached?: boolean | undefined;
 }): Response {
   return {
     response: "status",
@@ -71,7 +72,7 @@ function scene(options: {
             path: PATH,
             slug: "web_fix",
             main: false,
-            branch: "web-fix",
+            branch: options.detached === true ? null : "web-fix",
             listed: options.listed,
             services: [
               ...(options.running === false
@@ -113,6 +114,8 @@ function app(
     running?: boolean;
     /** The Foreign processes the status holds for the Worktree, none unless said. */
     foreign?: ForeignProcess[];
+    /** Whether the Worktree is on a detached `HEAD`, so that it has no branch. */
+    detached?: boolean;
     previewing?: () => unknown;
     releasing?: () => unknown;
   } = {},
@@ -125,6 +128,7 @@ function app(
       ended: options.ended,
       running: options.running,
       foreign: options.foreign,
+      detached: options.detached,
     }),
     needs_you: [],
     seen: [],
@@ -623,6 +627,54 @@ describe("the Worktree release sheet", () => {
     });
   });
 
+  describe("a release that failed", () => {
+    it("says why outside the scrolling body, beside the buttons, and announces it", async () => {
+      app({
+        listed: false,
+        releasing: () => Promise.reject({ kind: "unreachable", message: "no Daemon answers" }),
+      });
+      const dialog = await openSheet();
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Release" }));
+
+      const error = await within(dialog).findByRole("alert");
+
+      expect(error).toHaveTextContent("no Daemon answers");
+      expect(error.closest(".sheet-body")).toBeNull();
+      expect(error.nextElementSibling).toHaveClass("actions");
+    });
+  });
+
+  describe("what a release keeps", () => {
+    const FOREIGN = "leaves node, pid 4812, which Procly did not start: it keeps port 24102";
+    const kept = (sheet: ReturnType<typeof within>) =>
+      within(sheet.getByRole("region", { name: "Kept" }))
+        .getAllByRole("listitem")
+        .map((line) => line.textContent);
+
+    it("lists the folder and the branch of the Worktree, and keeps them and the Foreign processes in the result", async () => {
+      const report = { ...emptyReport, services: ["web"] };
+      app({ foreign: [node], previewing: () => report, releasing: () => report });
+      const sheet = within(await openSheet());
+      const confirm = await sheet.findByRole("button", { name: "Release" });
+      const lines = [`${PATH} and its files`, "The branch web-fix", FOREIGN];
+      expect(kept(sheet)).toEqual(lines);
+
+      fireEvent.click(confirm);
+      const result = within(await screen.findByRole("dialog", { name: "Released web-fix" }));
+
+      expect(kept(result)).toEqual(lines);
+    });
+
+    it("names no branch for a Worktree on a detached HEAD", async () => {
+      app({ detached: true, previewing: () => ({ ...emptyReport, services: ["web"] }) });
+
+      const sheet = within(await openSheet());
+      await sheet.findByRole("button", { name: "Release" });
+
+      expect(kept(sheet)).toEqual([`${PATH} and its files`]);
+    });
+  });
+
   describe("the groups of the plan", () => {
     const group = (sheet: ReturnType<typeof within>, name: string) =>
       within(sheet.getByRole("region", { name }));
@@ -635,7 +687,7 @@ describe("the Worktree release sheet", () => {
       const sheet = within(await openSheet());
       await sheet.findByRole("button", { name: "Release" });
 
-      for (const name of ["Will stop", "Will delete", "Kept"]) {
+      for (const name of ["Will stop", "Will delete"]) {
         expect(group(sheet, name).getByRole("listitem")).toHaveTextContent(/^Nothing$/);
       }
       expect(group(sheet, "Will let go of").getByRole("listitem")).toHaveTextContent(
@@ -664,7 +716,7 @@ describe("the Worktree release sheet", () => {
         expect.stringMatching(/^applies Retention policy delete of db/),
         expect.stringMatching(new RegExp(`^Output directory ${OUTPUT_DIRECTORY}`)),
       ]);
-      expect(group(sheet, "Kept").getByRole("listitem")).toHaveTextContent(
+      expect(group(sheet, "Kept").getAllByRole("listitem").at(-1)).toHaveTextContent(
         "leaves node, pid 4812, which Procly did not start",
       );
     });
@@ -722,15 +774,13 @@ describe("the Worktree release sheet", () => {
         deletes: "the logs",
         report: { deleted_output_directory: OUTPUT_DIRECTORY },
         button: "Release and Delete Logs",
-        callout:
-          "Deletes the logs of the Services and Jobs of this Worktree. This data cannot be brought back.",
+        callout: "Deletes the logs of the Services and Jobs of this Worktree.",
       },
       {
         deletes: "an Isolated container",
         report: { retention: [applied("/p/work/acme/web-old", "db")] },
         button: "Release and Delete 1 Isolated Container",
-        callout:
-          "Deletes the Isolated container db of the removed Worktree web-old, with its volumes. This data cannot be brought back.",
+        callout: "Deletes the Isolated container db of the removed Worktree web-old, with its volumes.",
       },
       {
         deletes: "2 Isolated containers",
@@ -739,7 +789,7 @@ describe("the Worktree release sheet", () => {
         },
         button: "Release and Delete 2 Isolated Containers",
         callout:
-          "Deletes the Isolated containers db of the removed Worktree web-old and cache of the removed Worktree api-spike, with their volumes. This data cannot be brought back.",
+          "Deletes the Isolated containers db of the removed Worktree web-old and cache of the removed Worktree api-spike, with their volumes.",
       },
       {
         deletes: "an Isolated container and the logs",
@@ -749,7 +799,7 @@ describe("the Worktree release sheet", () => {
         },
         button: "Release and Delete 1 Isolated Container and Logs",
         callout:
-          "Deletes the Isolated container db of the removed Worktree web-old, with its volumes, and the logs of the Services and Jobs of this Worktree. This data cannot be brought back.",
+          "Deletes the Isolated container db of the removed Worktree web-old, with its volumes, and the logs of the Services and Jobs of this Worktree.",
       },
     ])(
       "names $deletes in a callout above every list and on the button",
@@ -762,7 +812,8 @@ describe("the Worktree release sheet", () => {
         expect(await sheet.findByRole("button", { name: button })).toBeEnabled();
         const stated = sheet.getByText((_, element) => element?.matches("p.callout") === true);
         expect(stated).toHaveAttribute("role", "alert");
-        expect(stated).toHaveTextContent(callout);
+        // What cannot be brought back comes first, so that a long list of what is deleted never pushes it out of view.
+        expect(stated.textContent).toBe(`What this release deletes cannot be brought back. ${callout}`);
         for (const list of sheet.getAllByRole("list")) {
           expect(stated.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
         }

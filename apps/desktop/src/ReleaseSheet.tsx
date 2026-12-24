@@ -78,19 +78,28 @@ function SkeletonPlan() {
   );
 }
 
+/** What a release keeps whatever its report says: it stops and forgets, and never touches what git holds. */
+interface Untouched {
+  /** The folder of the Worktree. */
+  path: string;
+  /** Its branch, null on a detached `HEAD`. */
+  branch: string | null;
+  /** The Foreign processes of the Worktree, which the release leaves running. */
+  foreign: ForeignProcess[];
+}
+
 /** The effects of a release, in the groups of the plan. */
 function Plan({
   report,
   tense,
   ended,
-  foreign,
+  untouched: { path, branch, foreign },
 }: {
   report: ReleaseReport;
   tense: Tense;
   /** Listed under "Already ended" before a release, the group being left out when there is none. */
   ended: EndedItem[];
-  /** The Foreign processes of the Worktree, which the release leaves running. */
-  foreign: ForeignProcess[];
+  untouched: Untouched;
 }) {
   const preview = tense === "preview";
   const deleted = deletedDirectory(report);
@@ -158,6 +167,8 @@ function Plan({
         <PlanGroup
           title="Kept"
           lines={[
+            <li key="folder">{`${path} and its files`}</li>,
+            ...(branch === null ? [] : [<li key="branch">{`The branch ${branch}`}</li>]),
             ...report.kept_leases.map((kept) => (
               <li key={`lease:${kept.service}.${kept.port_name}`}>{keptLeaseLine(kept)}</li>
             )),
@@ -192,12 +203,15 @@ export function ReleaseSheet({
   path,
   label,
   listed,
+  branch,
   ended,
   foreign,
   onClose,
   onChanged,
 }: {
   path: string;
+  /** The branch of the Worktree when the sheet opened, null on a detached `HEAD`, which a release keeps. */
+  branch: string | null;
   /** What the title calls the Worktree: its folder, which the title line of its screen names it by too. */
   label: string;
   /** Whether git still lists the Worktree, in which case an agent may still be working in it. */
@@ -246,8 +260,17 @@ export function ReleaseSheet({
   }
 
   const forgotten = endedWords(endedCounts(ended));
+  const untouched: Untouched = { path, branch, foreign };
   if (phase.kind === "result") {
-    return <ResultSheet label={label} report={phase.report} forgot={forgotten !== ""} onDone={onClose} />;
+    return (
+      <ResultSheet
+        label={label}
+        report={phase.report}
+        forgot={forgotten !== ""}
+        untouched={untouched}
+        onDone={onClose}
+      />
+    );
   }
   const pending = phase.kind === "releasing";
   const report = phase.kind === "confirm" || phase.kind === "releasing" ? phase.report : null;
@@ -294,7 +317,7 @@ export function ReleaseSheet({
             <p role="alert" className="callout">
               <GlyphMark glyph="failure" />
               <span>
-                {loss.callout} <strong>This data cannot be brought back.</strong>
+                <strong>What this release deletes cannot be brought back.</strong> {loss.callout}
               </span>
             </p>
           )}
@@ -318,7 +341,7 @@ export function ReleaseSheet({
               ) : (
                 <p>Nothing runs in this Worktree.</p>
               )}
-              <Plan report={report} tense="preview" ended={ended} foreign={foreign} />
+              <Plan report={report} tense="preview" ended={ended} untouched={untouched} />
               {forgotten === "" ? null : (
                 <p>
                   {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
@@ -327,14 +350,15 @@ export function ReleaseSheet({
               {nothing || loss !== null ? null : <p>No data is deleted.</p>}
             </>
           )}
-          {phase.kind === "confirm" && phase.error !== null ? (
-            <p role="alert" className="error">
-              {phase.error}
-            </p>
-          ) : null}
           <p className="caption">From a terminal, in the Worktree:</p>
           <CopyBox text={releaseCommand(path)} />
         </div>
+        {/* Outside the body, so that a release that failed says why where it is seen without scrolling. */}
+        {phase.kind === "confirm" && phase.error !== null ? (
+          <p role="alert" className="error sheet-error">
+            {phase.error}
+          </p>
+        ) : null}
         <div className="actions">
           <button
             type="button"
@@ -364,12 +388,15 @@ function ResultSheet({
   label,
   report,
   forgot,
+  untouched,
   onDone,
 }: {
   label: string;
   report: ReleaseReport;
   /** Whether the sheet had ended Jobs or Services to forget, which the report does not list. */
   forgot: boolean;
+  /** What the plan said is kept besides the report, which the result keeps saying. */
+  untouched: Untouched;
   onDone: () => void;
 }) {
   return (
@@ -387,7 +414,7 @@ function ResultSheet({
             </p>
           ) : null}
           {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
-          <Plan report={report} tense="result" ended={[]} foreign={[]} />
+          <Plan report={report} tense="result" ended={[]} untouched={untouched} />
         </div>
         <div className="actions">
           <button type="button" className="button default" autoFocus onClick={onDone}>

@@ -1078,6 +1078,15 @@ body {
   overflow-y: auto;
 }
 
+/* Above the buttons and out of the scroll, so that the reason a release failed is seen at once. */
+.sheet-release > .sheet-error {
+  flex: none;
+  max-height: 96px;
+  margin: 0;
+  padding: 8px 16px 0;
+  overflow-y: auto;
+}
+
 .sheet-release > .actions {
   flex: none;
   margin: 0;
@@ -1175,7 +1184,7 @@ body {
   height: 9px;
   margin: 4px 0;
   border-radius: 5px;
-  background: var(--raise);
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
   animation: skeleton-pulse 1.2s ease-in-out infinite;
 }
 

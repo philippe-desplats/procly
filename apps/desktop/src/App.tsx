@@ -134,6 +134,7 @@ export function App({
     path: string;
     label: string;
     listed: boolean;
+    branch: string | null;
     ended: EndedItem[];
     foreign: ForeignProcess[];
   } | null>(null);
@@ -247,6 +248,7 @@ export function App({
       path: worktree.path,
       label: basename(worktree.path),
       listed: worktree.listed,
+      branch: worktree.branch ?? null,
       ended: endedItems(worktree),
       foreign: worktree.foreign ?? [],
     });
@@ -567,6 +569,7 @@ export function App({
             path={releasing.path}
             label={releasing.label}
             listed={releasing.listed}
+            branch={releasing.branch}
             ended={releasing.ended}
             foreign={releasing.foreign}
             onClose={() => {

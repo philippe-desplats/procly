@@ -42,6 +42,13 @@ describe("the release sheet", () => {
     expect(declarations(".sheet-release > .actions")).toMatch(/flex:\s*none\s*;/);
   });
 
+  it("keeps the error of a release out of the scroll, short enough to leave the plan its room", () => {
+    const error = declarations(".sheet-release > .sheet-error");
+    expect(error).toMatch(/flex:\s*none\s*;/);
+    expect(error).toMatch(/max-height:\s*96px\s*;/);
+    expect(error).toMatch(/overflow-y:\s*auto\s*;/);
+  });
+
   it("is centered in the window, so that its buttons do not depend on where it starts", () => {
     const overlay = declarations(".overlay-centered");
     expect(overlay).toMatch(/align-items:\s*center\s*;/);
