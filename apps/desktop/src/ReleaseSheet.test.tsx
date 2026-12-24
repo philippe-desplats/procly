@@ -201,7 +201,7 @@ describe("the Worktree release sheet", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     expect(await screen.findByRole("button", { name: "Release…" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^main/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web,/ }));
     expect(await screen.findByRole("button", { name: "Release…" })).toBeInTheDocument();
   });
 

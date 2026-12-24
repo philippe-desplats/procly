@@ -1,17 +1,27 @@
-import { daemonVersion, problemCount, type DoctorDocument, type DoctorState } from "./doctor";
+import { daemonVersion, problemCount, warningCount, type DoctorDocument, type DoctorState } from "./doctor";
 import { GlyphMark } from "./Glyph";
 import { orphanCount, type OrphanScan } from "./orphan-scan";
+import { counted } from "./overview-summary";
 import { formatMinute, formatMoment } from "./time";
 
-/** What the sidebar reads of the last doctor run: its problems, the release it found the Daemon on, and when it ran. */
+/**
+ * What the sidebar reads of the last doctor run: its failed checks and its warnings, the release it found the Daemon on,
+ * and when it ran.
+ */
 interface LastRun {
-  problems: number;
+  failed: number;
+  warnings: number;
   version: string | null;
   at: number;
 }
 
 function summarize(document: DoctorDocument, at: number): LastRun {
-  return { problems: problemCount(document), version: daemonVersion(document), at };
+  return {
+    failed: problemCount(document),
+    warnings: warningCount(document),
+    version: daemonVersion(document),
+    at,
+  };
 }
 
 /** The last doctor run the sidebar counts from: the one on show while a new one is on its way. */
@@ -32,8 +42,32 @@ function lastRun(state: DoctorState): LastRun | null {
 }
 
 /**
- * The foot of the sidebar: Doctor with the problems of its last run and when it ran, Orphans with the count of the last
- * dry run, the line of the Daemon under them, and Settings pinned last. Every time is absolute, since an age would drift between two ticks.
+ * The badges of the Doctor entry: the failed checks of the last run and its warnings, each a bare count. Their tooltip
+ * and their spoken name say which is which and when the run was.
+ */
+function DoctorBadges({ run, now }: { run: LastRun; now: number }) {
+  const named = [
+    ...(run.failed > 0 ? [`${String(run.failed)} failed`] : []),
+    ...(run.warnings > 0 ? [counted(run.warnings, "warning", "warnings")] : []),
+  ];
+  if (named.length === 0) {
+    return null;
+  }
+  const said = `${named.join(", ")}, checked at ${formatMinute(run.at, now)}`;
+  return (
+    <>
+      {/* A space, which the row lays out as none, keeps the name of the entry and its counts apart when spoken. */}{" "}
+      <span className="badges" role="img" aria-label={said} title={said}>
+        {run.failed > 0 ? <span className="badge badge-fail">{run.failed}</span> : null}
+        {run.warnings > 0 ? <span className="badge badge-warn">{run.warnings}</span> : null}
+      </span>
+    </>
+  );
+}
+
+/**
+ * The foot of the sidebar: Doctor with the badges of its last run, Orphans with the count of the last dry run, the line
+ * of the Daemon under them, and Settings pinned last. Every time is absolute, since an age would drift between two ticks.
  * A count is drawn only once a run happened and found something, so nothing is invented before the first run.
  * `updatedAt` is when the poller last read a Status, `null` while none was read.
  */
@@ -65,9 +99,7 @@ export function SidebarFooter({
     <div className="sidebar-foot">
       <button type="button" className="row" aria-current={checking ? "true" : undefined} onClick={onDoctor}>
         <span className="row-name">Doctor</span>
-        {run === null || run.problems === 0 ? null : (
-          <span className="row-count">{`${problemsOf(run.problems)} at ${formatMinute(run.at, updatedAt ?? run.at)}`}</span>
-        )}
+        {run === null ? null : <DoctorBadges run={run} now={updatedAt ?? run.at} />}
       </button>
       <button
         type="button"
@@ -117,8 +149,4 @@ export function DaemonLine({
       </span>
     </p>
   );
-}
-
-function problemsOf(count: number): string {
-  return count === 1 ? "1 problem" : `${count} problems`;
 }

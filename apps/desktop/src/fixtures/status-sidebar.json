@@ -1,0 +1,180 @@
+{
+  "response": "status",
+  "repositories": [
+    {
+      "git_common_dir": "/p/work/acme/web/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/web",
+          "slug": "web",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [
+            {
+              "service": "api",
+              "port": 18731,
+              "reattached": false,
+              "started_at": 1793907082159,
+              "state": "healthy"
+            }
+          ],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/web-checkout",
+          "slug": "web_checkout",
+          "main": false,
+          "branch": "feat/checkout",
+          "listed": true,
+          "services": [
+            {
+              "service": "web",
+              "port": 18741,
+              "reattached": false,
+              "started_at": 1793820682000,
+              "state": "ended",
+              "end": { "kind": "exited", "code": 1 }
+            },
+            {
+              "service": "api",
+              "port": 18742,
+              "reattached": false,
+              "started_at": 1793907082159,
+              "state": "healthy"
+            }
+          ],
+          "containers": [
+            { "service": "postgres", "project": "web_checkout", "compose": "db", "port": 18743 }
+          ],
+          "jobs": [
+            {
+              "id": "a1b2c3d4",
+              "command": "bun run typecheck",
+              "cwd": "/p/work/acme/web-checkout",
+              "state": "running"
+            }
+          ]
+        },
+        {
+          "path": "/p/work/acme/web-search",
+          "slug": "web_search",
+          "main": false,
+          "branch": "feat/search",
+          "listed": true,
+          "services": [
+            {
+              "service": "web",
+              "port": 18751,
+              "reattached": false,
+              "started_at": 1793820682000,
+              "state": "ended",
+              "end": { "kind": "exited", "code": 1 }
+            },
+            {
+              "service": "api",
+              "port": 18752,
+              "reattached": false,
+              "started_at": 1793907082159,
+              "state": "healthy"
+            },
+            {
+              "service": "site",
+              "port": 18753,
+              "reattached": false,
+              "started_at": 1793907082159,
+              "state": "healthy"
+            },
+            { "service": "docs", "port": null, "reattached": false, "started_at": 0, "state": "stopped" },
+            {
+              "service": "worker",
+              "port": null,
+              "reattached": false,
+              "started_at": 1793907082900,
+              "state": "restarting"
+            }
+          ],
+          "jobs": [],
+          "foreign": [{ "kind": "process", "pid": 4242, "command": "node server.js", "ports": [3000] }]
+        },
+        {
+          "path": "/p/work/acme/web-login",
+          "slug": "web_login",
+          "main": false,
+          "branch": "feat/login",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/web-perf",
+          "slug": "web_perf",
+          "main": false,
+          "branch": "perf/render",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/web-old",
+          "slug": "web_old",
+          "main": false,
+          "listed": false,
+          "services": [
+            {
+              "service": "site",
+              "port": 18760,
+              "reattached": false,
+              "started_at": 1793907000000,
+              "state": "ended",
+              "end": { "kind": "stopped" }
+            }
+          ],
+          "jobs": []
+        }
+      ]
+    },
+    {
+      "git_common_dir": "/p/work/acme/api/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/api",
+          "slug": "api",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/api-billing",
+          "slug": "api_billing",
+          "main": false,
+          "branch": "feat/billing",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/api-export",
+          "slug": "api_export",
+          "main": false,
+          "branch": "feat/export",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        },
+        {
+          "path": "/p/work/acme/api-gone",
+          "slug": "api_gone",
+          "main": false,
+          "branch": "spike/gone",
+          "listed": false,
+          "services": [],
+          "jobs": []
+        }
+      ]
+    }
+  ],
+  "jobs_outside_repositories": []
+}

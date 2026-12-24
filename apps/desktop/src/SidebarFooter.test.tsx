@@ -61,33 +61,60 @@ function entry(name: string): HTMLElement {
 describe("the Doctor entry of the sidebar footer", () => {
   afterEach(cleanup);
 
-  it("counts the problems of the last run with the absolute time it ran", () => {
-    // A recorded run with exactly 2 failed checks.
-    footer({ doctor: reported(repairs) });
+  /** The badges of the Doctor entry, named as they are spoken. */
+  function badges(name: string): HTMLElement {
+    return within(entry("Doctor")).getByRole("img", { name });
+  }
 
-    expect(entry("Doctor")).toHaveTextContent("2 problems at 13:40");
-  });
-
-  it("leaves the warnings out of the count", () => {
+  it("draws a badge for the failed checks and one for the warnings, each a bare count", () => {
     // 1 failed check and 1 warning.
     footer({ doctor: reported(noDaemon) });
 
-    expect(entry("Doctor")).toHaveTextContent("1 problem at 13:40");
+    const counts = badges("1 failed, 1 warning, checked at 13:40");
+    expect([...counts.children].map((badge) => [badge.textContent, badge.className])).toEqual([
+      ["1", "badge badge-fail"],
+      ["1", "badge badge-warn"],
+    ]);
   });
 
-  it("says 1 problem in the singular", () => {
-    footer({ doctor: reported(drift) });
+  it("names both counts and the time of the run in a tooltip, and in the name of the entry", () => {
+    footer();
 
-    expect(entry("Doctor")).toHaveTextContent("1 problem at 13:40");
+    expect(badges("3 failed, 1 warning, checked at 13:40")).toHaveAttribute(
+      "title",
+      "3 failed, 1 warning, checked at 13:40",
+    );
+    expect(entry("Doctor")).toHaveAccessibleName("Doctor 3 failed, 1 warning, checked at 13:40");
+    // The time is in the tooltip and the spoken name only.
+    expect(entry("Doctor")).not.toHaveTextContent("13:40");
+  });
+
+  it("names the failed checks alone when nothing warns, and draws 1 badge", () => {
+    // A recorded run with exactly 2 failed checks.
+    footer({ doctor: reported(repairs) });
+
+    expect(badges("2 failed, checked at 13:40").children).toHaveLength(1);
+  });
+
+  it("says 2 warnings in the plural, and draws them when no check failed", () => {
+    const warned = {
+      ...noDaemon,
+      checks: noDaemon.checks
+        .filter((check) => check.status === "warning")
+        .flatMap((check) => [check, { ...check, name: "session_unit_again" }]),
+    };
+    footer({ doctor: reported(warned) });
+
+    expect(badges("2 warnings, checked at 13:40").children).toHaveLength(1);
   });
 
   it("carries the date of a run that is not of the day of the last update", () => {
     footer({ doctor: reported(repairs, Date.UTC(2026, 10, 4, 13, 40, 7)) });
 
-    expect(entry("Doctor")).toHaveTextContent("2 problems at 2026-11-04 13:40");
+    expect(badges("2 failed, checked at 2026-11-04 13:40")).toBeInTheDocument();
   });
 
-  it("shows no count when the last run found no problem", () => {
+  it("shows no badge when the last run found no problem", () => {
     const healthy = {
       ...machine,
       checks: machine.checks.filter((check) => check.status === "passed" || check.status === "skipped"),
@@ -120,7 +147,7 @@ describe("the Doctor entry of the sidebar footer", () => {
   it("keeps the count of the last run while a new one is on its way", () => {
     footer({ doctor: { kind: "running", document: machine as DoctorDocument, at: CHECKED } });
 
-    expect(entry("Doctor")).toHaveTextContent("3 problems at 13:40");
+    expect(badges("3 failed, 1 warning, checked at 13:40")).toBeInTheDocument();
   });
 });
 
@@ -227,7 +254,7 @@ describe("the sidebar footer", () => {
 
     const foot = container.firstElementChild as HTMLElement;
     expect([...foot.children].map((child) => child.textContent)).toEqual([
-      "Doctor3 problems at 13:40",
+      "Doctor 31",
       "Orphans6",
       "Daemon 0.5.0, updated at 14:01:12",
       "Settings⌘,",
@@ -284,7 +311,7 @@ describe("the sidebar footer of the window", () => {
     const sidebar = await screen.findByRole("navigation", { name: "Worktrees" });
     expect(
       await within(sidebar).findByRole("button", {
-        name: /^Doctor3 problems at (\d{4}-\d\d-\d\d )?\d\d:\d\d$/,
+        name: /^Doctor 3 failed, 1 warning, checked at (\d{4}-\d\d-\d\d )?\d\d:\d\d$/,
       }),
     ).toBeVisible();
     expect(within(sidebar).getByRole("button", { name: /^Orphans6$/ })).toBeVisible();

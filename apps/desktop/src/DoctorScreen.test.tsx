@@ -614,7 +614,11 @@ describe("the actions that show where a problem is", () => {
     expect(within(drawer).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
     expect(within(drawer).getByText("Foreign process in web-fix")).toBeInTheDocument();
     // The Worktree screen of the process is on show, with the row of the process pressed.
-    expect(screen.getByRole("button", { name: /node server\.js/ })).toHaveAttribute("aria-pressed", "true");
+    const center = screen.getByRole("main");
+    expect(within(center).getByRole("button", { name: /node server\.js/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("offers no Show the Process when the Status reports no Foreign process to show", async () => {
