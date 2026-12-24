@@ -10,7 +10,7 @@ import {
   serviceStatement,
   type Statement,
 } from "./inspect";
-import { basename, worktreeLabel, worktreeNames } from "./labels";
+import { worktreeLabel, worktreeNames } from "./labels";
 import { logsCommand, stopCommand } from "./menu";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
@@ -139,13 +139,13 @@ function namingOf(selected: Followed): Naming {
   }
 }
 
-/** Where the selection runs, as the bottom bar names it: the folder of its Worktree, else the directory of the Job. */
+/** The directory the selection runs in, which the bottom bar names: its Worktree, else the directory of the Job. */
 function placeOf(selected: Followed): string {
   // Only a Job runs outside any Repository.
   if (selected.kind === "job") {
-    return selected.worktree === null ? selected.job.cwd : basename(selected.worktree.path);
+    return selected.worktree === null ? selected.job.cwd : selected.worktree.path;
   }
-  return basename(selected.worktree.path);
+  return selected.worktree.path;
 }
 
 /**
@@ -450,7 +450,7 @@ function ForeignPanel({
       {stop === null ? null : (
         <PrimaryAction
           label={`Copy ${stop}`}
-          target={{ name, where: basename(worktree.path) }}
+          target={{ name, where: worktree.path }}
           run={() => {
             copy(stop, `Copied ${stop}`);
           }}

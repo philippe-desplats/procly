@@ -167,6 +167,10 @@ body {
   white-space: pre;
 }
 
+.action-bar-target > span + span {
+  direction: rtl;
+}
+
 /* Both classes, to weigh more than the rules of a button and of its keys, which come later. */
 .button.action-bar-run {
   flex: none;
@@ -538,6 +542,10 @@ body {
 
 .drawer-tab-name.drawer-tab-twin {
   max-width: 50%;
+}
+
+.drawer-tab-name.drawer-tab-long {
+  max-width: 60%;
 }
 
 .drawer-tab-dot {
