@@ -530,6 +530,8 @@ describe("Enter", () => {
     for (const key of [" ", "r", "Tab"]) {
       fireEvent.keyDown(document.body, { key });
     }
+    // The letter started the filter, which hides the picked item and the action with it.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter this screen" }), { key: "Escape" });
 
     expect(actions(sent)).toEqual([]);
     // The same window does run the action on a bare Enter.

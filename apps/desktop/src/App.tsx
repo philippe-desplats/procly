@@ -30,7 +30,7 @@ import {
 } from "./doctor";
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
-import { FilterContext } from "./filter";
+import { FilterContext, keepsSelected } from "./filter";
 import { FilterField } from "./FilterField";
 import { GlyphMark } from "./Glyph";
 import { basename, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
@@ -46,7 +46,7 @@ import {
 } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
-import { PrimaryActionSlot } from "./PrimaryAction";
+import { PrimaryActionHidden, PrimaryActionSlot } from "./PrimaryAction";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
@@ -620,15 +620,18 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                         </p>
                       </DrawerContent>
                     ) : (
-                      <SelectedPanel
-                        key={selectedKey(selected)}
-                        drawer={drawer}
-                        selected={selected}
-                        at={snapshot.at}
-                        seen={snapshot.seen}
-                        onMarkSeen={onMarkSeen}
-                        onChanged={refresh}
-                      />
+                      // The drawer goes on telling about an item the filter hides, but nothing runs on it from the bar.
+                      <PrimaryActionHidden.Provider value={!keepsSelected(selected, filter.query)}>
+                        <SelectedPanel
+                          key={selectedKey(selected)}
+                          drawer={drawer}
+                          selected={selected}
+                          at={snapshot.at}
+                          seen={snapshot.seen}
+                          onMarkSeen={onMarkSeen}
+                          onChanged={refresh}
+                        />
+                      </PrimaryActionHidden.Provider>
                     )}
                   </Drawer>
                 ) : null}

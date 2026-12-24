@@ -18,10 +18,12 @@ function answered(response: Response, needsYou: NeedsYou[] = []): Update {
   return { at_ms: AT, response, needs_you: needsYou, seen: [] };
 }
 
-/** Plays the Rust side of a window that follows one answer. */
-function rust(update: Update): void {
+/** Plays the Rust side of a window that follows one answer, keeping the name of every command the window sends. */
+function rust(update: Update): string[] {
+  const sent: string[] = [];
   mockIPC(
     (command) => {
+      sent.push(command);
       switch (command) {
         case "last_update":
           return update;
@@ -38,6 +40,7 @@ function rust(update: Update): void {
     },
     { shouldMockEvents: true },
   );
+  return sent;
 }
 
 async function overview(update: Update = answered(tiles)): Promise<HTMLElement> {
@@ -661,6 +664,221 @@ describe("the filter field", () => {
     press("ArrowDown");
 
     expect(document.activeElement).toBe(second);
+  });
+});
+
+const bar = (): HTMLElement => screen.getByRole("contentinfo", { name: "Action bar" });
+
+/** Picks the tile `name` of the group `group`. */
+function pick(pane: HTMLElement, group: string, name: string): void {
+  const heading = [...pane.querySelectorAll(".tile-group-name")].find((one) => one.textContent === group);
+  const tile = [...(heading?.closest(".tile-group")?.querySelectorAll<HTMLElement>(".tile") ?? [])].find(
+    (one) => tileParts(one).name === name,
+  );
+  fireEvent.click(tile!.querySelector<HTMLElement>(".tile-select")!);
+}
+
+/** Every command the window sent that acts on something, and every text it copied. */
+function recordEffects(update: Update): () => string[] {
+  // What the window sends to read: the output of a Compose service is a snapshot, which it asks for.
+  const reading = [
+    "last_update",
+    "follow_logs",
+    "service_logs",
+    "stop_follow",
+    "refresh",
+    "set_menu_context",
+    "doctor",
+  ];
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: (text: string) => {
+        copied.push(`copy ${text}`);
+        return Promise.resolve();
+      },
+    },
+  });
+  const sent = rust(update);
+  return () => [...sent.filter((command) => ![...reading, "list_orphans"].includes(command)), ...copied];
+}
+
+/** The ways a selected item has a primary action, one by kind of item and of action. */
+const ACTIONS = [
+  {
+    of: "a failed Service",
+    needs: API_FAILURE,
+    group: "web-login",
+    name: "api",
+    label: "Restart",
+    effect: "restart_service",
+    hiding: "cron",
+    keeping: "18742",
+  },
+  {
+    of: "a healthy Service that listens",
+    needs: null,
+    group: "web",
+    name: "api",
+    label: "Open localhost:18731",
+    effect: "open_localhost",
+    hiding: "18742",
+    keeping: "18731",
+  },
+  {
+    of: "a Service that never started",
+    needs: null,
+    group: "web",
+    name: "cron",
+    label: "Copy Up Command",
+    effect: "copy (cd /p/work/acme/web && procly up cron)",
+    hiding: "api",
+    keeping: "cro",
+  },
+  {
+    of: "a Compose service",
+    needs: null,
+    group: "web",
+    name: "db",
+    label: "Copy port 24050",
+    effect: "copy 24050",
+    hiding: "api",
+    keeping: "24050",
+  },
+  {
+    of: "a failed Job",
+    needs: BUILD_FAILURE,
+    group: "web-login",
+    name: "bun run build",
+    label: "Mark as Seen",
+    effect: "mark_seen",
+    hiding: "api",
+    keeping: "build",
+  },
+  {
+    of: "a failed Job outside any Repository",
+    needs: {
+      kind: "job" as const,
+      worktree: null,
+      id: "c0ffee01",
+      command: "make watch",
+      end: { kind: "exited" as const, code: 2 },
+    },
+    group: "Outside Repositories",
+    name: "make watch",
+    label: "Mark as Seen",
+    effect: "mark_seen",
+    hiding: "api",
+    keeping: "make",
+  },
+  {
+    of: "a Foreign process",
+    needs: FOREIGN,
+    group: "web",
+    name: "node server.js",
+    label: "Copy kill 4242",
+    effect: "copy kill 4242",
+    hiding: "api",
+    keeping: "3000",
+  },
+];
+
+describe("the primary action while a filter is on", () => {
+  it.each(ACTIONS)(
+    "of $of is neither named nor run while the filter hides it, and is back once it shows",
+    async ({ needs, group, name, label, effect, hiding, keeping }) => {
+      const effects = recordEffects(answered(tiles, needs === null ? [] : [needs]));
+      render(<App store={createDaemonStore()} />);
+      const pane = await screen.findByRole("region", { name: "Overview" });
+      const unpicked = bar().textContent;
+      pick(pane, group, name);
+      expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+
+      fireEvent.change(field(), { target: { value: hiding } });
+
+      expect(within(bar()).queryByRole("button")).toBeNull();
+      expect(bar().textContent).toBe(unpicked);
+      expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(true);
+      expect(effects()).toEqual([]);
+      // The selection is kept, and the drawer still tells about it.
+      const drawer = screen.getByRole("region", { name: "Output" });
+      expect(drawer.querySelector(".drawer-name")?.textContent).toBe(name);
+
+      fireEvent.change(field(), { target: { value: keeping } });
+
+      expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+      expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(false);
+      await act(async () => undefined);
+      expect(effects()).toEqual([effect]);
+    },
+  );
+
+  it.each([
+    ["Compose service", "web", "mail", "24050", "Copy port 24051"],
+    ["Foreign process", "web", "python -m http.server", "server.js", "Copy kill 5151"],
+    ["Job", "web-login", "bun run lint", "build", "Mark as Seen"],
+  ])("goes with the picked %s, though another of its kind shows", async (_, group, name, typed, label) => {
+    const doubled = structuredClone(tiles);
+    if (doubled.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const [web, login] = doubled.repositories[0]!.worktrees;
+    web!.containers!.push({ service: "mail", project: "acme-web", compose: "mailpit", port: 24051 });
+    web!.foreign!.push({ kind: "process", pid: 5151, command: "python -m http.server", ports: [8000] });
+    login!.jobs.push({ ...login!.jobs[0]!, id: "c3c3c3c3", command: "bun run lint" });
+    const linted: NeedsYou = { ...BUILD_FAILURE, id: "c3c3c3c3", command: "bun run lint" };
+    const pane = await overview(answered(doubled, [BUILD_FAILURE, linted]));
+    pick(pane, group, name);
+    expect(within(bar()).getByRole("button").textContent).toBe(`${label}↵`);
+
+    fireEvent.change(field(), { target: { value: typed } });
+
+    expect(within(bar()).queryByRole("button")).toBeNull();
+  });
+
+  it("is back once the filter is cleared", async () => {
+    const effects = recordEffects(answered(tiles, [API_FAILURE]));
+    render(<App store={createDaemonStore()} />);
+    const pane = await screen.findByRole("region", { name: "Overview" });
+    pick(pane, "web-login", "api");
+    type("cron");
+    expect(within(bar()).queryByRole("button")).toBeNull();
+
+    press("Escape");
+
+    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
+    expect(effects()).toEqual([]);
+  });
+
+  it("leaves the follow of the hidden item running", async () => {
+    const sent = rust(answered(tiles, [API_FAILURE]));
+    render(<App store={createDaemonStore()} />);
+    const pane = await screen.findByRole("region", { name: "Overview" });
+    pick(pane, "web-login", "api");
+    await act(async () => undefined);
+    const followed = (): string[] =>
+      sent.filter((command) => command.endsWith("follow_logs") || command === "stop_follow");
+    const before = followed();
+    expect(before).toContain("follow_logs");
+
+    fireEvent.change(field(), { target: { value: "cron" } });
+    await act(async () => undefined);
+
+    expect(followed()).toEqual(before);
+  });
+
+  it("stays on a Worktree screen for a row that shows, and goes for one the filter hides", async () => {
+    await overview(answered(tiles, [API_FAILURE]));
+    const center = openWorktree("web-login");
+    fireEvent.click(center.querySelector<HTMLElement>(".item-select")!);
+    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
+
+    fireEvent.change(field(), { target: { value: "build" } });
+    expect(within(bar()).queryByRole("button")).toBeNull();
+
+    fireEvent.change(field(), { target: { value: "api" } });
+    expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
   });
 });
 

@@ -1,8 +1,10 @@
 import { createContext, useContext, type RefObject } from "react";
 
 import { basename } from "./labels";
+import type { JobStatus } from "./protocol/JobStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { foreignName } from "./Rows";
+import { foreignId, type Selected } from "./selection";
 
 /** The filter of the screen on show: what its field holds and what that does to the lists. */
 export interface FilterControl {
@@ -80,6 +82,33 @@ export function matchingItems(worktree: WorktreeStatus, query: string) {
     shown: services.length + containers.length + jobs.length + foreign.length,
     total: all.services.length + all.containers.length + all.jobs.length + all.foreign.length,
   };
+}
+
+/** Whether a filter keeps a Job outside any Repository, which has no Worktree to match. */
+export function matchesOutsideJob(query: string, job: JobStatus): boolean {
+  return matchesFilter(query, job.command, null, []);
+}
+
+/** Whether the screen still draws the picked item under its filter, by the same test as its lists. */
+export function keepsSelected(selected: Selected, query: string): boolean {
+  if (selected.kind === "job") {
+    return selected.worktree === null
+      ? matchesOutsideJob(query, selected.job)
+      : matchingItems(selected.worktree, query).jobs.some((job) => job.id === selected.job.id);
+  }
+  const kept = matchingItems(selected.worktree, query);
+  switch (selected.kind) {
+    case "service":
+      return kept.services.some((service) => service.service === selected.service.service);
+    case "compose":
+      return kept.containers.some((container) => container.service === selected.container.service);
+    case "foreign":
+      return kept.foreign.some((process) => foreignId(process) === foreignId(selected.process));
+    default: {
+      const unhandled: never = selected;
+      throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 /** "1 of 4": what a group header says while a filter is on. */

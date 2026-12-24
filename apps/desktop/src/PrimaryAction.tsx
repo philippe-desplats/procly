@@ -4,6 +4,12 @@ import { createPortal } from "react-dom";
 /** Where the bottom bar draws the primary action, `null` while there is no bar. */
 export const PrimaryActionSlot = createContext<HTMLElement | null>(null);
 
+/**
+ * Whether what a primary action acts on is out of sight, so that there is no action: the bar names nothing and Enter
+ * runs nothing.
+ */
+export const PrimaryActionHidden = createContext(false);
+
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
 const PICKED = '[data-picker][aria-pressed="true"]';
 
@@ -36,6 +42,7 @@ export function PrimaryAction({
   run: () => void;
 }) {
   const slot = useContext(PrimaryActionSlot);
+  const hidden = useContext(PrimaryActionHidden);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
@@ -59,7 +66,7 @@ export function PrimaryAction({
     }
   });
   useEffect(() => {
-    if (!listens) {
+    if (!listens || hidden) {
       return undefined;
     }
     const listen = (event: KeyboardEvent): void => {
@@ -69,9 +76,9 @@ export function PrimaryAction({
     return () => {
       window.removeEventListener("keydown", listen);
     };
-  }, [listens]);
+  }, [listens, hidden]);
 
-  if (slot === null) {
+  if (slot === null || hidden) {
     return null;
   }
   return createPortal(

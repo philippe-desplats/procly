@@ -1,7 +1,7 @@
 import { useRef } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
-import { matchedCount, matchesFilter, matchingItems, useFilter } from "./filter";
+import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { basename, worktreeTooltip } from "./labels";
 import { isSeen, useFailed } from "./needs-you";
@@ -45,9 +45,7 @@ export function TileGroups({
     .map((worktree) => ({ worktree, kept: matchingItems(worktree, query) }))
     .filter(({ kept }) => kept.shown > 0)
     .sort((a, b) => Number(needy.has(b.worktree.path)) - Number(needy.has(a.worktree.path)));
-  const outside = report.jobs_outside_repositories.filter((job) =>
-    matchesFilter(query, job.command, null, []),
-  );
+  const outside = report.jobs_outside_repositories.filter((job) => matchesOutsideJob(query, job));
   const matched = worktrees.reduce((total, { kept }) => total + kept.shown, outside.length);
   if (query !== "" && matched === 0) {
     return <NoMatch />;

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { FailureKey } from "./daemon";
 import type { DoctorStore } from "./doctor";
 import { WorktreeChecks } from "./DoctorScreen";
-import { matchedCount, matchesFilter, matchingItems, useFilter } from "./filter";
+import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
@@ -200,7 +200,7 @@ export function OutsideRepositoriesScreen({
   controls: ReactNode;
 }) {
   const { query } = useFilter();
-  const kept = jobs.filter((job) => matchesFilter(query, job.command, null, []));
+  const kept = jobs.filter((job) => matchesOutsideJob(query, job));
   return (
     <section aria-label="Outside Repositories">
       <TitleBar title="Outside Repositories">{controls}</TitleBar>
