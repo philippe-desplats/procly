@@ -602,6 +602,20 @@ fn fake_daemon(state_dir: &Path, answer: Value, speaks: Option<u64>) -> std::thr
     })
 }
 
+/// Asserts that the prompt of `document` leaves the restart of the Daemon to the developer under its `daemon` check,
+/// and gives the agent no command that stops it.
+fn assert_the_restart_is_left_to_the_developer(document: &Value) {
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    let listed = format!(
+        "daemon: {}\n   Restarting the Daemon stops every Service and Job of every Repository, those of other agents and \
+         of the developer included, so this is the developer's call.\n   Report this problem to the developer and \
+         change nothing.\n",
+        message(document, "daemon")
+    );
+    assert!(prompt.contains(&listed), "{prompt}");
+    assert!(!prompt.contains("daemon stop"), "{prompt}");
+}
+
 #[test]
 fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
     let setup = Setup::new();
@@ -621,6 +635,23 @@ fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
         message(&document, "daemon")
     );
     assert_eq!(check(&document, "daemon")["fix"], json!("procly daemon stop"));
+    assert_the_restart_is_left_to_the_developer(&document);
+}
+
+#[test]
+fn the_text_of_a_daemon_of_another_version_still_gives_the_developer_the_command_that_stops_it() {
+    let setup = Setup::new();
+    let daemon = fake_daemon(
+        setup.procly.state_dir(),
+        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [] }),
+        None,
+    );
+
+    let output = setup.run(&setup.main_worktree, &["doctor"]);
+
+    daemon.join().expect("the fake Daemon ends");
+    let text = stdout(&output);
+    assert!(text.contains("        fix: procly daemon stop\n"), "{text}");
 }
 
 #[test]
@@ -638,6 +669,7 @@ fn a_daemon_speaking_another_protocol_version_is_a_problem_and_its_checks_are_sk
     assert_eq!(status(&document, "daemon"), "failed");
     assert!(message(&document, "daemon").contains("speaks protocol version 1"));
     assert_eq!(check(&document, "daemon")["fix"], json!("procly daemon stop"));
+    assert_the_restart_is_left_to_the_developer(&document);
     assert_eq!(status(&document, "leased_ports"), "skipped");
     assert_eq!(status(&document, "orphans"), "skipped");
 }
@@ -655,6 +687,9 @@ fn doctor_reports_a_daemon_that_does_not_run_and_never_starts_one() {
         message(&document, "daemon")
     );
     assert_eq!(check(&document, "daemon")["fix"], json!("procly status"));
+    // An agent may run that one, which stops nothing.
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("\n   Commands:\n   - procly status\n"), "{prompt}");
     assert_eq!(status(&document, "leased_ports"), "skipped");
     assert_eq!(status(&document, "orphans"), "skipped");
     assert_eq!(status(&document, "state_documents"), "passed");

@@ -85,6 +85,8 @@ Run `procly doctor` in a terminal, from the Worktree for `portless`, to know whe
 
 Procly never stops a process it did not start, and the prompt does not ask your agent to either. Under `leased_ports`, it lists the Procly commands of the check, then, for each [Foreign process](daemon.md#foreign-processes) or container holding a leased port, a command that only shows it, such as `ps` for a process. It asks the agent whether one of its own sessions started it, to stop it the way it started it if so, and to leave it to you otherwise. The `fix` that `procly doctor` prints for you still names the command that stops it.
 
+Nor does the prompt ask your agent to stop the Daemon. When the `daemon` check finds a Daemon of another version or speaking another protocol version, the prompt says that restarting it stops every Service and Job of every Repository, that this is your call, and asks the agent to report the problem to you and change nothing. The `fix` that `procly doctor` prints for you still reads `procly daemon stop`.
+
 | `--agent` | Command run |
 | --- | --- |
 | `claude` | `claude -p <prompt>` |
