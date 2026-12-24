@@ -8,14 +8,28 @@ import { openWorktree, type OpenWith } from "./settings";
 import { TitleBar } from "./TitleBar";
 import { useOpening } from "./useOpening";
 
-/** One fact of the header. An icon stands for its name, which a screen reader still reads. */
-function Fact({ name, icon, value }: { name: string; icon?: FactIconName; value: string }) {
+/**
+ * One fact of the header. An icon stands for its name, which a screen reader still reads. A `path` cut short loses its
+ * start, and keeps the folder it ends with.
+ */
+function Fact({
+  name,
+  icon,
+  value,
+  path = false,
+}: {
+  name: string;
+  icon?: FactIconName;
+  value: string;
+  path?: boolean;
+}) {
   return (
-    <div className="worktree-fact">
+    <div className={path ? "worktree-fact worktree-path" : "worktree-fact"}>
       <dt className={icon === undefined ? undefined : "visually-hidden"}>{name}</dt>
       <dd title={value}>
         {icon === undefined ? null : <FactIcon icon={icon} />}
-        <span className="worktree-value mono">{value}</span>
+        {/* The line of a path runs from the right, which its own slashes must not follow. */}
+        <span className="worktree-value mono">{path ? <bdi dir="ltr">{value}</bdi> : value}</span>
       </dd>
     </div>
   );
@@ -79,7 +93,7 @@ export function WorktreeHeader({
             ) : (
               <Fact name="Branch" icon="branch" value={branch} />
             )}
-            <Fact name="Path" icon="folder" value={worktree.path} />
+            <Fact name="Path" icon="folder" value={worktree.path} path />
             <Fact name="slug" value={worktree.slug} />
           </dl>
         }

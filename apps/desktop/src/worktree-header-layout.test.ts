@@ -229,6 +229,13 @@ describe("the title line of a screen", () => {
     expect(value(facts, "min-width")).toBe("0");
   });
 
+  it("cuts a path from its start, so that the folder it ends with stays", () => {
+    // The ellipsis falls where the line ends, which is on the left of a line that runs from the right.
+    const path = declarations(".worktree-path .worktree-value");
+    expect(value(path, "direction")).toBe("rtl");
+    expect(value(path, "text-align")).toBe("left");
+  });
+
   it("never cuts the title of the Overview: the counts give way to it", () => {
     const line = declarations(".overview-bar .title-line");
     expect(value(line, "display")).toBe("grid");

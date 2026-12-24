@@ -1742,6 +1742,12 @@ body {
   white-space: nowrap;
 }
 
+/* A path is cut from its start: its line runs from the right, so the ellipsis falls on the left. */
+.worktree-path .worktree-value {
+  direction: rtl;
+  text-align: left;
+}
+
 .fact-icon {
   flex: none;
   width: 12px;

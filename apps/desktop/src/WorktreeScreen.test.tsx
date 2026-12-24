@@ -1105,6 +1105,22 @@ describe("the header of the Worktree screen", () => {
     expect(fact("slug")).toHaveTextContent("web_fix");
   });
 
+  it("keeps the path in its own order in the line cut from its start, and whole in its tooltip", async () => {
+    const center = await open();
+    const title = within(center).getByRole("heading", { level: 2, name: "web-fix" });
+    const header = within(title.closest("header") as HTMLElement);
+    const fact = (term: string): HTMLElement =>
+      header.getByText(term, { selector: "dt" }).nextElementSibling as HTMLElement;
+
+    expect(fact("Path")).toHaveAttribute("title", PATH);
+    expect(fact("Path").parentElement).toHaveClass("worktree-path");
+    // Left to the line, which runs from the right, the first slash of a path would be drawn after its folder.
+    const text = fact("Path").querySelector(".worktree-value > bdi");
+    expect(text).toHaveAttribute("dir", "ltr");
+    expect(text).toHaveTextContent(PATH);
+    expect(fact("Branch").parentElement).not.toHaveClass("worktree-path");
+  });
+
   it("says in words that a Worktree on a detached HEAD has no branch", async () => {
     app({}, onBranch(""));
     render(<App store={createDaemonStore()} />);
