@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { createDaemonStore, type FailureKey, type Failure, type NeedsYou, type Update } from "./daemon";
@@ -1230,14 +1230,19 @@ describe("the reason line of a Worktree in the sidebar", () => {
     render(<App store={createDaemonStore()} />);
     await entryOf("web-login");
 
+    vi.useFakeTimers();
     await tick({
       at_ms: AT,
       failure: { kind: "decode", message: "unreadable answer" },
       needs_you: [],
       seen: [],
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    vi.useRealTimers();
 
-    expect(await screen.findByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
     expect(document.querySelectorAll(".row-reason")).toHaveLength(0);
   });

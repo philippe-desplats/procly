@@ -35,6 +35,7 @@ export function Sidebar({
   outside,
   outsideJobs,
   updatedAt,
+  answering,
   doctor,
   orphanScan,
   needsYou,
@@ -57,6 +58,8 @@ export function Sidebar({
   outsideJobs: number;
   /** When the poller last read a Status, `null` while none was read. */
   updatedAt: number | null;
+  /** Whether the Daemon answers now, and not only in the last state kept on screen. */
+  answering: boolean;
   /** The last run of doctor for the machine, which the footer counts the problems of. */
   doctor: DoctorState;
   /** The last dry run of `Gc`, which the footer counts the Orphans of. */
@@ -113,6 +116,7 @@ export function Sidebar({
       </div>
       <SidebarFooter
         updatedAt={updatedAt}
+        answering={answering}
         doctor={doctor}
         orphans={orphanScan}
         checking={checking}
