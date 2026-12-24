@@ -881,7 +881,8 @@ describe("the primary action while a filter is on", () => {
       expect(effects()).toEqual([]);
       // The selection is kept, and the drawer still tells about it.
       const drawer = screen.getByRole("region", { name: "Output" });
-      expect(drawer.querySelector(".drawer-name")?.textContent).toBe(name);
+      const tab = within(drawer).getByRole("tab", { selected: true });
+      expect(tab.querySelector(".drawer-tab-name")?.textContent).toBe(name);
 
       fireEvent.change(field(), { target: { value: keeping } });
 
