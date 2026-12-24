@@ -26,6 +26,10 @@ pub(crate) enum WindowState {
 /// How many times the duration of the last `Status` the poller waits before the next one at least.
 const PERFORMANCE_FACTOR: u32 = 4;
 
+/// The longest wait the duration of a `Status` stretches to. One answered after a long silence says nothing of what a
+/// `Status` costs: a frozen Daemon that runs again answers what it was asked hours ago.
+const LONGEST_STRETCHED_WAIT: Duration = Duration::from_secs(60);
+
 /// The longest wait before the poller looks again for the answer of a `Status` that passed its deadline: well under
 /// the 30 s after which the window leaves its last state, so that a single late answer only shows the banner.
 const LONGEST_UNANSWERED_WAIT: Duration = Duration::from_secs(10);
@@ -61,13 +65,15 @@ impl WindowState {
 /// The wait before the next tick, from the end of the last one, unless that one passed its deadline.
 ///
 /// While the Daemon answers, the interval of the window state, stretched to 4 times the duration of the last
-/// `Status` when that is longer. Without a Daemon, the interval to connect.
+/// `Status`, 60 s at most, when that is longer. Without a Daemon, the interval to connect.
 pub(crate) fn next_delay(window: WindowState, connected: bool, last_status: Option<Duration>) -> Duration {
     if !connected {
         return window.connect_interval();
     }
     let interval = window.status_interval();
-    last_status.map_or(interval, |last| interval.max(last * PERFORMANCE_FACTOR))
+    last_status.map_or(interval, |last| {
+        interval.max((last * PERFORMANCE_FACTOR).min(LONGEST_STRETCHED_WAIT))
+    })
 }
 
 /// What reaches the poller from the rest of the app.
@@ -105,8 +111,11 @@ pub(crate) enum Answer {
 pub(crate) trait Source: Send + Sync + 'static {
     /// A bare connect, which tells whether a Daemon accepts connections.
     fn reachable(&self) -> impl Future<Output = bool> + Send;
-    /// One `Status { all: true }`, or the wait for the answer of the last one when it passed its deadline.
-    fn status(&self) -> impl Future<Output = Result<Response, CommandError>> + Send;
+    /// One `Status { all: true }`, or the wait for the answer of the one still unanswered. With the answer comes how
+    /// long the `Status` it answers has taken since it was sent.
+    fn status(&self) -> impl Future<Output = (Result<Response, CommandError>, Duration)> + Send;
+    /// Stops waiting on a `Status` still unanswered, the read of it that runs included, so that a new one is sent.
+    fn stop_waiting(&self);
 }
 
 /// What a message changes in the schedule.
@@ -127,7 +136,7 @@ struct Schedule {
     /// Whether the last tick found a Daemon. A poller starts by assuming one runs, so that its first tick is a
     /// `Status` and the window learns at once that none does.
     connected: bool,
-    /// How long the last `Status` took, nothing when it passed its deadline, even once its late answer came.
+    /// How long the last `Status` took since it was sent, nothing while one is unanswered.
     last_status: Option<Duration>,
     /// Whether the `Status` of the last tick passed its deadline, so that the next tick waits for its answer.
     unanswered: bool,
@@ -167,11 +176,7 @@ impl Schedule {
         if !self.connected && !source.reachable().await {
             return None;
         }
-        let started = Instant::now();
-        let answer = source.status().await;
-        // What is read after a missed deadline is the end of that same `Status`, whose duration says nothing of what a
-        // `Status` costs.
-        let late = self.unanswered;
+        let (answer, took) = source.status().await;
         self.unanswered = false;
         match &answer {
             Err(error) if error.is_unreachable() => self.connected = false,
@@ -182,7 +187,7 @@ impl Schedule {
             }
             Ok(_) | Err(_) => {
                 self.connected = true;
-                self.last_status = (!late).then(|| started.elapsed());
+                self.last_status = Some(took);
             }
         }
         Some(Update::now(match answer {
@@ -240,20 +245,29 @@ pub(crate) async fn watch_power(messages: mpsc::UnboundedSender<Message>) {
 pub(crate) struct Poller {
     messages: mpsc::UnboundedSender<Message>,
     updates: watch::Receiver<Option<Arc<Update>>>,
+    /// [`Source::stop_waiting`], which has to reach the source while the task reads from it.
+    stop_waiting: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Poller {
     /// Spawns the one poller task of the app, and the watch that tells it when the Mac wakes.
-    pub(crate) fn start<S: Source>(source: S, window: WindowState) -> Self {
+    pub(crate) fn start<S: Source + Clone>(source: S, window: WindowState) -> Self {
         let (messages, receiver) = mpsc::unbounded_channel();
         let (sender, updates) = watch::channel(None);
+        let asked = source.clone();
         tauri::async_runtime::spawn(run(source, window, receiver, sender));
         tauri::async_runtime::spawn(watch_power(messages.clone()));
-        Self { messages, updates }
+        Self {
+            messages,
+            updates,
+            stop_waiting: Box::new(move || asked.stop_waiting()),
+        }
     }
 
-    /// Asks for a tick now. It never starts, stops or restarts anything.
+    /// Asks for a tick now, and for a new `Status` when the last one is still unanswered. It never starts, stops or
+    /// restarts anything.
     pub(crate) fn refresh(&self) {
+        (self.stop_waiting)();
         self.tell(Message::Refresh);
     }
 
@@ -281,7 +295,8 @@ impl Poller {
 /// Runs the poller until every sender of `messages` is gone, publishing each answer to `updates`.
 ///
 /// One `Status` is in flight at a time, since the task awaits it. A refresh that arrives while it runs asks for a
-/// tick that is already running, so it is dropped.
+/// tick that is already running, so it is dropped: [`Poller::refresh`] has already stopped the wait for an unanswered
+/// one.
 pub(crate) async fn run<S: Source>(
     source: S,
     window: WindowState,
@@ -413,6 +428,8 @@ mod tests {
         takes: Duration,
         /// How many of the next `Status` pass their read deadline after `takes` instead of being answered.
         misses: Arc<AtomicUsize>,
+        /// When the missed `Status` that has no answer yet was sent.
+        unanswered: Arc<Mutex<Option<Instant>>>,
         calls: Arc<Mutex<Vec<Call>>>,
     }
 
@@ -423,6 +440,7 @@ mod tests {
                 up: Arc::new(AtomicBool::new(up)),
                 takes,
                 misses: Arc::default(),
+                unanswered: Arc::default(),
                 calls: Arc::default(),
             }
         }
@@ -466,19 +484,26 @@ mod tests {
             std::future::ready(self.up.load(Ordering::SeqCst))
         }
 
-        async fn status(&self) -> Result<Response, CommandError> {
+        async fn status(&self) -> (Result<Response, CommandError>, Duration) {
             self.record(Call::Status(self.ms()));
+            // A `Status` that was missed is still the one being answered.
+            let sent = self
+                .unanswered
+                .lock()
+                .expect("no test panics while holding the lock")
+                .take()
+                .unwrap_or_else(Instant::now);
             sleep(self.takes).await;
             let missed = self
                 .misses
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
-            if missed.is_ok() {
-                return Err(CommandError::Client(ClientError::Connection {
+            let answer = if missed.is_ok() {
+                *self.unanswered.lock().expect("no test panics while holding the lock") = Some(sent);
+                Err(CommandError::Client(ClientError::Connection {
                     path: PathBuf::from("/p/state/procly.sock"),
                     source: io::Error::from(io::ErrorKind::WouldBlock),
-                }));
-            }
-            if self.up.load(Ordering::SeqCst) {
+                }))
+            } else if self.up.load(Ordering::SeqCst) {
                 Ok(Response::Status(StatusReport {
                     repositories: Vec::new(),
                     jobs_outside_repositories: Vec::new(),
@@ -488,8 +513,11 @@ mod tests {
                     path: PathBuf::from("/p/state/procly.sock"),
                     source: io::Error::from(io::ErrorKind::NotFound),
                 }))
-            }
+            };
+            (answer, sent.elapsed())
         }
+
+        fn stop_waiting(&self) {}
     }
 
     /// A poller running on the paused clock of the test.
@@ -580,14 +608,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_late_answer_does_not_stretch_the_wait_either_and_the_next_status_does() {
+    async fn a_late_answer_stretches_the_wait_like_any_answer_up_to_a_minute() {
         let rig = start(WindowState::Front, Fake::silent_for(1));
 
-        pass(65_000).await;
+        pass(120_000).await;
 
-        // Missed at 8 s, answered late at 18 s, then 2 s later a Status of its own, which takes 8 s and is waited
-        // for 32 s.
-        assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000, 60_000]);
+        // Missed at 8 s, answered at 18 s: 4 times those 18 s is 72 s, and the wait stops at 60 s. The next one takes
+        // 8 s and is waited for 32 s.
+        assert_eq!(rig.daemon.statuses(), [0, 10_000, 78_000, 118_000]);
+    }
+
+    #[test]
+    fn a_status_that_took_hours_does_not_put_the_next_one_hours_later() {
+        // A frozen Daemon that runs again answers what it was asked an hour ago.
+        let hour = Some(Duration::from_secs(3_600));
+
+        assert_eq!(next_delay(WindowState::Front, true, hour), Duration::from_secs(60));
     }
 
     #[tokio::test(start_paused = true)]
