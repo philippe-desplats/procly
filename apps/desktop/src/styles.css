@@ -202,18 +202,30 @@ body {
   /* The drag strip starts at the top edge of the window, under the traffic lights. The sidebar keeps 8px at its sides as
      the mockup does, a row adds its own 8px. */
   padding: 0 8px 8px;
+  /* Only the box of the entries scrolls, between the drag strip and the footer. */
+  overflow: hidden;
 }
 
 /* The overlay title bar leaves the top of the sidebar to the traffic lights. The strip clears them and moves the window. */
 .drag-strip {
-  position: sticky;
-  top: 0;
-  /* Above the rows that scroll under it, which are positioned to hold the bar of their selection. */
+  /* Above the rows under it, which are positioned to hold the bar of their selection. */
+  position: relative;
   z-index: 1;
   flex: none;
   height: 52px;
-  margin: 0 -8px 4px;
+  margin: 0 -8px;
   background: var(--side);
+}
+
+/* The entries, the only part of the sidebar that scrolls: an entry that takes the focus is then never under the drag
+   strip. The padding leaves the ring of the focus inside the box, which clips what overflows it. */
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  scroll-padding-block: 4px;
 }
 
 .center {
@@ -496,7 +508,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* A Worktree of the sidebar: its label on the first line, and why it needs the developer under it, when it does. */
+/* A Worktree of the sidebar: its folder and the states of its items, its branch under them, and why it needs the
+   developer under that, when it does. */
 .row-worktree {
   flex-direction: column;
   align-items: stretch;
@@ -504,19 +517,122 @@ body {
   gap: 1px;
 }
 
-/* The label, then what is said of it beside it ("Main worktree", Removed), not pushed to the far end of the row. */
 .row-line {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
 }
 
-/* The legend of a Worktree keeps its words whole: the label gives way to it, never the other way round. */
+/* The name takes the room, so that the glyphs end at the right edge of the row. */
+.row-line .row-name {
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+
+.row-glyphs {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+.row-glyphs > span {
+  display: inline-flex;
+}
+
+.row-glyphs .glyph {
+  width: 10px;
+  height: 10px;
+}
+
+/* The count per state is longer than the glyphs it stands for: where it does not fit beside the name, it takes the
+   line under it, and wraps there, rather than cutting the name or a state. */
+.row-line:has(.row-summary) {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.row-summary {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  color: var(--faint);
+}
+
+.row-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The legend of a Worktree keeps its words whole: the branch gives way to it, never the other way round. */
 .row-legend {
   flex: none;
   white-space: nowrap;
+}
+
+.row-branch + .row-legend::before {
+  content: "· ";
+}
+
+/* The fold of the Removed Worktrees of a Repository, with a chevron that turns when it opens. */
+.row-fold {
+  align-items: center;
+  justify-content: flex-start;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 500;
+}
+
+.row-fold::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.row-fold[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.badges {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+/* A count of the Doctor entry, tinted and written in the colour of what it counts. */
+.badge {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: var(--size-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.badge-fail {
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  color: var(--fail);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
 }
 
 .row-reason {
