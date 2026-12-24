@@ -7,11 +7,15 @@ import { App } from "./App";
 import { createDaemonStore, type Failure, type Update } from "./daemon";
 import { REFRESH_REQUESTED, checksWithoutDaemon, type DoctorDocument } from "./doctor";
 import machine from "./fixtures/doctor.json";
+import leasedEnvDoctor from "./fixtures/doctor-leased-env.json";
+import leasedSecondaryDoctor from "./fixtures/doctor-leased-secondary.json";
 import noDaemon from "./fixtures/doctor-no-daemon.json";
 import drift from "./fixtures/doctor-release-drift.json";
 import repairs from "./fixtures/doctor-worktree-repairs.json";
 import ofWorktree from "./fixtures/doctor-worktree.json";
 import recordedGc from "./fixtures/gc.json";
+import leasedEnv from "./fixtures/status-leased-env.json";
+import leasedSecondary from "./fixtures/status-leased-secondary.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
 
@@ -620,6 +624,38 @@ describe("the actions that show where a problem is", () => {
       "true",
     );
   });
+
+  // Both pairs are what a real Daemon answered: a Foreign process holds a Lease the Status gives to no Service row.
+  it.each([
+    { lease: "of a Service that never ran", recordedStatus: leasedEnv, recordedDoctor: leasedEnvDoctor },
+    {
+      lease: "of a secondary Port name",
+      recordedStatus: leasedSecondary,
+      recordedDoctor: leasedSecondaryDoctor,
+    },
+  ])(
+    "offers Show the Process for a Foreign process on the Lease $lease, and it selects it",
+    async ({ recordedStatus, recordedDoctor }) => {
+      rust(answered(AT, recordedStatus as Response), () => recordedDoctor as DoctorDocument);
+      render(<App store={createDaemonStore()} />);
+      const doctor = await openDoctor();
+      await within(doctor).findByText("leased_ports");
+
+      fireEvent.click(
+        within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }),
+      );
+
+      const drawer = await screen.findByRole("region", { name: "Output" });
+      expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
+      expect(within(drawer).getByText("Foreign process in main")).toBeInTheDocument();
+      // The entry of the Worktree in the sidebar says the same command, so the tile is looked for in the center.
+      const center = screen.getByRole("main");
+      expect(within(center).getByRole("button", { name: /procly-test-server/ })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    },
+  );
 
   it("offers no Show the Process when the Status reports no Foreign process to show", async () => {
     rust(answered(), () => MACHINE);

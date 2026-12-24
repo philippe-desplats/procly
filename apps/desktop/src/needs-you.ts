@@ -51,7 +51,7 @@ export function failuresOf(needsYou: NeedsYou[], seen: FailureKey[]): FailureKey
   return [...needsYou.flatMap((line) => failureKey(line) ?? []), ...seen];
 }
 
-/** The failures of the answer on screen, which the window provides to the rows and the drawer that draw an end. */
+/** The failures of the answer on screen, which the window provides to the rows, the tiles and the drawer that draw an end. */
 export const FailuresContext = createContext<FailureKey[]>([]);
 
 /** Whether the item `key` names ended in a failure, as Rust said it. */

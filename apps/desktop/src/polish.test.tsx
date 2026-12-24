@@ -2,9 +2,10 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { App, overviewIsEmpty } from "./App";
+import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import { ItemRow } from "./ItemRow";
+import { overviewIsEmpty } from "./Overview";
 import { PortPill } from "./PortPill";
 import type { Response } from "./protocol/Response";
 import { SelectionContext } from "./selectable";
@@ -177,7 +178,7 @@ describe("a row of the center", () => {
 });
 
 describe("the Overview", () => {
-  it("titles Needs you without a count, which the sidebar already gives", async () => {
+  it("titles Needs you with its words alone, its count standing beside the heading", async () => {
     rust({ at_ms: AT, response: status(), needs_you: [FOREIGN], seen: [] });
     render(<App store={createDaemonStore()} />);
 

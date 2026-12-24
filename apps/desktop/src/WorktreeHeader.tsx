@@ -10,7 +10,7 @@ import { useOpening } from "./useOpening";
 /**
  * The title line of a Worktree: its folder as the name and its path under it, with the 3 names it goes by in the
  * tooltip, then the two actions that open it, and at the end what every title line says about the answer it shows. The
- * label by branch stays in the sidebar, where the spec states it, so the title is what tells the folders apart.
+ * folder names the Worktree here as in the sidebar.
  */
 export function WorktreeHeader({
   worktree,

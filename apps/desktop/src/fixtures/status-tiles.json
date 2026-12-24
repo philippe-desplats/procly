@@ -1,0 +1,111 @@
+{
+  "response": "status",
+  "repositories": [
+    {
+      "git_common_dir": "/p/work/acme/web/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/web",
+          "slug": "web",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [
+            {
+              "service": "api",
+              "port": 18731,
+              "reattached": false,
+              "started_at": 1793900100000,
+              "restartable": true,
+              "state": "healthy"
+            },
+            {
+              "service": "worker",
+              "port": null,
+              "reattached": false,
+              "started_at": 1793907082000,
+              "restartable": true,
+              "state": "restarting"
+            },
+            {
+              "service": "cron",
+              "port": 18733,
+              "reattached": false,
+              "started_at": 0,
+              "restartable": false,
+              "state": "stopped"
+            }
+          ],
+          "jobs": [
+            { "id": "a1b2c3d4", "command": "bun test --watch", "cwd": "/p/work/acme/web", "state": "running" }
+          ],
+          "foreign": [{ "kind": "process", "pid": 4242, "command": "node server.js", "ports": [3000] }],
+          "containers": [{ "service": "db", "project": "acme-web", "compose": "postgres", "port": 24050 }]
+        },
+        {
+          "path": "/p/work/acme/web-login",
+          "slug": "web_login",
+          "main": false,
+          "branch": "feature/login",
+          "listed": true,
+          "services": [
+            {
+              "service": "api",
+              "port": 18742,
+              "reattached": false,
+              "started_at": 1793820682000,
+              "restartable": true,
+              "state": "ended",
+              "end": { "kind": "exited", "code": 1 }
+            }
+          ],
+          "jobs": [
+            {
+              "id": "e5f6a7b8",
+              "command": "bun run build",
+              "cwd": "/p/work/acme/web-login",
+              "state": "ended",
+              "end": { "kind": "exited", "code": 0 }
+            }
+          ]
+        },
+        {
+          "path": "/p/work/acme/web-old",
+          "slug": "web_old",
+          "main": false,
+          "branch": "web-old",
+          "listed": false,
+          "services": [
+            {
+              "service": "site",
+              "port": 18760,
+              "reattached": false,
+              "started_at": 1793907000000,
+              "restartable": false,
+              "state": "ended",
+              "end": { "kind": "stopped" }
+            }
+          ],
+          "jobs": []
+        }
+      ]
+    },
+    {
+      "git_common_dir": "/p/work/acme/infra/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/infra",
+          "slug": "infra",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [],
+          "jobs": []
+        }
+      ]
+    }
+  ],
+  "jobs_outside_repositories": [
+    { "id": "c0ffee01", "command": "make watch", "cwd": "/p/tmp/scratch", "state": "running" }
+  ]
+}

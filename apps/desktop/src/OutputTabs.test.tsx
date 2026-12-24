@@ -96,12 +96,20 @@ function tabs(): HTMLElement[] {
 /** The label of each tab, in the order they are drawn. */
 const labels = (): string[] => tabs().map((tab) => tab.textContent);
 
-/** The row of the center that picks `name` in the Worktree whose folder is `folder`, the `nth` of that folder name. */
+/**
+ * What picks `name` in the Worktree whose folder is `folder`, the `nth` of that folder name: a line of Needs you or a
+ * row, which says its folder itself, or a tile of the Overview, under the head of its group.
+ */
 function row(name: string, folder: string, nth = 0): HTMLElement {
   const found = within(screen.getByRole("main"))
     .getAllByRole("button", { name: new RegExp(`^${name}`) })
-    // The first text of the column is the folder, which a Removed mark may follow.
-    .filter((button) => button.querySelector(".item-where")?.firstChild?.textContent === folder);
+    .filter((button) => {
+      const where =
+        button.querySelector(".item-where") ??
+        button.closest(".tile-group")?.querySelector(".tile-group-name");
+      // The first text of a column of a row is the folder, which a Removed mark may follow.
+      return where?.firstChild?.textContent === folder;
+    });
   expect(found.length).toBeGreaterThan(nth);
   return found[nth] as HTMLElement;
 }
@@ -119,6 +127,15 @@ function openMain(): void {
   const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
   fireEvent.click(within(sidebar).getByTitle(/Folder: web Slug: web$/));
 }
+
+/** Opens web-login, the Worktree of the long branch. */
+function openLogin(): void {
+  const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+  fireEvent.click(within(sidebar).getByTitle(/Folder: web-login /));
+}
+
+/** The center, apart from the sidebar, whose entries name the items of their Worktree too. */
+const center = () => within(screen.getByRole("main"));
 
 async function tick(update: Update): Promise<void> {
   await act(async () => {
@@ -344,7 +361,8 @@ describe("the other items a tab holds", () => {
     await open(answered(foreign, [{ kind: "foreign", worktree: webMain, process: NODE }]));
 
     expect(tabs()).toEqual([]);
-    fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: /node server\.js/ }));
+    // The line of Needs you comes before the tile.
+    fireEvent.click(center().getAllByRole("button", { name: /node server\.js/ })[0] as HTMLElement);
     expect(labels()).toEqual(["node server.js · main"]);
   });
 
@@ -353,7 +371,7 @@ describe("the other items a tab holds", () => {
       worktreeAt(status, webMain).foreign = [NODE];
     });
     await open(answered(foreign, [{ kind: "foreign", worktree: webMain, process: NODE }]));
-    doubleClick(within(screen.getByRole("main")).getByRole("button", { name: /node server\.js/ }));
+    doubleClick(center().getAllByRole("button", { name: /node server\.js/ })[0]);
     doubleClick(row("api", "web"));
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(46 + 138);
 
@@ -378,21 +396,19 @@ describe("the other items a tab holds", () => {
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
   });
 
-  it("names the folder of a Job outside Repositories, and goes back to the screen that lists it", async () => {
+  it("names the folder of a Job outside Repositories, and goes to the screen that lists it", async () => {
     const outside = changed((status) => {
       status.jobs_outside_repositories = [{ ...SHELL, state: "running" }];
     });
     await open(answered(outside));
     fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
-    doubleClick(await screen.findByRole("button", { name: /npx serve/ }));
+    doubleClick(await center().findByRole("button", { name: /npx serve/ }));
     expect(labels()).toEqual(["npx serve · demo"]);
-    fireEvent.click(screen.getByRole("button", { name: /^Overview/ }));
-    doubleClick(row("api", "web"));
+    openMain();
+    doubleClick(center().getByRole("button", { name: /^api/ }));
 
     fireEvent.click(tabs()[0] as HTMLElement);
-    const screenOfJobs = within(screen.getByRole("main")).getByRole("region", {
-      name: "Outside Repositories",
-    });
+    const screenOfJobs = center().getByRole("region", { name: "Outside Repositories" });
     expect(within(screenOfJobs).getByRole("button", { name: /npx serve/ })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -449,10 +465,10 @@ describe("the label of a tab", () => {
     });
     await open(answered(both));
     fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
-    doubleClick(await screen.findByRole("button", { name: /make watch/ }));
+    doubleClick(await center().findByRole("button", { name: /make watch/ }));
     openMain();
 
-    fireEvent.click(await within(screen.getByRole("main")).findByRole("button", { name: /make watch/ }));
+    fireEvent.click(await center().findByRole("button", { name: /make watch/ }));
 
     expect(labels()).toEqual(["make watch · main (/tmp/main)", "make watch · main (web)"]);
   });
@@ -470,7 +486,7 @@ describe("the label of a tab", () => {
     await open(answered(twice));
     openMain();
 
-    const [first, second] = await screen.findAllByRole("button", { name: /make watch/ });
+    const [first, second] = await center().findAllByRole("button", { name: /make watch/ });
     doubleClick(first);
     fireEvent.click(second as HTMLElement);
 
@@ -595,7 +611,7 @@ describe("a label cut short", () => {
 describe("a tab picked", () => {
   const webMain = "/p/work/acme/web";
 
-  /** web/main also runs a Job, which the Overview does not list. */
+  /** web/main also runs a Job. */
   const withJob = (): Status =>
     changed((status) => {
       worktreeAt(status, webMain).jobs = [
@@ -618,30 +634,38 @@ describe("a tab picked", () => {
   it("goes to the Worktree of its item when the screen on show does not list it", async () => {
     await open(answered(withJob()));
     doubleClick(row("api", "web"));
-    fireEvent.click(screen.getByRole("button", { name: /^feature\/a-very-long/ }));
+    openLogin();
 
     fireEvent.click(tabs()[0] as HTMLElement);
 
-    const center = screen.getByRole("main");
     // A Worktree screen is titled by its folder.
-    expect(within(center).getByRole("heading", { name: "web" })).toBeInTheDocument();
-    expect(within(center).getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
+    expect(center().getByRole("heading", { name: "web" })).toBeInTheDocument();
+    expect(center().getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
     expect(labels()).toEqual(["api · main"]);
   });
 
-  it("goes to the Worktree of a Job, which the Overview does not list", async () => {
+  it("stays on the Overview for a Job, which it lists as a tile", async () => {
     await open(answered(withJob()));
     openMain();
-    doubleClick(await screen.findByRole("button", { name: /make watch/ }));
+    doubleClick(await center().findByRole("button", { name: /make watch/ }));
     fireEvent.click(screen.getByRole("button", { name: /^Overview/ }));
 
     fireEvent.click(tabs()[0] as HTMLElement);
 
-    const center = screen.getByRole("main");
-    expect(await within(center).findByRole("button", { name: /make watch/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(center().getByRole("button", { name: /make watch/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("goes to the Worktree of a Job from the screen of another Worktree", async () => {
+    await open(answered(withJob()));
+    openMain();
+    doubleClick(await center().findByRole("button", { name: /make watch/ }));
+    openLogin();
+
+    fireEvent.click(tabs()[0] as HTMLElement);
+
+    expect(center().getByRole("heading", { name: "web" })).toBeInTheDocument();
+    expect(center().getByRole("button", { name: /make watch/ })).toHaveAttribute("aria-pressed", "true");
   });
 });
 
@@ -903,29 +927,62 @@ describe("a pinned tab whose item the Daemon no longer reports", () => {
   });
 });
 
-describe("a double click on a row the drawer would cover", () => {
-  /** The smallest window, 960 by 480, where the drawer that opens is 200 px high. */
+describe("a double click on a tile the drawer would cover", () => {
+  /** The smallest window, 960 by 480, where the drawer that opens is 200 px high, over the bottom bar of 36 px. */
   const WINDOW = 480;
-  /** The middle of each row of the recorded Overview, as WebKit lays it out in that window. A row is 32 px high. */
-  const RECORDED = [102, 182, 214, 246, 278];
-  const HALF_ROW = 16;
-  let middles = RECORDED;
+  const BOTTOM_BAR = 36;
+  interface Box {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }
+  const box = (left: number, top: number, width: number, height: number): Box => ({
+    left,
+    top,
+    width,
+    height,
+  });
+  /**
+   * The pickers of the recorded Overview with its failure, as Chromium and WebKit lay them out in that window: the line
+   * of Needs you, then the tiles, `api` of web-login, `api` and `worker` of web/main side by side, and 2 `site`.
+   */
+  const RECORDED = [
+    box(267, 93, 410, 19),
+    box(253, 161, 218, 71),
+    box(253, 274, 218, 72),
+    box(481, 274, 218, 72),
+    box(253, 389, 218, 71),
+    box(253, 503, 218, 71),
+  ];
+  const [LINE, LOGIN_API, MAIN_API, WORKER] = [0, 1, 2, 3];
+  let boxes = RECORDED;
   /** How far the list has scrolled up. */
   let scrolled = 0;
 
-  const rows = (): Element[] => [...screen.getByRole("main").querySelectorAll(".item-select")];
+  const pickers = (): Element[] => [...screen.getByRole("main").querySelectorAll("[data-picker]")];
   /** The top edge of the drawer, from the height the app gives it, else that of its bar alone. */
-  const drawerTop = (): number => WINDOW - (Number.parseFloat(drawer().style.height) || 38);
+  const drawerTop = (): number => WINDOW - BOTTOM_BAR - (Number.parseFloat(drawer().style.height) || 38);
+  const bottomOf = (index: number): number => pickers()[index]?.getBoundingClientRect().bottom ?? 0;
+  /** Draws the picker `index` with its top edge at `top`, the others staying as recorded. */
+  const moved = (index: number, top: number): Box[] =>
+    RECORDED.map((known, other) => (other === index ? { ...known, top } : known));
+  /** The point a click lands on: the middle of the picker `index`, at `y` when it is given. */
+  function at(index: number, y?: number): { x: number; y: number } {
+    const known = boxes[index] as Box;
+    return { x: known.left + known.width / 2, y: y ?? known.top + Math.floor(known.height / 2) };
+  }
 
   beforeEach(() => {
-    middles = RECORDED;
+    boxes = RECORDED;
     scrolled = 0;
     vi.stubGlobal("innerHeight", WINDOW);
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function box(this: Element) {
-      const middle = (middles[rows().indexOf(this)] ?? 0) - scrolled;
-      return { top: middle - HALF_ROW, bottom: middle + HALF_ROW } as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function rect(this: Element) {
+      const known = boxes[pickers().indexOf(this)];
+      const top = (known?.top ?? 0) - scrolled;
+      return { top, bottom: top + (known?.height ?? 0) } as DOMRect;
     });
-    // As the window does for the nearest edge: the list scrolls until the row is just above the drawer.
+    // As the window does for the nearest edge: the list scrolls until the picker is just above the drawer.
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function scroll(this: Element) {
       scrolled += Math.max(0, this.getBoundingClientRect().bottom - drawerTop());
     });
@@ -937,8 +994,8 @@ describe("a double click on a row the drawer would cover", () => {
     vi.restoreAllMocks();
   });
 
-  async function openFailing(): Promise<void> {
-    await open(answered(overview, [LOGIN_FAILURE]));
+  async function openFailing(report: Status = overview): Promise<void> {
+    await open(answered(report, [LOGIN_FAILURE]));
     vi.useFakeTimers();
   }
 
@@ -949,25 +1006,30 @@ describe("a double click on a row the drawer would cover", () => {
   }
 
   /**
-   * What the window shows at `y`: the drawer covers the list from its top edge, which its handle reaches 4 px over.
-   * Anywhere in the drawer counts as the Stop of its header, the worst thing a stray click can hit.
+   * What the window shows at a point: the drawer covers the list from its top edge, which its handle reaches 4 px
+   * over. Anywhere in the drawer counts as the Stop of its header, the worst thing a stray click can hit.
    */
-  function under(y: number): HTMLElement {
+  function under({ x, y }: { x: number; y: number }): HTMLElement {
     const top = drawerTop();
     if (y >= top - 4 && y < top + 3) {
       return within(drawer()).getByRole("separator", { name: "Resize Output" });
     }
     if (y >= top) {
-      return within(drawer()).getByRole("button", { name: /^Stop / });
+      // A failed Service has a Restart in that place.
+      return within(drawer()).getByRole("button", { name: /^(Stop|Restart) / });
     }
-    const found = rows().find((_, index) => Math.abs((middles[index] ?? 0) - scrolled - y) <= HALF_ROW);
+    const found = pickers().find((_, index) => {
+      const known = boxes[index] as Box;
+      const down = y + scrolled - known.top;
+      return x >= known.left && x < known.left + known.width && down >= 0 && down < known.height;
+    });
     expect(found).toBeDefined();
     return found as HTMLElement;
   }
 
-  /** The `detail`th click of a sequence, on whatever is drawn at `y` when it comes. */
-  function press(y: number, detail: number): HTMLElement {
-    const target = under(y);
+  /** The `detail`th click of a sequence, on whatever is drawn at this point when it comes. */
+  function press(point: { x: number; y: number }, detail: number): HTMLElement {
+    const target = under(point);
     fireEvent.mouseDown(target, { detail });
     fireEvent.mouseUp(target, { detail });
     fireEvent.click(target, { detail });
@@ -975,94 +1037,106 @@ describe("a double click on a row the drawer would cover", () => {
   }
 
   /** 2 clicks at the same place, `between` ms apart, as the webview sends them: it answers what each one reached. */
-  function doubleClickAt(y: number, between: number): [HTMLElement, HTMLElement] {
-    const first = press(y, 1);
+  function doubleClickAt(point: { x: number; y: number }, between: number): [HTMLElement, HTMLElement] {
+    const first = press(point, 1);
     wait(between);
-    const second = press(y, 2);
+    const second = press(point, 2);
     fireEvent.doubleClick(second, { detail: 2 });
     return [first, second];
   }
 
   const PREVIEW = "preview, double click to keep it open";
   const titles = (): (string | null)[] => tabs().map((tab) => tab.getAttribute("title"));
+  const SHUT = WINDOW - BOTTOM_BAR - 38;
+  const OPEN = WINDOW - BOTTOM_BAR - 200;
 
-  it("reaches the same row twice and pins it, then opens the drawer with the row above it", async () => {
+  it("reaches the same tile twice and pins it, then opens the drawer with the tile above it", async () => {
     await openFailing();
 
-    const first = press(278, 1);
-    expect(first).toBe(rows()[4]);
+    const first = press(at(MAIN_API), 1);
+    expect(first).toBe(pickers()[MAIN_API]);
     wait(400);
     // Nothing moved: the drawer waits for the 2nd click.
-    expect(drawerTop()).toBe(WINDOW - 38);
-    const second = press(278, 2);
+    expect(drawerTop()).toBe(SHUT);
+    const second = press(at(MAIN_API), 2);
     fireEvent.doubleClick(second, { detail: 2 });
 
     expect(second).toBe(first);
-    expect(titles()).toContain("site · docs-old");
-    expect(titles()).not.toContain(`site · docs-old, ${PREVIEW}`);
-    // The 2 clicks are done, so the drawer opens without waiting further and the list scrolls to show the row.
-    expect(drawerTop()).toBe(WINDOW - 200);
-    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+    expect(titles()).toContain("api · main");
+    expect(titles()).not.toContain(`api · main, ${PREVIEW}`);
+    // The 2 clicks are done, so the drawer opens without waiting further and the list scrolls to show the tile.
+    expect(drawerTop()).toBe(OPEN);
+    expect(bottomOf(MAIN_API)).toBe(drawerTop());
     expect(asked).toContain("last_update");
     expect(asked.filter((command) => command === "stop_service" || command === "restart_service")).toEqual(
       [],
     );
   });
 
-  it("opens after 500 ms on a single click, and keeps the row in view", async () => {
+  it("opens after 500 ms on a single click, and keeps the tile in view", async () => {
     await openFailing();
 
-    press(278, 1);
+    press(at(MAIN_API), 1);
     wait(499);
-    expect(drawerTop()).toBe(WINDOW - 38);
+    expect(drawerTop()).toBe(SHUT);
     expect(scrolled).toBe(0);
     wait(1);
 
-    expect(drawerTop()).toBe(WINDOW - 200);
-    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+    expect(drawerTop()).toBe(OPEN);
+    expect(bottomOf(MAIN_API)).toBe(drawerTop());
   });
 
-  it("stays open when a row it covers in part is picked", async () => {
-    // The last row straddles the top edge of the open drawer.
-    middles = [102, 182, 214, 246, 290];
+  it("waits for a tile that only the bottom bar puts under the drawer", async () => {
+    // Its bottom edge, at 262, is above where the drawer would start in a window with no bottom bar.
+    boxes = moved(MAIN_API, 190);
     await openFailing();
-    press(246, 1);
 
-    press(275, 1);
+    expect(press(at(MAIN_API, 250), 1)).toBe(pickers()[MAIN_API]);
 
-    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(drawerTop()).toBe(SHUT);
   });
 
-  it("opens at once on a row it does not cover", async () => {
+  it("stays open when a tile it covers in part is picked", async () => {
+    // `api` of web/main straddles the top edge of the open drawer.
+    boxes = moved(MAIN_API, 215);
+    await openFailing();
+    press(at(LOGIN_API), 1);
+
+    expect(press(at(MAIN_API, 236), 1)).toBe(pickers()[MAIN_API]);
+
+    expect(drawerTop()).toBe(OPEN);
+  });
+
+  it("opens at once on a tile it does not cover", async () => {
     await openFailing();
 
-    press(246, 1);
+    press(at(LOGIN_API), 1);
 
-    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(drawerTop()).toBe(OPEN);
     expect(scrolled).toBe(0);
   });
 
-  it("opens at once on a row picked from the keyboard, which has no 2nd click to wait for", async () => {
+  it("opens at once on a tile picked from the keyboard, which has no 2nd click to wait for", async () => {
     await openFailing();
 
-    fireEvent.click(rows()[4] as Element);
+    fireEvent.click(pickers()[MAIN_API] as Element);
 
-    expect(drawerTop()).toBe(WINDOW - 200);
-    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+    expect(drawerTop()).toBe(OPEN);
+    expect(bottomOf(MAIN_API)).toBe(drawerTop());
   });
 
-  it("opens at once on a right-clicked row, and keeps it in view", async () => {
+  it("opens at once on a right-clicked tile, and keeps it in view", async () => {
     await openFailing();
 
-    fireEvent.contextMenu(rows()[4] as Element);
+    fireEvent.contextMenu(pickers()[MAIN_API] as Element);
 
-    expect(drawerTop()).toBe(WINDOW - 200);
-    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+    expect(drawerTop()).toBe(OPEN);
+    expect(bottomOf(MAIN_API)).toBe(drawerTop());
   });
 
   it("leaves the list where the developer scrolled it when the drawer is hidden and shown again", async () => {
     await openFailing();
-    press(278, 1);
+    press(at(MAIN_API), 1);
     wait(500);
     fireEvent.click(within(drawer()).getByRole("button", { name: "Hide Output" }));
     scrolled = 0;
@@ -1073,13 +1147,12 @@ describe("a double click on a row the drawer would cover", () => {
   });
 
   it("never reaches Stop when the system allows longer between the 2 clicks than the drawer waits", async () => {
-    // `worker`, a Service that runs, drawn low in the list, where the Stop of the drawer lands on it.
-    middles = [102, 182, 330, 362, 394];
+    // `worker`, a Service that runs, on a tile drawn where the Stop of the drawer lands on it.
     await openFailing();
 
-    const [first, second] = doubleClickAt(330, 700);
+    const [first, second] = doubleClickAt(at(WORKER), 700);
 
-    expect(first).toBe(rows()[2]);
+    expect(first).toBe(pickers()[WORKER]);
     expect(second).toHaveAccessibleName("Stop worker");
     expect(asked).toContain("last_update");
     expect(asked).not.toContain("stop_service");
@@ -1091,24 +1164,47 @@ describe("a double click on a row the drawer would cover", () => {
     expect(asked).toContain("stop_service");
   });
 
+  it("holds the same for a line of Needs you", async () => {
+    boxes = moved(LINE, 300);
+    await openFailing(
+      changed((status) => {
+        for (const service of worktreeAt(status, LOGIN).services) {
+          service.restartable = true;
+        }
+      }),
+    );
+
+    const [first, second] = doubleClickAt(at(LINE), 700);
+
+    expect(first).toBe(pickers()[LINE]);
+    expect(second).toHaveAccessibleName("Restart api");
+    expect(asked).not.toContain("restart_service");
+    expect(titles()).toContain(`api · ${LONG}`);
+
+    // The same button answers a click of its own.
+    fireEvent.mouseDown(second, { detail: 1 });
+    fireEvent.click(second, { detail: 1 });
+    expect(asked).toContain("restart_service");
+  });
+
   it("never reaches the handle, which would close the drawer", async () => {
-    // A row under the place where the handle is drawn once the drawer is open.
-    middles = [102, 182, 214, 246, 280];
+    // A tile whose middle is under the place where the handle is drawn once the drawer is open.
+    boxes = moved(MAIN_API, 207);
     await openFailing();
 
-    const [first, second] = doubleClickAt(280, 700);
+    const [first, second] = doubleClickAt(at(MAIN_API), 700);
 
-    expect(first).toBe(rows()[4]);
+    expect(first).toBe(pickers()[MAIN_API]);
     expect(second).toHaveAccessibleName("Resize Output");
-    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(drawerTop()).toBe(OPEN);
   });
 
   it("leaves a double click on the handle itself to close the drawer", async () => {
     await openFailing();
-    press(246, 1);
+    press(at(LOGIN_API), 1);
 
-    doubleClickAt(drawerTop(), 100);
+    doubleClickAt({ x: at(LOGIN_API).x, y: drawerTop() }, 100);
 
-    expect(drawerTop()).toBe(WINDOW - 38);
+    expect(drawerTop()).toBe(SHUT);
   });
 });

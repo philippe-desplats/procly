@@ -2,21 +2,24 @@ import { createContext, useContext, useEffect, useRef, type ReactNode } from "re
 
 import { sameSelection, type Selection } from "./selection";
 
+/** The button of a row or a tile that picks its item. */
+const PICKER = "[data-picker]";
+
 /**
- * The 2nd click of a double click that started on a row reaches that row or nothing: the drawer opens over the list and
- * the list scrolls, and neither may let that click act on what came under the pointer, such as the Stop of the drawer.
- * A system may allow longer between the 2 clicks than the drawer waits. `onStray` is told of a double click that ended
- * elsewhere.
+ * The 2nd click of a double click that started on a row or a tile reaches it or nothing: the drawer opens over the list
+ * and the list scrolls, and neither may let that click act on what came under the pointer, such as the Stop of the
+ * drawer. A system may allow longer between the 2 clicks than the drawer waits. `onStray` is told of a double click
+ * that ended elsewhere.
  */
 export function useRowDoubleClick(onStray: () => void): void {
-  // The row where the clicks under way started, `null` when they started elsewhere.
+  // The row or tile where the clicks under way started, `null` when they started elsewhere.
   const row = useRef<Element | null>(null);
   useEffect(() => {
     const guard = (event: MouseEvent): void => {
       const target = event.target as Element;
       if (event.detail <= 1) {
         if (event.type === "mousedown") {
-          row.current = target.closest(".item-select");
+          row.current = target.closest(PICKER);
         }
       } else if (row.current !== null && !row.current.contains(target)) {
         event.preventDefault();
@@ -39,7 +42,7 @@ export function useRowDoubleClick(onStray: () => void): void {
   }, [onStray]);
 }
 
-/** What is selected in the center, and how a row selects itself. The center draws rows, the window keeps the selection. */
+/** What is selected in the center, and how a row selects itself. The window keeps what its rows and tiles pick. */
 export interface SelectionControl {
   selection: Selection | null;
   select: (selection: Selection) => void;
@@ -59,40 +62,56 @@ export const SelectionContext = createContext<SelectionControl>({
   showMenu: () => undefined,
 });
 
-/** A row of the center that the developer can pick, to have the Output drawer explain it and follow its output. */
+/**
+ * A row or a tile of the center that the developer can pick, to have the Output drawer explain it and follow its output.
+ */
 export function SelectableRow({
   target,
   seen,
+  tile = false,
+  failed = false,
   wide = false,
+  className,
   trail,
   children,
 }: {
   target: Selection;
   seen: boolean;
+  /** Whether it is drawn as a tile rather than as a row. */
+  tile?: boolean;
+  /** Whether it is a tile of a failure that is not Seen, which takes a tint. */
+  failed?: boolean;
   /** Whether the row has a column for where the item runs, between what it is and its time and ports. */
   wide?: boolean;
+  /** A class of the row beside `item`. */
+  className?: string | undefined;
   /** What ends the row beside the button that picks it, such as the port pills, which are buttons of their own. */
   trail?: ReactNode;
   children: ReactNode;
 }) {
   const { selection, select, pin, keep, showMenu } = useContext(SelectionContext);
   const picked = sameSelection(selection, target);
+  const base = tile ? "tile" : "item";
+  const picker = tile ? "tile-select" : wide ? "item-select item-select-wide" : "item-select";
   return (
     <li
-      className="item"
+      className={className === undefined ? base : `${base} ${className}`}
+      data-failed={failed ? "true" : undefined}
       data-seen={seen ? "true" : undefined}
       data-selected={picked ? "true" : undefined}
       onContextMenu={(event) => {
         // The native menu of the row replaces the one of the webview, as in a list of the Finder.
         event.preventDefault();
-        keep(event.currentTarget.querySelector(".item-select") ?? event.currentTarget, false);
+        keep(event.currentTarget.querySelector(PICKER) ?? event.currentTarget, false);
         select(target);
         showMenu(target);
       }}
     >
       <button
         type="button"
-        className={wide ? "item-select item-select-wide" : "item-select"}
+        className={picker}
+        // Tells a picker from the other buttons that stay pressed: Enter on the picked one runs its primary action.
+        data-picker
         aria-pressed={picked}
         onClick={(event) => {
           // A key that presses a button clicks it too, with no count of clicks.

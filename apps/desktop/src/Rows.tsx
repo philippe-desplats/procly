@@ -40,18 +40,16 @@ export function worktreeWhere(worktree: WorktreeStatus) {
 
 /**
  * A Service with its state, port and start time, which one that never ran has not. The drawer explains it and holds
- * its Stop and Restart. `worktree` is given where the row names the Worktree it runs in, the Overview.
+ * its Stop and Restart.
  */
 export function ServiceRow({
   service,
   worktreePath,
-  worktree,
   at,
   seen,
 }: {
   service: ServiceStatus;
   worktreePath: string;
-  worktree?: WorktreeStatus;
   at: number;
   seen: FailureKey[];
 }) {
@@ -69,7 +67,6 @@ export function ServiceRow({
       seen={marked}
       state={serviceWord(service, failed)}
       name={service.service}
-      {...(worktree === undefined ? {} : worktreeWhere(worktree))}
       {...(service.state === "stopped" ? {} : { moment: formatMoment(service.started_at, at) })}
       ports={service.port === null ? [] : [service.port]}
     />
@@ -100,11 +97,9 @@ export function JobRow({ job, seen }: { job: JobStatus; seen: FailureKey[] }) {
 export function ContainerRow({
   container,
   worktreePath,
-  worktree,
 }: {
   container: ContainerStatus;
   worktreePath: string;
-  worktree?: WorktreeStatus;
 }) {
   return (
     <ItemRow
@@ -113,7 +108,6 @@ export function ContainerRow({
       state={{ word: "running", tone: "ok", glyph: "healthy" }}
       name={container.service}
       detail="Isolated"
-      {...(worktree === undefined ? {} : worktreeWhere(worktree))}
       ports={container.port === null ? [] : [container.port]}
     />
   );

@@ -349,6 +349,7 @@ mod tests {
                             },
                         ],
                         containers: vec![],
+                        leases: None,
                     },
                     WorktreeStatus {
                         worktree: Worktree {
@@ -367,6 +368,7 @@ mod tests {
                             compose: "redis".to_owned(),
                             port: Some(24_001),
                         }],
+                        leases: None,
                     },
                 ],
             }],
@@ -425,6 +427,7 @@ mod tests {
                     jobs: vec![],
                     foreign: vec![],
                     containers: vec![],
+                    leases: None,
                 }],
             }],
             jobs_outside_repositories: vec![],

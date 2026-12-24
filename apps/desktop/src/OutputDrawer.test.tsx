@@ -127,6 +127,11 @@ async function open(rust: Rust): Promise<void> {
   expect(rust.count("last_update")).toBe(1);
 }
 
+/** The screen beside the sidebar, whose entries also say the command of each Job. */
+function center() {
+  return within(screen.getByRole("main"));
+}
+
 const logs = (output: string): Response => ({ response: "logs", output });
 const output = (text: string): Response => ({ response: "output", text });
 
@@ -174,9 +179,9 @@ describe("the drawer", () => {
   it("states a Job in words", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
 
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
     const panel = within(drawer());
     expect(await panel.findByText("Exited with code 3.")).toBeInTheDocument();
@@ -274,8 +279,8 @@ describe("the drawer", () => {
     const first = rust.follow;
     await rust.write(logs("from the first\n"), first);
 
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sleep 61/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sleep 61/ }));
 
     await waitFor(() => {
       expect(rust.follows).toHaveLength(2);
@@ -390,7 +395,7 @@ describe("the drawer", () => {
 describe("the drawer on a Compose service", () => {
   async function openCompose(rust: Rust): Promise<void> {
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
     fireEvent.click(await screen.findByRole("button", { name: /^db/ }));
   }
 
@@ -510,8 +515,8 @@ describe("the drawer of a Job", () => {
     ];
     const rust = new Rust(answered(status));
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
     const heading = await within(drawer()).findByRole("heading", { name: "sh -c 'exit 3'" });
     expect(heading.nextElementSibling).toHaveTextContent("Job in web-fix");
@@ -531,8 +536,8 @@ describe("the drawer of a Job", () => {
     const rust = new Rust(answered(status));
     const written = clipboard();
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
     const panel = within(drawer());
     expect(await panel.findByText("Wait for it from a terminal")).toBeInTheDocument();
@@ -550,8 +555,8 @@ describe("the drawer of a Job", () => {
     await within(drawer()).findByRole("heading", { name: "api" });
     expect(within(drawer()).queryByText(/procly wait/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^main/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /sleep 60/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web,/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sleep 60/ }));
 
     expect(await within(drawer()).findByText("procly wait ea79fa81")).toBeInTheDocument();
   });
@@ -573,8 +578,8 @@ describe("the drawer of a Service", () => {
   it("gives the whole name, legend and Worktree as tooltips, for when the drawer cuts them", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
     const header = within(within(drawer()).getByRole("region", { name: "Selection" }));
     expect(header.getByRole("heading", { name: "sh -c 'exit 3'" })).toHaveAttribute(

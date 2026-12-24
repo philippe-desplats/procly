@@ -185,6 +185,20 @@ describe("the Settings screen", () => {
     });
   });
 
+  it("says under each app field what it is used for, and with which keys", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    expect(await screen.findByRole("combobox", { name: "Editor" })).toHaveAccessibleDescription(
+      "Open in Editor ⌘E opens the Worktree with it.",
+    );
+    expect(screen.getByRole("combobox", { name: "Terminal" })).toHaveAccessibleDescription(
+      "Open in Terminal ⌘T opens a window in the Worktree.",
+    );
+  });
+
   it("takes None as no editor", async () => {
     const calls = app({ settings: { editor: "Zed", terminal: "Terminal", show_in_dock: true } });
     render(<App store={createDaemonStore()} />);
@@ -233,6 +247,17 @@ describe("the Settings screen", () => {
     expect(screen.getByRole("combobox", { name: "Editor" })).toHaveValue("__other__");
   });
 
+  it("gives the name of an app that is not detected a row of its own, under a visible label", async () => {
+    app({ settings: { editor: "Nova", terminal: "Terminal", show_in_dock: true } });
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    const name = await screen.findByRole("textbox", { name: "Editor app name" });
+    expect(screen.getByText("Editor app name", { selector: "label" })).toHaveAttribute("for", name.id);
+    expect(screen.queryByText("Terminal app name", { selector: "label" })).not.toBeInTheDocument();
+  });
+
   it("keeps the default terminal when the name typed is cleared", async () => {
     const calls = app({ settings: { editor: null, terminal: "Alacritty", show_in_dock: true } });
     render(<App store={createDaemonStore()} />);
@@ -277,10 +302,20 @@ describe("the Settings screen", () => {
     expect(editor).toHaveValue("Zed");
   });
 
+  it("says under its title that changes apply at once", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    const title = screen.getByRole("heading", { name: "Settings" });
+    expect(title.closest("header")).toHaveTextContent("Changes apply at once.");
+  });
+
   it("opens when the native menu sends Settings, and ⌘, comes from there", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     await act(async () => {
       await emit("open-settings");
@@ -305,6 +340,17 @@ describe("the General section of Settings", () => {
     expect(await screen.findByRole("heading", { name: "General" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Show in Dock while the window is open" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Open at login" })).not.toBeChecked();
+  });
+
+  it("says under the Dock switch where Procly stays once the window is closed", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    expect(
+      await screen.findByRole("switch", { name: "Show in Dock while the window is open" }),
+    ).toHaveAccessibleDescription("Procly stays in the menu bar when the window is closed.");
   });
 
   it("applies the Dock switch at once and keeps the other settings", async () => {
@@ -449,6 +495,17 @@ describe("the Notifications section of Settings", () => {
     const section = await screen.findByRole("region", { name: "Notifications" });
     expect(section).toHaveTextContent(/macOS decides whether the banner shows/);
     expect(section).toHaveTextContent("System Settings > Notifications");
+  });
+
+  it("describes the Notify on failure switch with what the banner is and who decides it", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    expect(await screen.findByRole("switch", { name: "Notify on failure" })).toHaveAccessibleDescription(
+      "A banner tells you when a failure enters Needs you while Procly is in the background. macOS decides whether the banner shows: allow Procly in System Settings > Notifications.",
+    );
   });
 
   it("links to the notification settings of the system", async () => {
@@ -600,7 +657,7 @@ describe("a clicked banner", () => {
       ],
     });
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: /^main/ });
+    await screen.findByRole("button", { name: /^web,/ });
 
     await act(async () => {
       await emit("open-failure", { kind: "service", worktree: "/p/work/acme/web", service: "api" });
@@ -608,26 +665,26 @@ describe("a clicked banner", () => {
 
     const drawer = await screen.findByRole("region", { name: "Output" });
     expect(await within(drawer).findByRole("heading", { name: "api" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /^web,/ })).toHaveAttribute("aria-current", "true");
   });
 
   it("brings the window back on the Worktree of a Foreign process", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     await act(async () => {
       await emit("open-failure", { kind: "worktree", worktree: "/p/work/acme/web-fix" });
     });
 
     expect(await within(screen.getByRole("main")).findByText("/p/work/acme/web-fix")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "web-fix" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /^web-fix/ })).toHaveAttribute("aria-current", "true");
   });
 
   it("shows the Overview when the banner names no Worktree, as a grouped banner does", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     await screen.findByRole("region", { name: "Output" });
 
     await act(async () => {
@@ -645,7 +702,7 @@ describe("opening a Worktree", () => {
   });
 
   async function selectWorktree(): Promise<void> {
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     await screen.findByRole("region", { name: "Output" });
   }
 
@@ -722,7 +779,7 @@ describe("opening a Worktree", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open in Terminal" }));
     await screen.findByRole("alert");
 
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
 
     await waitFor(() => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
