@@ -469,17 +469,18 @@ body {
   height: 10px;
 }
 
-/* The count per state, cut before it takes the whole line from the name. */
+/* The count per state is longer than the glyphs it stands for: where it does not fit beside the name, it takes the
+   line under it, and wraps there, rather than cutting the name or a state. */
+.row-line:has(.row-summary) {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
 .row-summary {
-  flex: 0 1 auto;
   min-width: 0;
-  max-width: 65%;
-  overflow: hidden;
   color: var(--faint);
   font-size: var(--size-small);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .row-sub {

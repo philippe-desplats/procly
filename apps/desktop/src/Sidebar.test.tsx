@@ -22,6 +22,24 @@ const WEB_FAILURE: NeedsYou = {
   end: { kind: "exited", code: 1 },
 };
 
+/** The answer where the Job of `web-checkout` ended with code 2. */
+function typecheckEnded(): Response {
+  return {
+    ...many,
+    repositories: many.repositories.map((repository) => ({
+      ...repository,
+      worktrees: repository.worktrees.map((worktree) => ({
+        ...worktree,
+        jobs: worktree.jobs.map((job) => ({
+          ...job,
+          state: "ended" as const,
+          end: { kind: "exited" as const, code: 2 },
+        })),
+      })),
+    })),
+  };
+}
+
 /** `web` of `web-search` ended with code 1. */
 const SEARCH_FAILURE: NeedsYou = { ...WEB_FAILURE, worktree: "/p/work/acme/web-search" };
 
@@ -173,6 +191,30 @@ describe("a Worktree of the sidebar", () => {
       ["postgres, running", "healthy"],
       ["bun run typecheck, running", "job"],
     ]);
+  });
+
+  it("draws the end of a Job Rust lists as a failure, and as routine the end it does not list", async () => {
+    const job: NeedsYou = {
+      kind: "job",
+      worktree: "/p/work/acme/web-checkout",
+      id: "a1b2c3d4",
+      command: "bun run typecheck",
+      end: { kind: "exited", code: 2 },
+    };
+    const glyphOf = (nav: HTMLElement, title: string): string | null | undefined =>
+      within(entry(nav, "web-checkout"))
+        .getByTitle(title)
+        .querySelector("[data-glyph]")
+        ?.getAttribute("data-glyph");
+
+    expect(glyphOf(await sidebar(typecheckEnded(), [job]), "bun run typecheck, exited 2")).toBe("failure");
+    cleanup();
+    clearMocks();
+
+    const nav = await sidebar(typecheckEnded());
+    expect(glyphOf(nav, "bun run typecheck, exited 2")).toBe("ended");
+    // `web` ended too, and Needs you does not list it either.
+    expect(glyphOf(nav, "web, exited 1")).toBe("ended");
   });
 
   it("draws 5 items as 5 glyphs", async () => {
