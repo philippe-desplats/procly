@@ -157,7 +157,7 @@ describe("the Orphans screen", () => {
     expect(screen.getAllByRole("button", { name: /^Delete/ })).toHaveLength(1);
     const login = within(screen.getByRole("region", { name: "web-login" }));
     for (const row of login.getAllByRole("listitem")) {
-      expect(row.querySelector("svg")?.getAttribute("data-glyph")).toBe("ended");
+      expect(row.querySelector("svg")).toHaveClass("fact-icon");
       expect(row).toHaveClass("item-orphan");
     }
   });
@@ -275,6 +275,10 @@ describe("the Orphans screen", () => {
     await openOrphans();
 
     expect(await screen.findByText("No Orphan.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Every Lease, database and volume belongs to a Worktree Git still lists."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/finds an Orphan when/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /heck all$/ })).not.toBeInTheDocument();
   });
@@ -400,7 +404,7 @@ describe("the Orphans screen", () => {
     );
   });
 
-  it("names in the sheet itself how many Orphans of each kind it deletes and the data they drop", async () => {
+  it("names in the sheet itself each Orphan it deletes, its Worktree and the data it drops", async () => {
     app();
     render(<App store={createDaemonStore()} />);
     await openOrphans();
@@ -409,17 +413,21 @@ describe("the Orphans screen", () => {
 
     const effects = sheet.getByRole("list", { name: "What it deletes" }).querySelectorAll("li");
     expect([...effects].map((effect) => effect.textContent)).toEqual([
-      "2 Leases: their ports go back to the Range, with their Portless aliases.",
-      "1 Logical resource: dropped in its container, with the data in it.",
-      "1 output directory: deleted, with the output files of its Services.",
-      "1 Isolated container: removed, with its anonymous volumes.",
-      "1 volume: removed, with the data in it.",
+      "Lease web.http, port 24081 from web-loginReturns port 24081 to the Range, and removes its Portless alias if it has one.",
+      "Logical resource db.dev from web-loginDrops web__web_login in its postgres container, with the data in it.",
+      "Output directory from web-loginDeletes /p/state/output/web_login-5c2e0d6b8a41f7e3, the output files of its Services.",
+      "Isolated container cache from web-loginRemoves the Isolated container of cache (compose project web-web_login, service redis) and its anonymous volumes.",
+      "Volume web-web_login_data from web-loginRemoves the volume web-web_login_data of compose project web-web_login, with the data in it.",
+      "Lease api.http, port 24090 from web-searchReturns port 24090 to the Range, and removes its Portless alias if it has one.",
     ]);
-    expect(sheet.getByText(/^1 Logical resource: dropped in its container/)).toHaveClass("loss");
-    expect(sheet.getByText(/^1 Isolated container: removed/)).toHaveClass("loss");
-    expect(sheet.getByText(/^1 volume: removed/)).toHaveClass("loss");
-    expect(sheet.getByText(/^2 Leases: their ports go back/)).not.toHaveClass("loss");
-    expect(sheet.getByText(/^1 output directory: deleted/)).not.toHaveClass("loss");
+    expect([...effects].map((effect) => effect.classList.contains("loss"))).toEqual([
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
     expect(sheet.getByText("This cannot be undone.")).toHaveClass("loss");
     // The sheet says it all, it never sends the developer to the screen behind it.
     expect(sheet.queryByText(/on the screen/)).not.toBeInTheDocument();
@@ -438,7 +446,44 @@ describe("the Orphans screen", () => {
     expect(dialog.querySelector(".callout")).toBeNull();
     expect(within(dialog).getByText("This cannot be undone.")).toBeInTheDocument();
     const effects = within(dialog).getByRole("list", { name: "What it deletes" }).querySelectorAll("li");
-    expect(effects).toHaveLength(2);
+    expect(effects).toHaveLength(3);
+  });
+
+  it("heads each group as Removed with its count, and says under the list what makes an Orphan", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+
+    const login = await screen.findByRole("region", { name: "web-login" });
+    expect(login.querySelector(".orphan-head")?.textContent).toBe("web-loginRemoved5 Orphans");
+    expect(
+      screen.getByRole("region", { name: "web-search" }).querySelector(".orphan-head")?.textContent,
+    ).toBe("web-searchRemoved1 Orphan");
+    expect(
+      screen.getByText(
+        "Procly finds an Orphan when Git no longer lists its Worktree. Nothing is deleted until you confirm.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("draws an icon of its kind on each Orphan", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+
+    const login = within(await screen.findByRole("region", { name: "web-login" }));
+    expect(
+      login.getAllByRole("listitem").map((row) => row.querySelector("svg")?.getAttribute("data-icon")),
+    ).toEqual(["lease", "database", "folder", "container", "volume"]);
+  });
+
+  it("holds the place of the list with skeleton rows while it first looks", async () => {
+    app({ listing: () => new Promise(() => undefined) });
+    render(<App store={createDaemonStore()} />);
+    await openOrphans();
+
+    expect(screen.getByText("Looking for Orphans…")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Orphans" }).querySelectorAll(".skel")).toHaveLength(6);
   });
 
   it("sends in `only` exactly the checked Orphans, proven over the command", async () => {
