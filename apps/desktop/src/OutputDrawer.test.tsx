@@ -570,6 +570,41 @@ describe("the drawer of a Service", () => {
     expect(name.nextElementSibling).toHaveTextContent("Process service in web");
   });
 
+  it("gives the whole name, legend and Worktree as tooltips, for when the drawer cuts them", async () => {
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+
+    const header = within(within(drawer()).getByRole("region", { name: "Selection" }));
+    expect(header.getByRole("heading", { name: "sh -c 'exit 3'" })).toHaveAttribute(
+      "title",
+      "sh -c 'exit 3'",
+    );
+    expect(header.getByText("Job in web-fix")).toHaveAttribute("title", "Job in web-fix");
+    const bar = drawer().querySelector<HTMLElement>(".drawer-label");
+    expect(within(bar as HTMLElement).getByText("sh -c 'exit 3'")).toHaveAttribute("title", "sh -c 'exit 3'");
+    expect(within(bar as HTMLElement).getByText("web-fix")).toHaveAttribute("title", "web-fix");
+  });
+
+  it("opens Find on a line of its own above the output, so that the bar keeps the name of the item", async () => {
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
+    await waitFor(() => {
+      expect(rust.follows).toHaveLength(1);
+    });
+    await rust.write(logs("ready\n"));
+
+    const field = revealFind();
+    fireEvent.change(field, { target: { value: "ready" } });
+
+    const line = field.parentElement as HTMLElement;
+    expect(await within(line).findByText("1 matching line")).toBeInTheDocument();
+    expect(line.nextElementSibling).toContainElement(within(drawer()).getByRole("log", { name: "Output" }));
+    expect(drawer().querySelector(".drawer-bar")).not.toContainElement(field);
+  });
+
   it("offers to open localhost on the port of a Service that runs, over http when the status gives no URL", async () => {
     const rust = new Rust(answered(status));
     await open(rust);

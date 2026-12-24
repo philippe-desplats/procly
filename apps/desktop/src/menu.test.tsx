@@ -195,6 +195,7 @@ describe("the menu bar", () => {
         stop_command: null,
         text_selected: false,
         find: false,
+        drawer: true,
       });
     });
 
@@ -211,6 +212,7 @@ describe("the menu bar", () => {
         stop_command: null,
         text_selected: false,
         find: true,
+        drawer: true,
       });
     });
 
@@ -260,6 +262,7 @@ describe("the menu bar", () => {
         stop_command: "kill 4812",
         text_selected: false,
         find: false,
+        drawer: true,
       });
     });
 
@@ -276,17 +279,54 @@ describe("the menu bar", () => {
         stop_command: null,
         text_selected: false,
         find: true,
+        drawer: true,
       });
     });
   });
 
-  it("is told nothing while nothing is selected and no Worktree is open", async () => {
+  it("is told only that the drawer is drawn while nothing is selected and no Worktree is open", async () => {
     const calls = rust();
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("region", { name: "Overview" });
 
-    expect(calls.map((call) => call.command)).not.toContain("set_menu_context");
+    await waitFor(() => {
+      expect(lastContext(calls)).toEqual({
+        logs_command: null,
+        restart: false,
+        stop: false,
+        mark_seen: false,
+        worktree: null,
+        slug: null,
+        port: null,
+        stop_command: null,
+        text_selected: false,
+        find: false,
+        drawer: true,
+      });
+    });
   });
+
+  it.each(["Settings", "Doctor", "Orphans"])(
+    "is told that %s draws no drawer, so that Show Output is off there, and that the Overview does again",
+    async (entry) => {
+      const calls = rust();
+      pick(await openWorktree(), "web");
+      await waitFor(() => {
+        expect(lastContext(calls)).toMatchObject({ drawer: true });
+      });
+      const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+
+      fireEvent.click(within(sidebar).getByRole("button", { name: new RegExp(`^${entry}`) }));
+      await waitFor(() => {
+        expect(lastContext(calls)).toMatchObject({ drawer: false });
+      });
+
+      fireEvent.click(within(sidebar).getByRole("button", { name: /^Overview/ }));
+      await waitFor(() => {
+        expect(lastContext(calls)).toMatchObject({ drawer: true });
+      });
+    },
+  );
 
   it("restarts the selection as the drawer does, then asks for a fresh answer", async () => {
     const calls = rust();

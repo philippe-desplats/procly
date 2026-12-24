@@ -148,7 +148,7 @@ body {
   background: var(--panel);
 }
 
-/* The output of the item picked, docked under the center. Collapsed, only its bar is left. */
+/* The output of the item picked, docked under the center. Collapsed, only its bar is left. Open, Drawer.tsx sizes it. */
 .drawer {
   position: relative;
   display: flex;
@@ -157,14 +157,6 @@ body {
   height: 38px;
   border-top: 1px solid var(--line);
   background: var(--drawer);
-}
-
-/* A third of the window until the developer sizes it. The bounds are the ones Drawer.tsx keeps a size within, and hold
-   when the window is made smaller. */
-.drawer-open {
-  height: 33.3vh;
-  min-height: 200px;
-  max-height: max(200px, 100vh - 200px);
 }
 
 /* The top edge, wider than the line it moves so that the pointer finds it. */
@@ -194,13 +186,16 @@ body {
   font-size: var(--size-small);
 }
 
-/* Whose output it is gives way to the tools, cut at its end. */
+/* Whose output it is, in the room the tools leave. The tracks of the name and of the Worktree grow
+   together, each up to its text, so the shorter is whole first and a long command gives way. */
 .drawer-label {
-  display: flex;
+  display: grid;
   flex: 1 1 0;
+  grid-template-columns: auto minmax(0, max-content) minmax(0, max-content);
   align-items: center;
+  justify-content: start;
   gap: 7px;
-  min-width: 72px;
+  min-width: 0;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--size-small);
@@ -223,24 +218,14 @@ body {
 
 .drawer-tools {
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   align-items: center;
   gap: 6px;
-  min-width: 0;
 }
 
-/* Where the output stands gives way before what Find counts. */
 .drawer-tools .caption {
-  flex: 0 1 auto;
-  min-width: 0;
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.drawer-tools .output-matches {
-  flex-shrink: 0;
 }
 
 /* A tool that is on, such as Follow. */
@@ -248,13 +233,14 @@ body {
   background: var(--raise);
 }
 
-/* The header takes what it needs and the output the rest. When the drawer is too low for both, the body scrolls. */
+/* The header takes what it needs and the output the rest. When the drawer is too low for both, the header gives its
+   height and scrolls. The body never does, so that the end of the output stays in view. */
 .drawer-body {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   border-top: 1px solid var(--line);
 }
 
@@ -262,17 +248,21 @@ body {
   display: none;
 }
 
-/* What the item is on the left, what can be done with it on the right, and its facts under both. */
+/* What the item is on the left, what can be done with it on the right, and its facts under both. It is kept low, since
+   the output takes what it leaves. */
 .drawer-head {
   display: grid;
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   grid-template-areas:
     "about actions"
     "facts facts";
-  gap: 6px 20px;
-  padding: 8px 14px;
+  gap: 2px 16px;
+  padding: 4px 14px;
   border-bottom: 1px solid var(--line);
+  line-height: 1.3;
 }
 
 .drawer-head p {
@@ -281,37 +271,47 @@ body {
 
 .drawer-head .facts {
   grid-area: facts;
+  gap: 1px 12px;
+}
+
+.drawer-head .port {
+  padding: 0 6px;
+}
+
+.drawer-head .button {
+  padding: 1px 8px;
 }
 
 .drawer-actions {
   grid-area: actions;
 }
 
+/* What the item is, what happened to it, then what to do next, on one line when they fit. */
 .drawer-about {
   display: flex;
+  flex-wrap: wrap;
   grid-area: about;
-  flex-direction: column;
-  gap: 3px;
+  align-content: center;
+  align-items: baseline;
+  gap: 1px 14px;
   min-width: 0;
 }
 
+/* The name is given its whole width before where the item runs takes any. */
 .drawer-title {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
   align-items: baseline;
   gap: 9px;
   min-width: 0;
 }
 
 .drawer-title .state {
-  flex: none;
   align-self: center;
   min-width: 0;
 }
 
-/* The name gives way after where the item runs does. */
 .drawer-title .title {
-  flex: 0 1 auto;
-  min-width: 0;
   margin: 0;
   overflow: hidden;
   font-size: var(--size-body);
@@ -320,18 +320,9 @@ body {
 }
 
 .drawer-title .caption {
-  flex: 0 100 auto;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* What happened, then what to do next, on one line when both fit. */
-.drawer-phrases {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 14px;
 }
 
 .title {
@@ -1445,7 +1436,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
+  gap: 2px;
 }
 
 .controls-buttons {
@@ -1466,6 +1457,10 @@ body {
 
 .controls .copybox {
   max-width: 100%;
+}
+
+.controls .caption {
+  line-height: 1;
 }
 
 .controls .error {
@@ -1543,20 +1538,23 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* The room the output scrolls in: what the drawer has left under its header, never less than 96 px. */
+/* The room the output scrolls in: what the drawer has left under its header, never less than 2 lines, and never pushed
+   out of the drawer. */
 .output-box {
   position: relative;
-  flex: 1 1 0px;
-  min-height: 96px;
+  flex: 1 0 0px;
+  min-height: 48px;
 }
 
 /* Why the output could not be read, with the command that reads it in a terminal. */
 .output-failure {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
   padding: 8px 14px 0;
 }
 
@@ -1564,10 +1562,22 @@ body {
   margin: 0;
 }
 
+/* What Find looks for, on a line of its own between the header and the output. */
+.output-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.output-search .caption {
+  margin: 0;
+}
+
 .output-find {
-  flex: 0 1 130px;
-  width: 130px;
-  min-width: 60px;
+  width: 220px;
   padding: 2px 6px;
   border: 1px solid var(--line);
   border-radius: 6px;
