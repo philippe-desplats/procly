@@ -545,7 +545,8 @@ body {
 }
 
 .drawer-tab-name.drawer-tab-long {
-  max-width: 60%;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .drawer-tab-dot {
@@ -560,6 +561,14 @@ body {
 .drawer-tab-tail {
   flex: 0 1 auto;
   min-width: 0;
+}
+
+/* Beside a long name, where it runs keeps its words up to under half the label, and never goes below a few of them:
+   the name is what gives way. */
+.drawer-tab-long ~ .drawer-tab-head {
+  flex: none;
+  min-width: 6ch;
+  max-width: 45%;
 }
 
 .drawer-tab-where {

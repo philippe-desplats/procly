@@ -11,7 +11,7 @@ const SLOT = 138;
 /** The room the "+N" button takes at the end of the strip. */
 const MORE = 46;
 /** A name longer than this, such as the command of a Job, leaves room in its label for where it runs. */
-const LONG_NAME = 22;
+const LONG_NAME = 15;
 
 interface TabActions {
   /** Picks the item of a tab, going to the screen that lists it when the one on show does not. */
