@@ -80,19 +80,27 @@ function SkeletonPlan() {
   );
 }
 
+/** What a kind of running item is called, as its tile calls it. */
+const KINDS: Record<RunningItem["kind"], string> = {
+  service: "Process",
+  container: "Compose · Isolated",
+  job: "Job",
+};
+
 /**
- * A line of what stops, named as the report names it. What the status holds as running under that name adds the glyph
- * of its state and its kind, and the command of a Job.
+ * A line of what stops, or stopped, named as the report names it. What the status held as running under that name adds
+ * the glyph of its state and its kind, and the command of a Job. Once stopped, the glyph is the one of an end.
  */
-function StoppedLine({ name, item }: { name: string; item: RunningItem | undefined }) {
+function StoppedLine({ name, item, tense }: { name: string; item: RunningItem | undefined; tense: Tense }) {
   if (item === undefined) {
     return <li>{name}</li>;
   }
+  const state = tense === "preview" ? item.state : ({ tone: "ended", glyph: "ended" } as const);
   return (
     <li className="plan-running">
-      <StateGlyph tone={item.state.tone} glyph={item.state.glyph} />
+      <StateGlyph tone={state.tone} glyph={state.glyph} />
       <span className="plan-name mono">{item.name}</span>
-      <span className="plan-soft">{item.kind === "job" ? "Job" : "Process"}</span>
+      <span className="plan-soft">{KINDS[item.kind]}</span>
     </li>
   );
 }
@@ -117,7 +125,7 @@ function Plan({
 }: {
   report: ReleaseReport;
   tense: Tense;
-  /** What ran when the sheet opened, which the lines of a preview are drawn from. */
+  /** What ran when the sheet opened, which the lines of what stops are drawn from. */
   running?: RunningItem[];
   /** Listed under "Already ended" before a release, the group being left out when there is none. */
   ended: EndedItem[];
@@ -133,11 +141,17 @@ function Plan({
         <PlanGroup
           title={preview ? "Will stop" : "Stopped"}
           lines={[
+            // The `services` of the report name the Services of the Isolated containers too.
             ...report.services.map((service) => (
-              <StoppedLine key={`service:${service}`} name={service} item={itemOf("service", service)} />
+              <StoppedLine
+                key={`service:${service}`}
+                name={service}
+                item={itemOf("service", service) ?? itemOf("container", service)}
+                tense={tense}
+              />
             )),
             ...report.jobs.map((job) => (
-              <StoppedLine key={`job:${job}`} name={`Job ${job}`} item={itemOf("job", job)} />
+              <StoppedLine key={`job:${job}`} name={`Job ${job}`} item={itemOf("job", job)} tense={tense} />
             )),
           ]}
         />
@@ -298,6 +312,7 @@ export function ReleaseSheet({
         label={label}
         report={phase.report}
         forgot={forgotten !== ""}
+        running={toStop}
         untouched={untouched}
         onDone={onClose}
       />
@@ -419,6 +434,7 @@ function ResultSheet({
   label,
   report,
   forgot,
+  running,
   untouched,
   onDone,
 }: {
@@ -426,6 +442,8 @@ function ResultSheet({
   report: ReleaseReport;
   /** Whether the sheet had ended Jobs or Services to forget, which the report does not list. */
   forgot: boolean;
+  /** What ran when the sheet opened, which gives the lines of what stopped their glyph and kind. */
+  running: RunningItem[];
   /** What the plan said is kept besides the report, which the result keeps saying. */
   untouched: Untouched;
   onDone: () => void;
@@ -445,7 +463,7 @@ function ResultSheet({
             </p>
           ) : null}
           {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
-          <Plan report={report} tense="result" ended={[]} untouched={untouched} />
+          <Plan report={report} tense="result" ended={[]} running={running} untouched={untouched} />
         </div>
         <div className="actions">
           <button type="button" className="button default" autoFocus onClick={onDone}>

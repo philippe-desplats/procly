@@ -52,6 +52,7 @@ function scene(options: {
   ended?: boolean | undefined;
   running?: boolean | undefined;
   foreign?: ForeignProcess[] | undefined;
+  isolated?: string | undefined;
   detached?: boolean | undefined;
 }): Response {
   return {
@@ -92,6 +93,13 @@ function scene(options: {
             ],
             jobs: options.ended === true ? [...ended.jobs] : [],
             ...(options.foreign === undefined ? {} : { foreign: options.foreign }),
+            ...(options.isolated === undefined
+              ? {}
+              : {
+                  containers: [
+                    { service: options.isolated, project: "web-web_fix", compose: "db", port: 24009 },
+                  ],
+                }),
           },
         ],
       },
@@ -115,6 +123,8 @@ function app(
     running?: boolean;
     /** The Foreign processes the status holds for the Worktree, none unless said. */
     foreign?: ForeignProcess[];
+    /** The Service of the Isolated container the status holds as running for the Worktree, none unless said. */
+    isolated?: string;
     /** Whether the Worktree is on a detached `HEAD`, so that it has no branch. */
     detached?: boolean;
     previewing?: () => unknown;
@@ -129,6 +139,7 @@ function app(
       ended: options.ended,
       running: options.running,
       foreign: options.foreign,
+      isolated: options.isolated,
       detached: options.detached,
     }),
     needs_you: [],
@@ -240,6 +251,33 @@ describe("the Worktree release sheet", () => {
     expect(line).toHaveTextContent("webProcess");
     // The status holds no `cache`, so its line says no more than the report does.
     expect(sheet.getByText("cache").closest("li")?.querySelector(".glyph")).toBeNull();
+  });
+
+  it("draws an Isolated container, which the Daemon reports among the Services, on both sheets", async () => {
+    // As the Daemon answers: the names of the Isolated containers it stopped are added to `services`.
+    const report = { ...emptyReport, services: ["web", "postgres"] };
+    app({ isolated: "postgres", previewing: () => report, releasing: () => report });
+    const sheet = within(await openSheet());
+    const line = async (): Promise<HTMLElement> =>
+      (await sheet.findByText("postgres", { selector: ".plan-name" })).closest("li") as HTMLElement;
+
+    const preview = await line();
+    expect(preview).toHaveTextContent("postgresCompose · Isolated");
+    expect(preview.querySelector(".glyph")).toHaveAttribute("data-glyph", "healthy");
+
+    fireEvent.click(sheet.getByRole("button", { name: "Release" }));
+    // The result is a sheet of its own.
+    await screen.findByRole("heading", { name: "Stopped" });
+    const result = within(screen.getByRole("dialog"));
+
+    for (const [name, kind] of [
+      ["web", "Process"],
+      ["postgres", "Compose · Isolated"],
+    ] as const) {
+      const stopped = result.getByText(name, { selector: ".plan-name" }).closest("li") as HTMLElement;
+      expect(stopped).toHaveTextContent(`${name}${kind}`);
+      expect(stopped.querySelector(".glyph")).toHaveAttribute("data-glyph", "ended");
+    }
   });
 
   it("lists what stops, what is released and what is kept, with the reason of each Lease kept", async () => {

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import { composeStatement } from "./inspect";
 import { basename } from "./labels";
 import { commandIn } from "./services";
 import { jobEndWord, jobWord, runs, serviceEndText, serviceWord, type StateWord } from "./state";
@@ -124,9 +125,9 @@ export interface Ended {
   services: number;
 }
 
-/** A Service or Job of a Worktree that runs, as the plan of a release draws the line that stops it. */
+/** A Service, Isolated container or Job of a Worktree that runs, as the sheets of a release draw its line. */
 export interface RunningItem {
-  kind: "service" | "job";
+  kind: "service" | "container" | "job";
   /** The name of the Service or the id of the Job, as the report of the release names it. */
   id: string;
   /** The name of the Service, or the command of the Job, which tells it better than its id. */
@@ -134,9 +135,20 @@ export interface RunningItem {
   state: StateWord;
 }
 
-/** The Services and Jobs the status holds as running for a Worktree, which the dry run only names. */
-export function runningItems(worktree: Pick<WorktreeStatus, "jobs" | "services">): RunningItem[] {
+/**
+ * What the status holds as running for a Worktree, which the report of a release only names. The Daemon adds the
+ * Services of its Isolated containers to the `services` of the report.
+ */
+export function runningItems(
+  worktree: Pick<WorktreeStatus, "jobs" | "services" | "containers">,
+): RunningItem[] {
   return [
+    ...(worktree.containers ?? []).map((container) => ({
+      kind: "container" as const,
+      id: container.service,
+      name: container.service,
+      state: composeStatement(container).state,
+    })),
     ...worktree.services.flatMap((service) =>
       runs(service)
         ? [
