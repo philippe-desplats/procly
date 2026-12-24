@@ -4,7 +4,7 @@ import type { DaemonSnapshot, FailureKey, NeedsYou } from "./daemon";
 import type { DoctorState } from "./doctor";
 import { GlyphMark } from "./Glyph";
 import { basename, needsYouCount, repositoryLabel, worktreeTooltip } from "./labels";
-import { FailuresContext, reasonOf, type Reason } from "./needs-you";
+import { FailuresContext, reasonOf, type WorktreeReason } from "./needs-you";
 import type { OrphanScan } from "./orphan-scan";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
@@ -240,14 +240,18 @@ function ItemStates({ items }: { items: SidebarItem[] }) {
  * What a screen reader reads for a Worktree: its folder, what it is, the state of each of its items, then why it needs
  * the developer. The glyphs carry the states by their shape alone, so the name says them in words.
  */
-function spokenName(worktree: WorktreeStatus, items: SidebarItem[], reason: Reason | null): string {
+function spokenName(worktree: WorktreeStatus, items: SidebarItem[], reason: WorktreeReason | null): string {
   const said = [
     basename(worktree.path),
     ...(worktree.main ? ["Main worktree"] : []),
     ...(worktree.listed ? [] : ["Removed"]),
     ...items.map((item) => `${item.name} ${item.word}`),
   ].join(", ");
-  return reason === null ? said : `${said}. Needs you: ${reason.text}`;
+  if (reason === null) {
+    return said;
+  }
+  const more = reason.more === 0 ? "" : `, and ${String(reason.more)} more`;
+  return `${said}. Needs you: ${reason.text}${more}`;
 }
 
 /**
@@ -269,7 +273,7 @@ function WorktreeEntry({
   /** Whether this Worktree is the one open in the center. */
   current: boolean;
   items: SidebarItem[];
-  reason: Reason | null;
+  reason: WorktreeReason | null;
   onSelect: (path: string) => void;
   onMenu: (worktree: WorktreeStatus) => void;
 }) {
@@ -309,6 +313,7 @@ function WorktreeEntry({
         <span className={`row-reason tone-${reason.tone}`}>
           <GlyphMark glyph={reason.glyph} />
           <span className="row-reason-text">{reason.text}</span>
+          {reason.more === 0 ? null : <span className="row-reason-more">{`+${String(reason.more)}`}</span>}
         </span>
       )}
     </button>

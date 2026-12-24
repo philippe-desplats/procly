@@ -705,6 +705,15 @@ describe("an empty Worktree", () => {
     expect(within(center).queryByRole("heading", { name: /Services|Jobs|Foreign/ })).not.toBeInTheDocument();
   });
 
+  it("says nothing of a branch for a Removed one, which the Daemon sends none for", async () => {
+    const center = await openEmpty({ listed: false, branch: null });
+
+    const title = within(center).getByRole("heading", { level: 2, name: "web-fix" });
+    const header = within(title.closest("header") as HTMLElement);
+    expect(header.queryByText("Branch", { selector: "dt" })).not.toBeInTheDocument();
+    expect(header.getByText("slug", { selector: "dt" })).toBeInTheDocument();
+  });
+
   it("says where what a Removed one left behind waits", async () => {
     const center = await openEmpty({ listed: false });
 

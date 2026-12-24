@@ -1006,6 +1006,11 @@ body {
   height: 10px;
 }
 
+/* How many more lines of Needs you the Worktree has, which the cut of the reason never takes. */
+.row-reason-more {
+  flex: none;
+}
+
 /* One line, cut at its end with an ellipsis: a long reason is never wrapped. */
 .row-reason-text {
   min-width: 0;

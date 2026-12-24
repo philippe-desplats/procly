@@ -1203,7 +1203,8 @@ describe("the reason line of a Worktree in the sidebar", () => {
     // A Job outside every Repository belongs to no Worktree of the sidebar.
     expect(reasons().map((reason) => reason.textContent)).toEqual([
       "a process outside Procly",
-      "api exited 1",
+      // `web-login` has a 2nd line, which its count says.
+      "api exited 1+1",
     ]);
   });
 

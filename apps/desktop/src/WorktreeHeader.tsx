@@ -87,8 +87,11 @@ export function WorktreeHeader({
         }
         facts={
           <dl className="worktree-facts">
-            {/* A detached HEAD has no branch: its name is written, since an icon beside "none" says nothing. */}
-            {branch === "" ? (
+            {/*
+              The Daemon sends no branch for a Worktree git no longer lists, so there is nothing to say of one. A
+              detached HEAD has none either: its name is written, since an icon beside "none" says nothing.
+            */}
+            {branch === "" && !worktree.listed ? null : branch === "" ? (
               <Fact name="Branch" value="none" />
             ) : (
               <Fact name="Branch" icon="branch" value={branch} />
