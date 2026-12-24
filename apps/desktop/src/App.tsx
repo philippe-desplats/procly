@@ -25,6 +25,7 @@ import {
 } from "./doctor";
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
+import { FactIcon } from "./FactIcon";
 import { FilterContext, keepsSelected } from "./filter";
 import { basename } from "./labels";
 import { chooseInWindow, menuContext, useMenuChoice, useMenuContext, useTextSelected } from "./menu";
@@ -679,6 +680,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                                 store={store}
                                 doctor={doctor}
                                 orphans={orphanScan}
+                                checking
                               />
                             }
                             banner={banner}
@@ -806,8 +808,17 @@ function refreshAll(store: DaemonStore, doctor: DoctorStore, orphans: OrphanScan
   }
 }
 
-/** When the poller last read a Status, and the button that asks it for another. */
-function RefreshControls({ snapshot, store, doctor, orphans }: RefreshProps) {
+/**
+ * When the poller last read a Status, and the button that asks it for another, under the words the screen gives it:
+ * Doctor asks to check again.
+ */
+function RefreshControls({
+  snapshot,
+  store,
+  doctor,
+  orphans,
+  checking = false,
+}: RefreshProps & { checking?: boolean }) {
   return (
     <>
       {snapshot.kind === "loading" ? null : (
@@ -820,7 +831,8 @@ function RefreshControls({ snapshot, store, doctor, orphans }: RefreshProps) {
           refreshAll(store, doctor, orphans);
         }}
       >
-        Refresh
+        {checking ? <FactIcon icon="refresh" /> : null}
+        {checking ? "Check Again" : "Refresh"}
       </button>
     </>
   );

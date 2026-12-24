@@ -2407,11 +2407,42 @@ body {
   padding: 8px 0;
 }
 
+/* It wraps rather than be cut: the end of a skipped check's message says what to do. */
 .check-quiet .check-message {
+  min-width: 0;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+/* The checks of the Doctor screen, in a card. */
+.doctor .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.fix-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.agent-head .subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A button that opens with its icon. */
+.button .fact-icon {
+  margin-right: 6px;
+  color: currentColor;
+  vertical-align: -2px;
+}
+
+.fold-toggle[aria-expanded="true"] .fact-icon {
+  transform: rotate(180deg);
 }
 
 /* The line the passed checks fold into, a button from one edge to the other. */
