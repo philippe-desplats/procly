@@ -188,6 +188,16 @@ describe("the palette", () => {
     expectContrast(theme, ["--marker"], 3);
   });
 
+  // A placeholder says nothing, so no WCAG floor applies: 1.5:1 is what keeps it in sight on the plan it is drawn on.
+  it.each(THEMES)("keeps the skeleton rows of a sheet visible on its plan in the %s theme", (theme) => {
+    const share =
+      /\.skel\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--muted\) (\d+)%, transparent\)/.exec(css)?.[1];
+    const colours = palette()[theme];
+    const plan = colours.get("--side") ?? "";
+    const drawn = mix(colours.get("--muted") ?? "", plan, Number(share) / 100);
+    expect(contrast(drawn, plan), `.skel on --side, ${theme}`).toBeGreaterThanOrEqual(1.5);
+  });
+
   it.each(THEMES)("keeps the mark cut out of a warning triangle readable in the %s theme", (theme) => {
     const colours = palette()[theme];
     const cut = colours.get("--panel") ?? "";

@@ -45,7 +45,7 @@ import {
 } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
-import { endedIn, type Ended } from "./release";
+import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
 import { foreignId, foreignToShow, resolve, selectedKey, type Selection } from "./selection";
@@ -153,7 +153,8 @@ export function App({
     path: string;
     label: string;
     listed: boolean;
-    ended: Ended;
+    branch: string | null;
+    ended: EndedItem[];
     foreign: ForeignProcess[];
   } | null>(null);
 
@@ -261,7 +262,8 @@ export function App({
       path: worktree.path,
       label: basename(worktree.path),
       listed: worktree.listed,
-      ended: endedIn(worktree),
+      branch: worktree.branch ?? null,
+      ended: endedItems(worktree),
       foreign: worktree.foreign ?? [],
     });
   };
@@ -596,6 +598,7 @@ export function App({
             path={releasing.path}
             label={releasing.label}
             listed={releasing.listed}
+            branch={releasing.branch}
             ended={releasing.ended}
             foreign={releasing.foreign}
             onClose={() => {

@@ -995,6 +995,18 @@ body {
   opacity: 0.5;
 }
 
+/* A button that stops or deletes what does not come back: red words and a red outline, never a red fill. */
+.button.danger {
+  border-color: color-mix(in srgb, var(--fail) 55%, transparent);
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.button.danger .glyph {
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
 /* The default button of a sheet is the one Enter presses, and it is never a destructive one. */
 .button.default {
   border-color: var(--faint);
@@ -1206,6 +1218,154 @@ body {
   margin-top: 16px;
 }
 
+/* The release sheet keeps its buttons under a body that scrolls, so a long plan never pushes them out of the window.
+   While it can be confirmed it has one height, so that Cancel stays where it is when the dry run answers. */
+.overlay-centered {
+  align-items: center;
+  padding: 32px;
+}
+
+.sheet-release {
+  display: flex;
+  flex-direction: column;
+  width: min(512px, calc(100% - 32px));
+  max-height: calc(100vh - 64px);
+  padding: 0;
+}
+
+.sheet-tall {
+  height: min(640px, calc(100vh - 64px));
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 16px 4px;
+  overflow-y: auto;
+}
+
+/* Above the buttons and out of the scroll, so that the reason a release failed is seen at once. */
+.sheet-release > .sheet-error {
+  flex: none;
+  max-height: 96px;
+  margin: 0;
+  padding: 8px 16px 0;
+  overflow-y: auto;
+}
+
+.sheet-release > .actions {
+  flex: none;
+  margin: 0;
+  padding: 12px 16px 16px;
+}
+
+/* A caution and the loss of a release, each boxed above the plan with its glyph beside the words. */
+.sheet .warning,
+.sheet .callout {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 25%, transparent);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.sheet .callout {
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fail) 30%, transparent);
+}
+
+.sheet .warning .glyph {
+  color: var(--warn);
+}
+
+.sheet .callout .glyph {
+  color: var(--fail);
+}
+
+/* What a release does, one group per row: its name, then its lines. */
+.plan {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--side);
+}
+
+.plan-group {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 14px;
+  padding: 9px 12px;
+}
+
+.plan-group + .plan-group {
+  border-top: 1px solid var(--line);
+}
+
+.plan-key {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.plan-lines {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.plan-lines li > span {
+  display: block;
+}
+
+.plan-lines li.plan-ended {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--muted);
+}
+
+.plan-soft,
+.plan-none {
+  color: var(--muted);
+}
+
+.plan-none {
+  font-style: italic;
+}
+
+/* The placeholder of a line the dry run has not answered yet. */
+.skel {
+  display: block;
+  height: 9px;
+  margin: 4px 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skel {
+    animation: none;
+  }
+}
+
 .actions-row {
   display: flex;
   gap: 8px;
@@ -1228,13 +1388,6 @@ body {
 
 .item-orphan > :last-child {
   text-align: right;
-}
-
-/* The effects of a sheet in one bulleted list, quiet, with what is lost in red as `.loss` says. */
-.bullets {
-  margin: 8px 0;
-  padding-left: 18px;
-  color: var(--muted);
 }
 
 /* An item that states more than one line: what it is, then what it drops or why it failed. */
