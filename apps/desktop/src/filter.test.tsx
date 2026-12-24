@@ -370,15 +370,29 @@ function openWorktree(folder: string): HTMLElement {
   return screen.getByRole("main");
 }
 
-/** The header of each section that lists items, as its title and what it says about them. */
+/** The header of each section of items, as its title and what it says about them. The checks are no items. */
 function headings(pane: HTMLElement): string[] {
   return [...pane.querySelectorAll(".section")]
-    .filter((section) => section.querySelector(".tile") !== null)
     .map((section) =>
-      [".section-title", ".section-meta"]
-        .map((part) => section.querySelector(`.section-head ${part}`)?.textContent)
-        .join(": "),
-    );
+      [".section-title", ".section-meta"].map(
+        (part) => section.querySelector(`.section-head ${part}`)?.textContent,
+      ),
+    )
+    .filter(([title]) => title !== "Checks")
+    .map((header) => header.join(": "));
+}
+
+/** The answer with a second Job in `web` and a second one outside any Repository, in the directory of the first. */
+function withMoreJobs(): Response {
+  const copy = structuredClone(tiles);
+  if (copy.response !== "status") {
+    throw new Error("the recorded answer is a status");
+  }
+  const web = copy.repositories[0]!.worktrees[0]!;
+  web.jobs.push({ ...web.jobs[0]!, id: "b2b2b2b2", command: "bun run seed" });
+  const outside = copy.jobs_outside_repositories;
+  outside.push({ ...outside[0]!, id: "d4d4d4d4", command: "serve -p 9000" });
+  return copy;
 }
 
 describe("the screen of a Worktree while a filter is on", () => {
@@ -415,6 +429,24 @@ describe("the screen of a Worktree while a filter is on", () => {
 
     expect(names(center)).toEqual(["bun test --watch"]);
     expect(headings(center)).toEqual(["Jobs: 1 of 1"]);
+  });
+
+  it("keeps of several Jobs those that match only", async () => {
+    await overview(answered(withMoreJobs()));
+    const center = openWorktree("web");
+
+    type("seed");
+
+    expect(names(center)).toEqual(["bun run seed"]);
+    expect(headings(center)).toEqual(["Jobs: 1 of 2"]);
+  });
+
+  it("offers no filter where nothing runs", async () => {
+    await overview();
+    openWorktree("infra");
+
+    expect(press("a")).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Filter this screen" })).toBeNull();
   });
 
   it("says when nothing matches", async () => {
@@ -466,6 +498,17 @@ describe("the screen of the Jobs outside any Repository while a filter is on", (
 
     expect(names(center)).toEqual(["make watch"]);
     expect(headings(center)).toEqual(["Jobs: 1 of 1"]);
+  });
+
+  it("keeps of the Jobs of a directory those that match only", async () => {
+    await overview(answered(withMoreJobs()));
+    fireEvent.click(screen.getByRole("button", { name: "2 Jobs" }));
+    const center = screen.getByRole("main");
+
+    type("serve");
+
+    expect(names(center)).toEqual(["serve -p 9000"]);
+    expect(headings(center)).toEqual(["Jobs: 1 of 2"]);
   });
 
   it("says when nothing matches", async () => {
