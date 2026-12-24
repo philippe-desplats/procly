@@ -892,6 +892,11 @@ pub struct WorktreeStatus {
     /// without any reads as it did before Isolated containers were reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerStatus>,
+    /// Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
+    /// outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and
+    /// left out, from a Daemon older than the key and when the Leases cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leases: Option<Vec<LeaseHeld>>,
 }
 
 /// An Isolated container Procly started or adopted for a Worktree, which runs.
@@ -1709,6 +1714,7 @@ mod tests {
             jobs: Vec::new(),
             foreign: Vec::new(),
             containers: Vec::new(),
+            leases: None,
         }
     }
 
@@ -1747,6 +1753,59 @@ mod tests {
         let status = &report.repositories[0].worktrees[0];
         assert_eq!(status.branch, None);
         assert!(!status.listed);
+    }
+
+    #[test]
+    fn the_leases_of_a_worktree_round_trip_and_read_in_the_shape_of_before() {
+        /// [`WorktreeStatus`] as protocol 27 declared it until the Leases were added.
+        #[derive(Debug, Deserialize)]
+        struct WorktreeStatusBefore {
+            #[serde(flatten)]
+            worktree: Worktree,
+            listed: bool,
+            services: Vec<ServiceStatus>,
+        }
+        let held = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "debug".to_owned(),
+            port: 24001,
+        }];
+        let mut status = worktree_status(None, true);
+        status.leases = Some(held.clone());
+
+        let line = status_line(status);
+
+        assert!(
+            line.contains(r#""leases":[{"service":"web","port_name":"debug","port":24001}]"#),
+            "{line}"
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let before: WorktreeStatusBefore =
+            serde_json::from_value(envelope["repositories"][0]["worktrees"][0].clone()).unwrap();
+        assert_eq!(before.worktree.path, PathBuf::from("/src/app"));
+        assert!(before.listed);
+        assert_eq!(before.services[0].port, Some(24000));
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.repositories[0].worktrees[0].leases, Some(held));
+    }
+
+    #[test]
+    fn a_status_without_leases_tells_an_older_daemon_from_a_worktree_holding_none() {
+        let older = status_line(worktree_status(None, true));
+        let mut holding_none = worktree_status(None, true);
+        holding_none.leases = Some(Vec::new());
+        let holding_none = status_line(holding_none);
+
+        assert!(!older.contains("leases"), "{older}");
+        assert!(holding_none.contains(r#""leases":[]"#), "{holding_none}");
+        for (line, expected) in [(older, None), (holding_none, Some(Vec::new()))] {
+            let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+                panic!("the line decodes to a status report: {line}");
+            };
+            assert_eq!(report.repositories[0].worktrees[0].leases, expected);
+        }
     }
 
     #[test]

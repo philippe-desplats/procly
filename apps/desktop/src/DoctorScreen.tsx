@@ -11,11 +11,13 @@ import {
   type DoctorState,
   type DoctorStore,
 } from "./doctor";
+import { PrimaryAction } from "./PrimaryAction";
 import type { Check } from "./protocol/Check";
 import type { CheckStatus } from "./protocol/CheckStatus";
 import { Section } from "./Section";
 import { formatMinute, formatMoment } from "./time";
 import { TitleBar } from "./TitleBar";
+import { useCopy } from "./Toast";
 
 /**
  * How many of the listed checks failed and how many only warn, in a line, with the glyph of the worst of them and how many
@@ -101,8 +103,15 @@ export function DoctorScreen({
 
 /** What doctor would hand to a coding agent for the failed checks, to paste into the developer's own. */
 function AgentPrompt({ prompt }: { prompt: string }) {
+  const copy = useCopy();
   return (
     <div role="group" aria-label="Prompt for your agent" className="agent">
+      <PrimaryAction
+        label="Copy the prompt"
+        run={() => {
+          copy(prompt, "Copied the prompt");
+        }}
+      />
       <div className="agent-head">
         <h3 className="subtitle">Hand it to your agent</h3>
         <button

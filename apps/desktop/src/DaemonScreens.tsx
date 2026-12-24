@@ -4,10 +4,10 @@ import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
 import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
-import { useDoctor, type DoctorStore } from "./doctor";
+import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
 import { GlyphMark } from "./Glyph";
-import { DaemonLine, daemonVersionOf } from "./SidebarFooter";
+import { formatMoment } from "./time";
 
 /** The command that has a session manager keep the Daemon running, which the developer runs in a terminal. */
 const INSTALL_UNIT = "procly unit install";
@@ -136,8 +136,8 @@ function FailureLine({ message, role }: { message: string; role?: "alert" }) {
 
 /**
  * The Daemon gave an error or an answer this app cannot read, for longer than a short outage or since the window
- * opened. The poller keeps asking, and the window recovers on the next Status. The line of the Daemon keeps the time of
- * the last Status that answered, without the glyph that says it answers.
+ * opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
+ * the release of the Daemon with the time of the last Status that answered.
  */
 function DaemonDidNotAnswer({
   message,
@@ -157,7 +157,11 @@ function DaemonDidNotAnswer({
         Its Services may still run, Procly cannot see them until it answers. This window keeps asking.
       </p>
       <FailureLine message={message} />
-      {lastAnswer === null ? null : <DaemonLine version={version} updatedAt={lastAnswer} answering={false} />}
+      {lastAnswer === null ? null : (
+        <p className="caption">
+          {`Daemon${version === null ? "" : ` ${version}`}, updated at ${formatMoment(lastAnswer, lastAnswer)}`}
+        </p>
+      )}
       <p>
         <button
           type="button"

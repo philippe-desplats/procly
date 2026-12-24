@@ -33,11 +33,11 @@ fn two_worktrees_of_one_repository_are_reported_under_it_with_the_main_worktree_
             "worktrees": [
                 {
                     "path": main, "slug": "app", "main": true,
-                    "branch": "main", "listed": true, "services": [], "jobs": [],
+                    "branch": "main", "listed": true, "services": [], "jobs": [], "leases": [],
                 },
                 {
                     "path": feature, "slug": "app_feature_2", "main": false,
-                    "branch": "app-Feature.2", "listed": true, "services": [], "jobs": [],
+                    "branch": "app-Feature.2", "listed": true, "services": [], "jobs": [], "leases": [],
                 },
             ],
         }])
