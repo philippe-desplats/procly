@@ -53,7 +53,9 @@ describe("the copy box style", () => {
   });
 
   it("leaves the Copy button a visible focus ring", () => {
-    expect(declarations(".copybox-button:focus-visible")).toMatch(/outline:/);
+    // The ring of the keyboard focus is one rule for everything, which no copy box rule takes away.
+    expect(declarations(":focus-visible")).toMatch(/outline:/);
+    expect(declarations(".copybox-button")).not.toMatch(/outline/);
   });
 
   it("restyles no copy box in a particular place, so that every copy box looks the same", () => {
