@@ -274,9 +274,14 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
 
   // The Daemon may stop reporting what was picked, an ended Job it evicted for one.
   const selected = snapshot.kind === "status" ? resolve(selection, snapshot.report) : null;
+  // While the filter hides the item picked, nothing acts on it: the menu bar is told of no selection, and the Actions
+  // panel, which offers what that context allows, lists nothing of it. The drawer goes on telling about it, and it is
+  // acted on again once the screen draws it.
+  const hidden = selected !== null && !keepsSelected(selected, filter.query);
+  const acted = hidden ? null : selected;
   // The Worktree the Worktree menu acts on: the one of the item picked, else the one on screen.
-  const inspected = selected === null ? current : selected.worktree;
-  const failure = selected === null ? null : failureKeyOf(selected);
+  const inspected = acted === null ? current : acted.worktree;
+  const failure = acted === null ? null : failureKeyOf(acted);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
   const { keep, release: stopWaiting } = drawer;
@@ -314,7 +319,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
   const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
   const textSelected = useTextSelected();
-  const context = menuContext(selected, current, failure, unseen, textSelected, drawn);
+  const context = menuContext(acted, current, failure, unseen, textSelected, drawn);
   useMenuContext(context);
   const copy = useCopy();
   const release = (worktree: WorktreeStatus): void => {
@@ -726,7 +731,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                       </DrawerContent>
                     ) : (
                       // The drawer goes on telling about an item the filter hides, but nothing runs on it from the bar.
-                      <PrimaryActionHidden.Provider value={!keepsSelected(selected, filter.query)}>
+                      <PrimaryActionHidden.Provider value={hidden}>
                         <SelectedPanel
                           key={selectedKey(selected)}
                           drawer={drawer}

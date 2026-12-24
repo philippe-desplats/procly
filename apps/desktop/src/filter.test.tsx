@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import recorded from "./fixtures/status-tiles.json";
+import { MENU_CHOICE } from "./menu";
+import type { MenuChoice } from "./protocol/MenuChoice";
+import type { MenuContext } from "./protocol/MenuContext";
 import type { Response } from "./protocol/Response";
 import { tileParts } from "./test-rows";
 
@@ -923,6 +926,120 @@ describe("the Actions panel over a filtered screen", () => {
     fireEvent.change(field(), { target: { value: "" } });
     actions();
     expect(screen.getByRole("option", { selected: true }).textContent).toMatch(/^Restart/);
+  });
+});
+
+describe("a selection the filter hides", () => {
+  /** Plays the Rust side, keeping each context the menu bar is told and each command that acts on something. */
+  function record(update: Update): { told: MenuContext[]; effects: () => string[] } {
+    const told: MenuContext[] = [];
+    const sent: string[] = [];
+    mockIPC(
+      (command, args) => {
+        sent.push(command);
+        switch (command) {
+          case "last_update":
+            return update;
+          case "follow_logs":
+            return new Promise<void>(() => undefined);
+          case "set_menu_context":
+            told.push((args as { context: MenuContext }).context);
+            return undefined;
+          case "refresh":
+          case "stop_follow":
+            return undefined;
+          default:
+            return Promise.reject(new Error(`unexpected command ${command}`));
+        }
+      },
+      { shouldMockEvents: true },
+    );
+    const reading = [
+      "last_update",
+      "follow_logs",
+      "stop_follow",
+      "refresh",
+      "set_menu_context",
+      "doctor",
+      "list_orphans",
+    ];
+    return { told, effects: () => sent.filter((command) => !reading.includes(command)) };
+  }
+
+  const actions = (): void => {
+    fireEvent.click(within(bar()).getByRole("button", { name: /^Actions/ }));
+  };
+  const filterBy = (value: string): void => {
+    fireEvent.change(field(), { target: { value } });
+  };
+
+  async function onOverview(): Promise<HTMLElement> {
+    render(<App store={createDaemonStore()} />);
+    return await screen.findByRole("region", { name: "Overview" });
+  }
+
+  // The `api` of `web` runs, the one of `web-login` failed: a panel that only says "api" would name the wrong one.
+  it.each([
+    ["rest", "restart_service"],
+    ["sto", "stop_service"],
+  ])(
+    "is acted on by nothing: typing %s in the Actions panel sends nothing until it shows",
+    async (typed, sent) => {
+      const { told, effects } = record(answered(tiles, [API_FAILURE]));
+      const pane = await onOverview();
+      const unpicked = told.at(-1);
+      pick(pane, "web", "api");
+      expect(told.at(-1)).toMatchObject({ restart: true, stop: true });
+
+      filterBy("web-login");
+
+      expect(told.at(-1)).toEqual(unpicked);
+      expect(told.at(-1)).toMatchObject({ restart: false, stop: false });
+      // Back once the screen draws it again.
+      filterBy("");
+      expect(told.at(-1)).toMatchObject({ restart: true, stop: true });
+
+      filterBy("web-login");
+      actions();
+      type(typed);
+      expect(screen.queryByRole("option", { name: /^(Restart|Stop)/ })).toBeNull();
+      // What answers then is what would with nothing selected, a place to go to here.
+      press("Enter");
+      await act(async () => undefined);
+      expect(effects()).toEqual([]);
+
+      // The same keys do reach a command while the selection shows.
+      fireEvent.click(screen.getByRole("button", { name: /^Overview/ }));
+      pick(screen.getByRole("region", { name: "Overview" }), "web", "api");
+      actions();
+      type(typed);
+      press("Enter");
+      await act(async () => undefined);
+      expect(effects()).toEqual([sent]);
+    },
+  );
+
+  it("is not what a choice of the menu bar marks or opens", async () => {
+    const { told, effects } = record(answered(tiles, [API_FAILURE]));
+    const pane = await onOverview();
+    const choose = async (choice: MenuChoice): Promise<void> => {
+      await act(async () => {
+        await emit(MENU_CHOICE, choice);
+      });
+    };
+    const unpicked = told.at(-1);
+    pick(pane, "web-login", "api");
+    filterBy("cron");
+    expect(told.at(-1)).toEqual(unpicked);
+
+    await choose("mark-seen");
+    await choose("open-in-editor");
+
+    expect(effects()).toEqual([]);
+    filterBy("");
+    await choose("mark-seen");
+    await choose("open-in-editor");
+    expect(effects()).toEqual(["mark_seen", "open_worktree"]);
   });
 });
 
