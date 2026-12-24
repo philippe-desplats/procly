@@ -166,6 +166,15 @@ describe("a pinned tab", () => {
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
   });
 
+  it("is made once, however many times its item is double clicked", async () => {
+    await open();
+
+    doubleClick(row("api", "web"));
+    doubleClick(row("api", "web"));
+
+    expect(labels()).toEqual(["api · main"]);
+  });
+
   it("is made by the pin button of the preview tab, which then closes it", async () => {
     await open();
     fireEvent.click(row("api", "web"));
@@ -409,6 +418,23 @@ describe("the label of a tab", () => {
     fireEvent.click(second as HTMLElement);
 
     expect(labels()).toEqual(["npx serve · demo (/tmp/a/demo)", "npx serve · demo (/tmp/b/demo)"]);
+  });
+
+  it("tells a Job outside Repositories from one of a Worktree that reads the same", async () => {
+    const webMain = "/p/work/acme/web";
+    const job = { id: "j-1", command: "make watch", cwd: webMain, state: "running" as const };
+    const both = changed((status) => {
+      worktreeAt(status, webMain).jobs = [job];
+      status.jobs_outside_repositories = [{ ...job, id: "o-1", cwd: "/tmp/main" }];
+    });
+    await open(answered(both));
+    fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
+    doubleClick(await screen.findByRole("button", { name: /make watch/ }));
+    openMain();
+
+    fireEvent.click(await within(screen.getByRole("main")).findByRole("button", { name: /make watch/ }));
+
+    expect(labels()).toEqual(["make watch · main (/tmp/main)", "make watch · main (web)"]);
   });
 
   it("adds nothing to 2 Jobs of the same command in the same Worktree", async () => {

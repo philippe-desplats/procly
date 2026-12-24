@@ -38,9 +38,9 @@ export function OutputTabs({
     const place = visible.indexOf(tab);
     (buttons[place - 1] ?? buttons[place + 1])?.focus();
     onClose(tab.selection);
-    const kept = tabs.filter((other) => other.pinned);
-    const at = kept.indexOf(tab);
-    const next = kept[at - 1] ?? kept[at + 1];
+    // The tab on show is pinned here, so there is no preview tab among its neighbours.
+    const at = tabs.indexOf(tab);
+    const next = tabs[at - 1] ?? tabs[at + 1];
     if (isActive(tab) && next !== undefined) {
       onOpen(next);
     }
