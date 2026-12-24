@@ -29,10 +29,48 @@ describe("the window", () => {
     expect(declarations(".drawer")).toMatch(/flex:\s*none\s*;/);
   });
 
-  it("gives the open drawer a third of the window, and leaves the center 200 px whatever the window", () => {
-    expect(declarations(".drawer-open")).toMatch(/[^-]height:\s*33\.3vh\s*;/);
-    expect(declarations(".drawer-open")).toMatch(/min-height:\s*200px\s*;/);
-    expect(declarations(".drawer-open")).toMatch(/max-height:\s*max\(200px, 100vh - 200px\)\s*;/);
+  it("lets the window alone size the open drawer, so that its handle announces the height it is drawn at", () => {
+    expect(css).not.toMatch(/\.drawer-open\b/);
+    expect(declarations(".drawer")).not.toMatch(/(min|max)-height/);
+  });
+});
+
+describe("the names in the drawer", () => {
+  it.each([".drawer-title", ".drawer-label"])(
+    "gives the name in %s its whole width before what follows it takes any",
+    (selector) => {
+      // A track up to the width of the name is filled first, the track of the legend takes what is left.
+      expect(declarations(selector)).toMatch(
+        /grid-template-columns:\s*auto minmax\(0, max-content\) minmax\(0, 1fr\)\s*;/,
+      );
+    },
+  );
+
+  it("cuts a name or a legend that does not fit with an ellipsis, on one line", () => {
+    for (const selector of [
+      ".drawer-title .title",
+      ".drawer-title .caption",
+      ".drawer-name",
+      ".drawer-where",
+    ]) {
+      expect(declarations(selector), selector).toMatch(/text-overflow:\s*ellipsis\s*;/);
+      expect(declarations(selector), selector).toMatch(/overflow:\s*hidden\s*;/);
+    }
+  });
+
+  it("never cuts where the output stands in the bar", () => {
+    expect(declarations(".drawer-tools")).toMatch(/flex:\s*none\s*;/);
+    expect(declarations(".drawer-tools .caption")).not.toMatch(/overflow|flex/);
+  });
+});
+
+describe("the header of the drawer", () => {
+  it("puts what the item is and what happened to it on one line when both fit, and its facts under it", () => {
+    expect(declarations(".drawer-about")).toMatch(/display:\s*flex\s*;/);
+    expect(declarations(".drawer-about")).toMatch(/flex-wrap:\s*wrap\s*;/);
+    expect(declarations(".drawer-head")).toMatch(
+      /grid-template-areas:\s*"about actions"\s*"facts facts"\s*;/,
+    );
   });
 });
 

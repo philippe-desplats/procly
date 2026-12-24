@@ -349,7 +349,7 @@ describe("the menu bar while the Output drawer is collapsed", () => {
 });
 
 describe("the size of the Output drawer", () => {
-  /** The height the window is told to draw the drawer at, `null` while it takes its own. */
+  /** The height the window draws the drawer at, empty while it is collapsed. */
   const height = (): string => drawer().style.height;
   const value = (): number => Number(handle().getAttribute("aria-valuenow"));
 
@@ -368,11 +368,64 @@ describe("the size of the Output drawer", () => {
     fireEvent.pointerUp(target, { clientY: to });
   }
 
-  it("is a third of the window until the developer sizes it", async () => {
+  /** Makes the window `next` px high, as a system resize does. */
+  function resizeWindow(next: number): void {
+    vi.stubGlobal("innerHeight", next);
+    fireEvent(window, new Event("resize"));
+  }
+
+  it("is 40 percent of the window until the developer sizes it, and follows the window", async () => {
     await openDrawer();
+    expect(height()).toBe("288px");
+    expect(value()).toBe(288);
+
+    resizeWindow(600);
+    expect(height()).toBe("240px");
+    expect(value()).toBe(240);
+
+    // Never less than the least height, which leaves room for the header and some lines.
+    resizeWindow(480);
+    expect(height()).toBe("200px");
+    expect(value()).toBe(200);
+  });
+
+  it("announces the height it is drawn at when the window gets too low for the one it was given", async () => {
+    await openDrawer();
+    for (let press = 0; press < 40; press += 1) {
+      fireEvent.keyDown(handle(), { key: "ArrowUp" });
+    }
+    expect(value()).toBe(520);
+
+    resizeWindow(480);
+    expect(height()).toBe("280px");
+    expect(value()).toBe(280);
+    expect(Number(handle().getAttribute("aria-valuemax"))).toBe(280);
+    // An arrow key moves the edge from where it is drawn.
+    fireEvent.keyDown(handle(), { key: "ArrowDown" });
+    expect(height()).toBe("256px");
+  });
+
+  it("takes back the height it was given once the window is tall enough again", async () => {
+    await openDrawer();
+    drag(432, 300);
+    expect(height()).toBe("420px");
+
+    resizeWindow(480);
+    expect(height()).toBe("280px");
+    resizeWindow(900);
+
+    expect(height()).toBe("420px");
+    expect(value()).toBe(420);
+  });
+
+  it("announces the height of its bar while it is collapsed, whatever the window", async () => {
+    await openDrawer();
+    await choose("show-output");
+
+    resizeWindow(480);
 
     expect(height()).toBe("");
-    expect(value()).toBe(240);
+    expect(value()).toBe(38);
   });
 
   it("grows and shrinks with the arrow keys on its handle, within its bounds", async () => {
@@ -380,11 +433,11 @@ describe("the size of the Output drawer", () => {
     expect(handle()).toHaveAttribute("tabindex", "0");
 
     fireEvent.keyDown(handle(), { key: "ArrowUp" });
+    expect(height()).toBe("312px");
+    expect(value()).toBe(312);
+    fireEvent.keyDown(handle(), { key: "ArrowDown" });
+    fireEvent.keyDown(handle(), { key: "ArrowDown" });
     expect(height()).toBe("264px");
-    expect(value()).toBe(264);
-    fireEvent.keyDown(handle(), { key: "ArrowDown" });
-    fireEvent.keyDown(handle(), { key: "ArrowDown" });
-    expect(height()).toBe("216px");
 
     for (let press = 0; press < 40; press += 1) {
       fireEvent.keyDown(handle(), { key: "ArrowUp" });
@@ -410,13 +463,13 @@ describe("the size of the Output drawer", () => {
     fireEvent.keyDown(handle(), { key: "ArrowUp" });
 
     expect(header()).toBeVisible();
-    expect(height()).toBe("264px");
+    expect(height()).toBe("312px");
   });
 
   it("follows the pointer that drags its top edge", async () => {
     await openDrawer();
 
-    drag(480, 400);
+    drag(432, 400);
     expect(height()).toBe("320px");
 
     // Past the bound, the center keeps its room.
@@ -426,7 +479,7 @@ describe("the size of the Output drawer", () => {
 
   it("lets go of the pointer once the button is up", async () => {
     await openDrawer();
-    drag(480, 400);
+    drag(432, 400);
 
     fireEvent.pointerMove(handle(), { clientY: 100 });
 
@@ -436,7 +489,7 @@ describe("the size of the Output drawer", () => {
   it("collapses when it is dragged to the bottom, and opens when it is dragged up", async () => {
     await openDrawer();
 
-    drag(480, 700);
+    drag(432, 700);
     expect(header()).toBeNull();
 
     drag(682, 420);

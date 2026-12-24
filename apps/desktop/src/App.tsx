@@ -254,8 +254,17 @@ export function App({
   const failure = selected === null ? null : failureKeyOf(selected);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
+  const settings = view.kind === "settings";
+  const checking = view.kind === "doctor";
+  const orphans = view.kind === "orphans";
+  const outside = view.kind === "outside";
+  // The Output drawer sits under the screens that list items to pick. Settings, the Orphans and the checks list none,
+  // nor do the Overview of a Daemon that knows nothing and a Worktree where nothing runs, as the mockup draws them.
+  const emptyOverview = current === null && !outside && overviewIsEmpty(needsYou, worktrees);
+  const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
+  const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
   const textSelected = useTextSelected();
-  useMenuContext(menuContext(selected, current, failure, unseen, textSelected));
+  useMenuContext(menuContext(selected, current, failure, unseen, textSelected, drawn));
   const release = (worktree: WorktreeStatus): void => {
     setReleasing({
       path: worktree.path,
@@ -346,16 +355,6 @@ export function App({
       }),
     );
   };
-
-  const settings = view.kind === "settings";
-  const checking = view.kind === "doctor";
-  const orphans = view.kind === "orphans";
-  const outside = view.kind === "outside";
-  // The Output drawer sits under the screens that list items to pick. Settings, the Orphans and the checks list none,
-  // nor do the Overview of a Daemon that knows nothing and a Worktree where nothing runs, as the mockup draws them.
-  const emptyOverview = current === null && !outside && overviewIsEmpty(needsYou, worktrees);
-  const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
-  const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
 
   // Restart, Stop and Find in Output are carried out by the content of the drawer, which stays mounted while it is
   // collapsed and shows how they went.

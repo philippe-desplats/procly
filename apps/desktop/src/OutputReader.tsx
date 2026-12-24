@@ -120,7 +120,7 @@ function matches({ lines, match }: OutputReading): string {
 }
 
 /**
- * The tools of an output, in the bar of the drawer: where it stands, Find with its count, Wrap, and Follow. An output
+ * The tools of an output, in the bar of the drawer: where it stands, Find, Wrap, and Follow. An output
  * that is a `snapshot` is read again with Refresh, and has no end to follow. `onCopyLogs` copies the command that reads
  * the same output in a terminal.
  */
@@ -149,27 +149,6 @@ export function OutputTools({
           Refresh
         </button>
       ) : null}
-      {reading.query === "" ? null : <p className="caption output-matches">{matches(reading)}</p>}
-      {reading.finding ? (
-        <input
-          ref={reading.field}
-          type="search"
-          className="output-find"
-          aria-label="Find in output"
-          placeholder="Find"
-          autoFocus
-          value={reading.query}
-          onChange={(event) => {
-            reading.search(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              reading.step(event.shiftKey);
-            }
-          }}
-        />
-      ) : null}
       <button type="button" className="button" aria-expanded={reading.finding} onClick={reading.toggleFind}>
         Find
       </button>
@@ -192,6 +171,39 @@ export function OutputTools({
         Copy Logs Command
       </button>
     </>
+  );
+}
+
+/**
+ * The field of Find and how many lines hold its text, on a line of their own above the output: the bar has no room for
+ * them beside the name of the item in a narrow window. Nothing is drawn until Find is asked for.
+ */
+export function OutputFind({ reading }: { reading: OutputReading }) {
+  if (!reading.finding) {
+    return null;
+  }
+  return (
+    <div className="output-search">
+      <input
+        ref={reading.field}
+        type="search"
+        className="output-find"
+        aria-label="Find in output"
+        placeholder="Find"
+        autoFocus
+        value={reading.query}
+        onChange={(event) => {
+          reading.search(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            reading.step(event.shiftKey);
+          }
+        }}
+      />
+      {reading.query === "" ? null : <p className="caption">{matches(reading)}</p>}
+    </div>
   );
 }
 
