@@ -78,6 +78,7 @@ describe("the lime of the brand", () => {
   it("fills a button, the keycap of one or the track of a switch, never a larger area", () => {
     expect(selectorsDeclaring(/background[^;]*:\s*var\(--(brand-lime|focus|switch-on)/)).toEqual([
       ".button.action-bar-run kbd",
+      ".actions-panel kbd.actions-enter",
       ".switch:checked",
       ".button.brand",
     ]);

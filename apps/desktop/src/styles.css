@@ -182,6 +182,147 @@ body {
   color: var(--brand-ink);
 }
 
+.button.action-bar-actions {
+  flex: none;
+  padding: 1px 8px;
+  border-color: transparent;
+}
+
+.button.action-bar-actions kbd {
+  margin-left: 8px;
+}
+
+/* The Actions panel, over the window at its bottom right, above the bar and under a sheet. */
+.actions-panel {
+  position: fixed;
+  right: 8px;
+  bottom: 42px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: min(384px, calc(100% - 16px));
+  max-height: min(480px, calc(100% - 100px));
+  padding: 6px 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tile);
+  box-shadow: 0 16px 40px -12px rgb(0 0 0 / 45%);
+}
+
+.actions-list {
+  min-height: 0;
+  overflow: auto;
+}
+
+.actions-section {
+  overflow: hidden;
+  margin: 0;
+  padding: 8px 8px 4px;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-entry {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+/* The highlighted entry takes the bar of a selection: the focus stays in the field. */
+.actions-entry[aria-selected="true"] {
+  background: var(--raise);
+}
+
+.actions-entry[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
+}
+
+.actions-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The letters that answer what was typed. */
+.actions-label b {
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-color: var(--marker);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.actions-entry.destructive .actions-label {
+  color: var(--fail);
+}
+
+.actions-sub {
+  overflow: hidden;
+  max-width: 40%;
+  color: var(--faint);
+  font-size: var(--size-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-panel kbd {
+  color: var(--faint);
+  font: inherit;
+  font-size: var(--size-small);
+  white-space: nowrap;
+}
+
+.actions-panel kbd.actions-enter {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--brand-lime);
+  color: var(--brand-ink);
+}
+
+.actions-none {
+  margin: 0;
+  padding: 18px 10px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.actions-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 6px -6px 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.actions-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
 /* The screen, and the Output drawer docked under it: the center gives the drawer its height and scrolls in the rest. */
 .workspace {
   display: flex;

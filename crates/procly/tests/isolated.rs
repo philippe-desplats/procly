@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
-    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, listens, require_docker,
-    stderr, stdout, wait_until_host_port_closes,
+    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_document, json_succeeded, listens,
+    require_docker, stderr, stdout, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine` whose port comes from `DB_PORT`, with its data in a named volume.
@@ -657,6 +657,78 @@ fn docker_gc_lists_the_container_and_volume_of_a_removed_worktree_and_gc_apply_r
     // The container of the Main worktree is not an Orphan.
     assert!(fixture.main_project.is_running() && fixture.main_project.volume_exists());
     assert_eq!(stdout(&fixture.procly.procly(&["gc"])), "no Orphans\n");
+}
+
+#[test]
+fn docker_doctor_takes_the_container_of_a_worktree_that_left_its_pinned_branch_for_no_foreign_one() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let pinned = format!("{}[pinned.app-feature]\n", config(fixture.port));
+    std::fs::write(fixture.other.join("procly.toml"), pinned).expect("write the config");
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    assert!(listens(printed_port(&up)));
+    git(&fixture.other, &["switch", "--quiet", "--create", "elsewhere"]);
+
+    let doctor = fixture.procly.procly_in(&fixture.other, &["doctor", "--json"]);
+
+    let leased_ports = leased_ports_check(&doctor);
+    assert_eq!(leased_ports["status"], "passed", "{leased_ports}");
+}
+
+#[test]
+fn docker_doctor_fails_when_the_container_of_another_service_holds_the_lease_of_a_pinned_branch() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let web = format!(
+        "{}[services.web]\nrun = 'exec true'\nports = {{ http = {} }}\n[pinned.app-feature]\n",
+        config(fixture.port),
+        free_port()
+    );
+    std::fs::write(fixture.other.join("procly.toml"), web).expect("write the config");
+    let env = stdout(&fixture.procly.procly_in(&fixture.other, &["env", "web"]));
+    let leased: u16 = env
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("export PORT_HTTP='")?
+                .strip_suffix('\'')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no PORT_HTTP in {env}"));
+    // The compose service `db` publishes the port Leased to `web` too.
+    let published = format!("      - \"{leased}:81\"\n    volumes:\n      - data:/data\n");
+    let compose =
+        compose_file(&fixture.other_project.name, "").replacen("    volumes:\n      - data:/data\n", &published, 1);
+    std::fs::write(fixture.other.join("compose.yaml"), compose).expect("write the compose file");
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    assert!(listens(leased));
+
+    let doctor = fixture.procly.procly_in(&fixture.other, &["doctor", "--json"]);
+
+    let leased_ports = leased_ports_check(&doctor);
+    assert_eq!(leased_ports["status"], "failed", "{leased_ports}");
+    let message = leased_ports["message"].as_str().expect("a message is a string");
+    assert!(
+        message.starts_with(&format!(
+            "lease web.http port {leased} of the Pinned branch app-feature is held by container "
+        )),
+        "{message}"
+    );
+}
+
+/// The `leased_ports` check of the document `doctor --json` printed.
+fn leased_ports_check(doctor: &std::process::Output) -> serde_json::Value {
+    let document = json_document(doctor);
+    document["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "leased_ports"))
+        .unwrap_or_else(|| panic!("no leased_ports check in {document}"))
+        .clone()
 }
 
 #[test]
