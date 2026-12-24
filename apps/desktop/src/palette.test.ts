@@ -244,6 +244,17 @@ describe("the palette", () => {
     }
   });
 
+  it.each(THEMES)("keeps the count of a badge at 4.5:1 on its own tint in the %s theme", (theme) => {
+    const colours = palette()[theme];
+    for (const tone of ["fail", "warn"]) {
+      const rule = new RegExp(`\\.badge-${tone} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+      const share = new RegExp(`color-mix\\(in srgb, var\\(--${tone}\\) (\\d+)%, transparent\\)`).exec(rule);
+      const ink = colours.get(`--${tone}`) ?? "";
+      const tint = mix(ink, colours.get("--panel") ?? "", Number(share?.[1] ?? Number.NaN) / 100);
+      expect(contrast(ink, tint), `--${tone} on its badge, ${theme}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("tints a selected row with the lime, at the share of each theme", () => {
     const blocks = themeBlocks();
     for (const theme of THEMES) {
