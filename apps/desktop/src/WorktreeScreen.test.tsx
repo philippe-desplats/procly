@@ -705,6 +705,15 @@ describe("an empty Worktree", () => {
     expect(within(center).queryByRole("heading", { name: /Services|Jobs|Foreign/ })).not.toBeInTheDocument();
   });
 
+  it("says nothing of a branch for a Removed one, which the Daemon sends none for", async () => {
+    const center = await openEmpty({ listed: false, branch: null });
+
+    const title = within(center).getByRole("heading", { level: 2, name: "web-fix" });
+    const header = within(title.closest("header") as HTMLElement);
+    expect(header.queryByText("Branch", { selector: "dt" })).not.toBeInTheDocument();
+    expect(header.getByText("slug", { selector: "dt" })).toBeInTheDocument();
+  });
+
   it("says where what a Removed one left behind waits", async () => {
     const center = await openEmpty({ listed: false });
 
@@ -1121,6 +1130,16 @@ describe("the header of the Worktree screen", () => {
     expect(fact("Branch").parentElement).not.toHaveClass("worktree-path");
   });
 
+  it("keeps room for the whole folder name in the path, up to a long one", async () => {
+    const center = await open();
+
+    const title = within(center).getByRole("heading", { level: 2, name: "web-fix" });
+    const facts = (title.closest("header") as HTMLElement).querySelector<HTMLElement>(".worktree-facts");
+
+    // `web-fix` and the ellipsis, 8 characters of the monospace face, after the icon.
+    expect(facts?.style.getPropertyValue("--path-floor")).toBe("76px");
+  });
+
   it("says in words that a Worktree on a detached HEAD has no branch", async () => {
     app({}, onBranch(""));
     render(<App store={createDaemonStore()} />);
@@ -1276,5 +1295,6 @@ describe("the header of the Worktree screen", () => {
 
     const title = await within(center).findByRole("heading", { level: 2, name: "Outside Repositories" });
     expect(title.closest("header")).toHaveTextContent("Jobs started from a directory in no git Repository");
+    expect(title.closest("header")).toHaveClass("outside-bar");
   });
 });

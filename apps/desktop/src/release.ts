@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import { composeStatement } from "./inspect";
 import { basename } from "./labels";
 import { commandIn } from "./services";
-import { jobEndWord, serviceEndText } from "./state";
+import { jobEndWord, jobWord, runs, serviceEndText, serviceWord, type StateWord } from "./state";
 import type { AppliedRetention } from "./protocol/AppliedRetention";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { ReleaseReport } from "./protocol/ReleaseReport";
@@ -122,6 +123,50 @@ export function foreignLine(process: ForeignProcess): string {
 export interface Ended {
   jobs: number;
   services: number;
+}
+
+/** A Service, Isolated container or Job of a Worktree that runs, as the sheets of a release draw its line. */
+export interface RunningItem {
+  kind: "service" | "container" | "job";
+  /** The name of the Service or the id of the Job, as the report of the release names it. */
+  id: string;
+  /** The name of the Service, or the command of the Job, which tells it better than its id. */
+  name: string;
+  state: StateWord;
+}
+
+/**
+ * What the status holds as running for a Worktree, which the report of a release only names. The Daemon adds the
+ * Services of its Isolated containers to the `services` of the report.
+ */
+export function runningItems(
+  worktree: Pick<WorktreeStatus, "jobs" | "services" | "containers">,
+): RunningItem[] {
+  return [
+    ...(worktree.containers ?? []).map((container) => ({
+      kind: "container" as const,
+      id: container.service,
+      name: container.service,
+      state: composeStatement(container).state,
+    })),
+    ...worktree.services.flatMap((service) =>
+      runs(service)
+        ? [
+            {
+              kind: "service" as const,
+              id: service.service,
+              name: service.service,
+              state: serviceWord(service, false),
+            },
+          ]
+        : [],
+    ),
+    ...worktree.jobs.flatMap((job) =>
+      job.state === "running"
+        ? [{ kind: "job" as const, id: job.id, name: job.command, state: jobWord(job, false) }]
+        : [],
+    ),
+  ];
 }
 
 /** An ended Service or Job of a Worktree, as the plan of a release lists it. */

@@ -163,7 +163,6 @@ describe("the drawer", () => {
     expect(
       panel.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]),
     ).toEqual([
-      ["Worktree", "main"],
       ["Branch", "main"],
       ["Folder", "web"],
       ["Slug", "web"],
@@ -187,7 +186,6 @@ describe("the drawer", () => {
     expect(await panel.findByText("Exited with code 3.")).toBeInTheDocument();
     expect(panel.getByText("Read the end of its output to see what failed.")).toBeInTheDocument();
     expect(panel.getAllByRole("term").map((term) => term.textContent)).toEqual([
-      "Worktree",
       "Branch",
       "Folder",
       "Slug",
@@ -420,12 +418,12 @@ describe("the drawer on a Compose service", () => {
 
     const header = within(within(drawer()).getByRole("region", { name: "Selection" }));
     expect(header.getByRole("heading", { name: "db" })).toBeInTheDocument();
-    expect(header.getByText("Isolated Compose service in main")).toBeInTheDocument();
+    // Named by its folder, as both bars name it, never by its branch.
+    expect(header.getByText("Isolated Compose service in web")).toBeInTheDocument();
     expect(header.getByText("Its output is a snapshot, press Refresh to read it again.")).toBeInTheDocument();
     expect(
       header.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]),
     ).toEqual([
-      ["Worktree", "main"],
       ["Branch", "main"],
       ["Folder", "web"],
       ["Slug", "web"],
@@ -563,7 +561,28 @@ describe("the drawer of a Job", () => {
 });
 
 describe("the drawer of a Service", () => {
-  it("says under the name that it is a Process service, and in which Repository", async () => {
+  it("names its Worktree as the bars do when 2 of 2 Repositories read `web`", async () => {
+    const twins = structuredClone(status);
+    const [repository] = twins.repositories;
+    const main = repository?.worktrees[0];
+    if (repository === undefined || main === undefined) {
+      throw new Error("the recorded answer holds a Repository");
+    }
+    twins.repositories.push({
+      git_common_dir: "/p/work/globex/web/.git",
+      worktrees: [{ ...main, path: "/p/work/globex/web", jobs: [] }],
+    });
+    const rust = new Rust(answered(twins));
+    await open(rust);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^api/ })[0] as HTMLElement);
+
+    const panel = within(drawer());
+    expect(await panel.findByRole("heading", { name: "api" })).toBeInTheDocument();
+    expect(panel.getByText("Process service in web (/p/work/acme/web)")).toBeInTheDocument();
+  });
+
+  it("says under the name that it is a Process service, and in which Worktree", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
 

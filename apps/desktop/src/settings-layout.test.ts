@@ -60,6 +60,12 @@ describe("a switch of Settings", () => {
     expect(valueOf(".switch:checked::before", "translate")).toBe("14px 0");
   });
 
+  it("takes a click around its track too, and gives way under it", () => {
+    expect(valueOf(".switch::after", "position")).toBe("absolute");
+    expect(valueOf(".switch::after", "inset")).toBe("-10px -8px");
+    expect(valueOf(".switch:active", "scale")).toBe("0.96");
+  });
+
   it("moves in 160 ms, and not at all under reduced motion", () => {
     expect(valueOf(".switch::before", "transition")).toBe("translate 160ms ease");
     expect(css).toMatch(

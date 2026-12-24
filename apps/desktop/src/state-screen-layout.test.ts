@@ -52,6 +52,14 @@ describe("the state screen layout", () => {
     expect(small).toMatch(/height:\s*48px\s*;/);
   });
 
+  it("centres the empty Overview in the height its pane leaves", () => {
+    const section = declarations(".center > section:has(> .overview-empty)");
+    expect(section).toMatch(/display:\s*flex\s*;/);
+    expect(section).toMatch(/flex-direction:\s*column\s*;/);
+    expect(section).toMatch(/min-height:\s*100%\s*;/);
+    expect(css).toMatch(/\.state-column\.overview-empty \{\s*margin-block:\s*auto;/);
+  });
+
   it("greys the last state while the Daemon does not answer, but never under a sheet", () => {
     // A filter would pull the fixed sheet of a screen into the pane, so a pane holding one is left as it is.
     const greyed = declarations(

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { FactIcon, type FactIconName } from "./FactIcon";
 import { basename, worktreeTooltip } from "./labels";
@@ -7,6 +7,11 @@ import { RemovedMark } from "./Rows";
 import { openWorktree, type OpenWith } from "./settings";
 import { TitleBar } from "./TitleBar";
 import { useOpening } from "./useOpening";
+
+/** The width of a character of the monospace face of the facts, of the icon with its gap, and the most a path keeps. */
+const MONO_ADVANCE = 7.3;
+const ICON = 17;
+const LONGEST_FLOOR = 320;
 
 /**
  * One fact of the header. An icon stands for its name, which a screen reader still reads. A `path` cut short loses its
@@ -72,6 +77,11 @@ export function WorktreeHeader({
     run(openWorktree(worktree.path, target));
   };
   const branch = worktree.branch ?? "";
+  // The room the path keeps: its folder and the ellipsis before it, after the icon. A longer folder is cut as well.
+  const pathFloor = Math.min(
+    ICON + Math.ceil((basename(worktree.path).length + 1) * MONO_ADVANCE),
+    LONGEST_FLOOR,
+  );
   return (
     <>
       <TitleBar
@@ -86,9 +96,15 @@ export function WorktreeHeader({
           </>
         }
         facts={
-          <dl className="worktree-facts">
-            {/* A detached HEAD has no branch: its name is written, since an icon beside "none" says nothing. */}
-            {branch === "" ? (
+          <dl
+            className="worktree-facts"
+            style={{ "--path-floor": `${String(pathFloor)}px` } as CSSProperties}
+          >
+            {/*
+              The Daemon sends no branch for a Worktree git no longer lists, so there is nothing to say of one. A
+              detached HEAD has none either: its name is written, since an icon beside "none" says nothing.
+            */}
+            {branch === "" && !worktree.listed ? null : branch === "" ? (
               <Fact name="Branch" value="none" />
             ) : (
               <Fact name="Branch" icon="branch" value={branch} />

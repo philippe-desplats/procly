@@ -73,7 +73,6 @@
           "path": "/p/work/acme/web-old",
           "slug": "web_old",
           "main": false,
-          "branch": "web-old",
           "listed": false,
           "services": [
             {

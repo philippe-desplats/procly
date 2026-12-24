@@ -4,6 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./App";
+import { APP_VERSION } from "./app-version";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
@@ -86,7 +87,14 @@ function app(
           return options.saving?.();
         case "doctor":
           // The Worktree screen asks for its checks when it opens, which these tests do not look at.
-          return { schema_version: 1, result: "healthy", checks: [], prompt: null, agent: null };
+          return {
+            schema_version: 1,
+            result: "healthy",
+            checks: [],
+            prompt: null,
+            agent: null,
+            daemon_version: null,
+          };
         case "open_worktree":
         case "reveal_worktree":
           return options.opening?.(command, args);
@@ -342,6 +350,22 @@ describe("the General section of Settings", () => {
     expect(screen.getByRole("switch", { name: "Open at login" })).not.toBeChecked();
   });
 
+  it("draws an icon on each setting, and the releases under the groups", async () => {
+    app();
+    render(<App store={createDaemonStore()} />);
+
+    await openSettings();
+
+    const section = await screen.findByRole("region", { name: "Settings" });
+    await within(section).findByRole("switch", { name: "Open at login" });
+    expect(
+      [...section.querySelectorAll(".settings-icon svg")].map((icon) => icon.getAttribute("data-icon")),
+    ).toEqual(["dock", "power", "bell", "code", "terminal"]);
+    // Doctor named no release of the Daemon, so only the one of the app is written.
+    expect(section.querySelector(".settings-foot")).toHaveTextContent(`Procly ${APP_VERSION}`);
+    expect(section.querySelector(".settings-foot")).not.toHaveTextContent("Daemon");
+  });
+
   it("says under the Dock switch where Procly stays once the window is closed", async () => {
     app();
     render(<App store={createDaemonStore()} />);
@@ -513,7 +537,9 @@ describe("the Notifications section of Settings", () => {
     render(<App store={createDaemonStore()} />);
     await openSettings();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open notification settings" }));
+    const open = await screen.findByRole("button", { name: "Open notification settings" });
+    expect(open.querySelector(".fact-icon")).toHaveAttribute("data-icon", "external");
+    fireEvent.click(open);
 
     await waitFor(() => {
       expect(calls.filter((call) => call.command === "open_notification_settings")).toHaveLength(1);

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Checks, counted, StatusGlyph, type ShowAction } from "./CheckList";
+import { FactIcon } from "./FactIcon";
 import {
   checksWithoutDaemon,
   machineChecks,
@@ -79,7 +80,7 @@ export function DoctorScreen({
       : null;
   };
   return (
-    <section aria-label="Doctor">
+    <section aria-label="Doctor" className="doctor">
       <TitleBar
         title="Doctor"
         under={
@@ -113,7 +114,10 @@ function AgentPrompt({ prompt }: { prompt: string }) {
         }}
       />
       <div className="agent-head">
-        <h3 className="subtitle">Hand it to your agent</h3>
+        <h3 className="subtitle">
+          <FactIcon icon="agent" />
+          Hand it to your agent
+        </h3>
         <button
           type="button"
           className="button"

@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
-import { basename, repositoryLabel, worktreeLabel } from "./labels";
+import { basename, worktreeName } from "./labels";
 import { failureKey, sameFailure } from "./needs-you";
 import type { StatusReport } from "./protocol/StatusReport";
 import { resolve, sameSelection, targetOfLine, type Selected, type Selection } from "./selection";
@@ -75,14 +75,15 @@ export function useOutputTabs(
     const unseen = (answer?.needsYou ?? []).filter((line) => failureKey(line) !== null).map(targetOfLine);
     return withTails(
       toldApart(
-        report,
         tabs.flatMap((tab) => {
           const item = resolve(tab.selection, report);
           if (item === null) {
             return [];
           }
           const failed = unseen.some((target) => sameSelection(target, tab.selection));
-          return [{ ...tab, item, unseen: failed, name: nameOf(item), where: whereOf(item), tail: "" }];
+          return [
+            { ...tab, item, unseen: failed, name: nameOf(item), where: whereOf(report, item), tail: "" },
+          ];
         }),
       ),
     );
@@ -116,16 +117,11 @@ function directoryOf(item: Selected): string {
   return item.kind === "job" ? item.job.cwd : "";
 }
 
-function whereOf(item: Selected): string {
-  return item.worktree === null ? basename(directoryOf(item)) : worktreeLabel(item.worktree);
-}
-
-/** The Repository of a Worktree, nothing for a directory outside them. */
-function repositoryOf(report: StatusReport, directory: string): string | null {
-  const repository = report.repositories.find((candidate) =>
-    candidate.worktrees.some((worktree) => worktree.path === directory),
+function whereOf(report: StatusReport, item: Selected): string {
+  const directory = directoryOf(item);
+  return (
+    (item.worktree === null ? null : worktreeName(report.repositories, directory)) ?? basename(directory)
   );
-  return repository === undefined ? null : repositoryLabel(repository.git_common_dir);
 }
 
 /** How long a word 2 places start with can be and still stay whole in the end that is kept. */
@@ -141,7 +137,7 @@ function shared(a: string, b: string): number {
 }
 
 /**
- * A tab is too narrow for 2 long branches, and those of one Repository often start alike: each tab of a name that
+ * A tab is too narrow for 2 long folders, and those of one Repository often start alike: each tab of a name that
  * another one has keeps the end of its `where`, from the word where it parts from the one it shares the most with.
  */
 function withTails(tabs: OutputTab[]): OutputTab[] {
@@ -157,24 +153,21 @@ function withTails(tabs: OutputTab[]): OutputTab[] {
 }
 
 /**
- * 2 tabs that would read the same while they run in 2 directories add the name of their Repository, such as the `main`
- * Worktree of 2 of them, and their directory when that does not tell them apart either.
+ * 2 Worktrees are never named alike. What may still read the same is a Job outside Repositories, which adds its whole
+ * directory when another item of its name runs in a folder of the same name.
  */
-function toldApart(report: StatusReport, tabs: OutputTab[]): OutputTab[] {
+function toldApart(tabs: OutputTab[]): OutputTab[] {
   return tabs.map((tab) => {
-    const directory = directoryOf(tab.item);
-    const twins = tabs.filter(
-      (other) =>
-        other.name === tab.name && other.where === tab.where && directoryOf(other.item) !== directory,
-    );
-    if (twins.length === 0) {
+    if (tab.item.worktree !== null) {
       return tab;
     }
-    const repository = repositoryOf(report, directory);
-    const shared = twins.some((other) => repositoryOf(report, directoryOf(other.item)) === repository);
-    return {
-      ...tab,
-      where: `${tab.where} (${repository === null || shared ? directory : repository})`,
-    };
+    const directory = directoryOf(tab.item);
+    const twin = tabs.some(
+      (other) =>
+        other.name === tab.name &&
+        basename(directoryOf(other.item)) === basename(directory) &&
+        directoryOf(other.item) !== directory,
+    );
+    return twin ? { ...tab, where: `${tab.where} (${directory})` } : tab;
   });
 }

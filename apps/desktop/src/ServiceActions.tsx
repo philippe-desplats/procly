@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
-import { basename } from "./labels";
 import { useMenuChoice } from "./menu";
 import { PrimaryAction } from "./PrimaryAction";
 import { commandIn, restartService, stopService } from "./services";
@@ -68,7 +67,7 @@ export function ServiceActions({
   const { busy, error, run } = useServiceAction(onChanged, onRefused);
   const copy = useCopy();
   const command = commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
-  const target = { name, where: basename(cwd) };
+  const target = { name, where: cwd };
   const restart = (): void => {
     run(restartService(name, cwd));
   };

@@ -218,12 +218,13 @@ describe("the title line of a screen", () => {
     expect(value(controls, "flex-wrap")).toBe("nowrap");
   });
 
-  it("never wraps the facts beside a filter, and cuts the path alone", () => {
+  it("never wraps the facts beside a filter, and cuts the slug and the start of the path", () => {
     const facts = declarations(".title-bar.filterable .worktree-facts");
     expect(value(facts, "display")).toBe("grid");
-    // The branch and the slug ask for their words, the path for as little as its icon and a few characters.
+    // The branch asks for its words, the path for the room of its folder, which the header says, and the slug, which
+    // the folder gives, for as little as a few characters.
     expect(value(facts, "grid-template-columns")).toBe(
-      `max-content minmax(${String(MEASURED.cutPath)}px, max-content) max-content`,
+      `max-content minmax(var(--path-floor, ${String(MEASURED.cutPath)}px), max-content) minmax(40px, max-content)`,
     );
     expect(value(facts, "width")).toBe("auto");
     expect(value(facts, "min-width")).toBe("0");
