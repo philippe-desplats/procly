@@ -2173,22 +2173,30 @@ body {
 
 .state-screen {
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
   height: 100%;
   padding: 56px 20px 20px;
   overflow: auto;
   background: var(--panel);
 }
 
-/* The explanation sits in a narrow column at the top, under the traffic lights, as it does in the mockup. */
+/* The explanation sits in a column in the middle of the window, as it does in the mockup. */
 .state-column {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  max-width: 480px;
+  width: 100%;
+  max-width: 540px;
   margin: 0 auto;
   padding: 30px;
   text-align: center;
+}
+
+.state-column > .title {
+  font-size: 20px;
 }
 
 .state-column > :not(.overlay) {
@@ -2202,9 +2210,61 @@ body {
 }
 
 .state-column > .brand-mark {
-  width: 22px;
-  height: 22px;
+  width: 60px;
+  height: 60px;
   flex: none;
+}
+
+/* The empty Overview is a quieter screen than the ones of a Daemon that cannot be used. */
+.state-column.overview-empty {
+  gap: 10px;
+  max-width: 520px;
+}
+
+.state-column.overview-empty > .brand-mark {
+  width: 48px;
+  height: 48px;
+}
+
+.state-column.overview-empty > .title {
+  font-size: 15px;
+}
+
+.state-column.overview-empty > .muted {
+  font-size: 12.5px;
+}
+
+.state-column.overview-empty > .copybox {
+  max-width: 380px;
+  margin-top: 6px;
+}
+
+/* The one action of a state screen, larger than a button of the panes. */
+.state-column > p > .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  font-weight: 600;
+}
+
+/* "↵" beside the action Enter runs. The empty alternative text keeps it out of the accessible name. */
+.button.enter-hint::after {
+  content: "↵";
+  content: "↵" / "";
+  font-weight: 400;
+}
+
+.button.brand[aria-busy="true"] {
+  opacity: 1;
+}
+
+/* Why the Daemon failed: the cross in red, the words as any text. */
+.state-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 .state-column .copybox,
@@ -2218,6 +2278,12 @@ body {
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.state-warning .glyph {
+  margin-right: 8px;
+  color: var(--warn);
 }
 
 .state-warning p {
@@ -2230,8 +2296,33 @@ body {
 
 /* The checks that run without the Daemon are a list to read, so they get a block wider than the column. */
 .state-screen > section {
-  max-width: 620px;
+  width: 100%;
+  max-width: 540px;
   margin: 6px auto 0;
+}
+
+/* The banner of a Daemon that stopped answering, over the last state, which is greyed under it. */
+.outage-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 8px 4px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fail) 6%, var(--panel));
+}
+
+.outage-banner p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.workspace.stale > .center:not(:has([role="dialog"])),
+.workspace.stale > .drawer {
+  opacity: 0.55;
+  filter: saturate(0.35);
 }
 
 .brand-ink {
