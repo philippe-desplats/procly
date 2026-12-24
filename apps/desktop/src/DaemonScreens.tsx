@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
@@ -6,6 +6,7 @@ import { CopyBox } from "./CopyBox";
 import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
 import { useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
+import { GlyphMark } from "./Glyph";
 import { DaemonLine, daemonVersionOf } from "./SidebarFooter";
 
 /** The command that has a session manager keep the Daemon running, which the developer runs in a terminal. */
@@ -21,7 +22,13 @@ const UPDATE_APP = "brew upgrade --cask procly";
 function useAction(run: () => Promise<void>): { start: () => void; pending: boolean; error: string | null } {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A ref, since 2 presses may come before the disabled button is drawn.
+  const running = useRef(false);
   const start = (): void => {
+    if (running.current) {
+      return;
+    }
+    running.current = true;
     setPending(true);
     setError(null);
     run()
@@ -29,6 +36,7 @@ function useAction(run: () => Promise<void>): { start: () => void; pending: bool
         setError(failureMessage(reason));
       })
       .finally(() => {
+        running.current = false;
         setPending(false);
       });
   };
@@ -72,7 +80,14 @@ export function DaemonStateScreen({
     case "protocol-mismatch":
       return <DaemonOfAnotherVersion daemon={snapshot.daemon} app={snapshot.app} store={store} />;
     case "failure":
-      return <DaemonDidNotAnswer message={snapshot.message} doctor={doctor} lastAnswer={lastAnswer} />;
+      return (
+        <DaemonDidNotAnswer
+          message={snapshot.message}
+          store={store}
+          doctor={doctor}
+          lastAnswer={lastAnswer}
+        />
+      );
     default: {
       const unhandled: never = snapshot;
       throw new Error(`unhandled snapshot: ${JSON.stringify(unhandled)}`);
@@ -109,52 +124,121 @@ function StateScreen({
   );
 }
 
+/** Why the Daemon failed, marked as a failure. */
+function FailureLine({ message, role }: { message: string; role?: "alert" }) {
+  return (
+    <p className="state-error tone-fail" role={role}>
+      <GlyphMark glyph="failure" />
+      <span>{message}</span>
+    </p>
+  );
+}
+
 /**
- * The Daemon gave an error or an answer this app cannot read. The poller keeps asking, and the window recovers on the
- * next Status. The line of the Daemon keeps the time of the last Status that answered, without the glyph that says it
- * answers.
+ * The Daemon gave an error or an answer this app cannot read, for longer than a short outage or since the window
+ * opened. The poller keeps asking, and the window recovers on the next Status. The line of the Daemon keeps the time of
+ * the last Status that answered, without the glyph that says it answers.
  */
 function DaemonDidNotAnswer({
   message,
+  store,
   doctor,
   lastAnswer,
 }: {
   message: string;
+  store: DaemonStore;
   doctor: DoctorStore;
   lastAnswer: number | null;
 }) {
   const version = daemonVersionOf(useDoctor(doctor, null));
   return (
     <StateScreen title="The Daemon did not answer">
-      <p className="muted">{message}</p>
+      <p className="muted">
+        Its Services may still run, Procly cannot see them until it answers. This window keeps asking.
+      </p>
+      <FailureLine message={message} />
       {lastAnswer === null ? null : <DaemonLine version={version} updatedAt={lastAnswer} answering={false} />}
+      <p>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            void store.refresh();
+          }}
+        >
+          Try Again
+        </button>
+      </p>
     </StateScreen>
   );
 }
 
 /**
- * No Daemon answers. The app never starts one on its own: the developer does, with the button, and the window
- * recovers on the next answer of the poller. Beside the button, the checks of the installation that run without a
+ * Runs `act` on an Enter that no control takes, which is where the focus is once the developer clicked the screen
+ * beside its buttons. A focused button answers Enter by itself. A held key and a key with a modifier do nothing.
+ */
+function useEnterOnNothing(act: () => void): void {
+  useEffect(() => {
+    const press = (event: KeyboardEvent): void => {
+      const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+      if (event.key !== "Enter" || event.repeat || modified || event.target !== document.body) {
+        return;
+      }
+      event.preventDefault();
+      act();
+    };
+    window.addEventListener("keydown", press);
+    return () => {
+      window.removeEventListener("keydown", press);
+    };
+  });
+}
+
+/**
+ * No Daemon answers. The app never starts one on its own: the developer does, with the button or Enter, and the window
+ * recovers on the next answer of the poller. Under the button, the checks of the installation that run without a
  * Daemon, which doctor ran when the app entered this state.
  */
 function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: DoctorStore }) {
   const start = useAction(() => store.startDaemon());
+  const button = useRef<HTMLButtonElement>(null);
+  // The button takes the focus when the screen opens, and again once a start ended, since it was disabled meanwhile.
+  useEffect(() => {
+    if (!start.pending) {
+      button.current?.focus();
+    }
+  }, [start.pending]);
+  useEnterOnNothing(start.start);
+  const failed = start.error !== null && !start.pending;
   return (
-    <StateScreen title="The Daemon is not running" below={<ChecksWithoutDaemon store={doctor} />}>
+    <StateScreen
+      title={failed ? "The Daemon did not start" : "The Daemon is not running"}
+      below={<ChecksWithoutDaemon store={doctor} />}
+    >
       <p className="muted">
         Procly shows nothing until it runs. Starting it takes back the Services a previous Daemon left
         running. This window updates by itself once the Daemon runs, also when you start it from a terminal.
       </p>
+      {start.error === null ? null : <FailureLine message={start.error} role="alert" />}
       <p>
-        <button type="button" className="button brand" disabled={start.pending} onClick={start.start}>
-          Start the Daemon
+        <button
+          ref={button}
+          type="button"
+          className="button brand enter-hint"
+          disabled={start.pending}
+          aria-busy={start.pending || undefined}
+          onClick={start.start}
+        >
+          {start.pending ? (
+            <>
+              <GlyphMark glyph="busy" />
+              Starting…
+            </>
+          ) : (
+            "Start the Daemon"
+          )}
         </button>
       </p>
-      {start.error === null ? null : (
-        <p role="alert" className="error">
-          {start.error}
-        </p>
-      )}
       <p className="caption">To start it with your session instead</p>
       <CopyBox text={INSTALL_UNIT} />
     </StateScreen>
@@ -184,16 +268,17 @@ function DaemonOfAnotherVersion({ daemon, app, store }: { daemon: number; app: n
           <p className="muted">{differentProtocols(daemon, app)}</p>
           <div className="state-warning">
             <p>
+              <GlyphMark glyph="warning" />
               <b>Restarting it stops every Service and Job of every Repository.</b>
             </p>
             <p className="muted">
-              {`They come back once your agents or you run procly up again. The new Daemon runs ${APP_VERSION}, the release this app ships.`}
+              {`Services come back once your agents or you run procly up again. Jobs do not come back. The new Daemon runs ${APP_VERSION}, the release this app ships.`}
             </p>
           </div>
           <p>
             <button
               type="button"
-              className="button"
+              className="button danger"
               onClick={() => {
                 setConfirming(true);
               }}
@@ -245,7 +330,8 @@ function RestartSheet({ store, onCancel }: { store: DaemonStore; onCancel: () =>
           Restart the Daemon?
         </h2>
         <p>This stops the Daemon, then starts the one this app embeds.</p>
-        <p className="loss">Every running Service will stop, in every Worktree.</p>
+        <p className="loss">Every Service and Job stops, in every Worktree.</p>
+        <p>Services come back once your agents or you run procly up again. Jobs do not come back.</p>
         <p className="caption">The same, from a terminal:</p>
         <CopyBox text={STOP_DAEMON} />
         {restart.error === null ? null : (
@@ -255,7 +341,7 @@ function RestartSheet({ store, onCancel }: { store: DaemonStore; onCancel: () =>
         )}
         {restart.pending ? <p className="caption">Restarting…</p> : null}
         <div className="actions">
-          <button type="button" className="button" disabled={restart.pending} onClick={restart.start}>
+          <button type="button" className="button danger" disabled={restart.pending} onClick={restart.start}>
             Restart the Daemon
           </button>
           {/* Cancel sits on the right and takes the focus, so that Enter never restarts by reflex. */}
