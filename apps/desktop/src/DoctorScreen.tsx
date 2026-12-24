@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
-import { Checks, type ShowAction } from "./CheckList";
-import { CopyBox } from "./CopyBox";
+import { Checks, counted, StatusGlyph, type ShowAction } from "./CheckList";
 import {
   checksWithoutDaemon,
   machineChecks,
@@ -9,24 +8,35 @@ import {
   useDoctor,
   useDoctorOpen,
   worktreeChecks,
-  type DoctorDocument,
   type DoctorState,
   type DoctorStore,
 } from "./doctor";
 import type { Check } from "./protocol/Check";
+import type { CheckStatus } from "./protocol/CheckStatus";
 import { formatMinute, formatMoment } from "./time";
 import { TitleBar } from "./TitleBar";
 
-/** How many checks failed and how many only warn, in a line. */
-function summary(document: DoctorDocument): string {
-  const count = (status: string): number => document.checks.filter((check) => check.status === status).length;
+/**
+ * How many of the listed checks failed and how many only warn, in a line, with the glyph of the worst of them and how many
+ * checks there are.
+ */
+function Summary({ checks }: { checks: Check[] }) {
+  const count = (status: CheckStatus): number => checks.filter((check) => check.status === status).length;
   const failed = count("failed");
   const warnings = count("warning");
-  if (failed === 0 && warnings === 0) {
-    return "Every check passed.";
-  }
-  const problems = failed === 1 ? "1 check failed" : `${failed} checks failed`;
-  return warnings === 0 ? problems : `${problems}, ${warnings === 1 ? "1 warning" : `${warnings} warnings`}`;
+  const parts = [
+    ...(failed > 0 ? [`${counted(failed, "check")} failed`] : []),
+    ...(warnings > 0 ? [counted(warnings, "warning")] : []),
+  ];
+  return (
+    <div className="doctor-summary">
+      <StatusGlyph status={failed > 0 ? "failed" : warnings > 0 ? "warning" : "passed"} />
+      <span className="doctor-summary-text">
+        {parts.length === 0 ? "No problem found" : parts.join(", ")}
+      </span>
+      <span className="doctor-summary-count">{`${counted(checks.length, "check")} in all`}</span>
+    </div>
+  );
 }
 
 /**
@@ -78,12 +88,12 @@ export function DoctorScreen({
         {controls}
       </TitleBar>
       {banner}
-      {document === null ? null : <p className="caption">{summary(document)}</p>}
+      {document === null ? null : <Summary checks={machineChecks(document.checks)} />}
       <Checks state={state} pick={machineChecks} fold show={show} />
+      {document === null || document.prompt === null ? null : <AgentPrompt prompt={document.prompt} />}
       <p className="doctor-foot">
         The checks of a Worktree (configuration, Guard, Worktrunk hooks) are in its view.
       </p>
-      {document === null || document.prompt === null ? null : <AgentPrompt prompt={document.prompt} />}
     </section>
   );
 }
@@ -91,10 +101,24 @@ export function DoctorScreen({
 /** What doctor would hand to a coding agent for the failed checks, to paste into the developer's own. */
 function AgentPrompt({ prompt }: { prompt: string }) {
   return (
-    <div role="group" aria-label="Prompt for your agent" className="prompt">
-      <h3 className="subtitle">Hand it to your agent</h3>
+    <div role="group" aria-label="Prompt for your agent" className="agent">
+      <div className="agent-head">
+        <h3 className="subtitle">Hand it to your agent</h3>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            void navigator.clipboard.writeText(prompt);
+          }}
+        >
+          Copy the prompt
+        </button>
+      </div>
       <p className="caption">Paste this prompt into your own coding agent to have it fix the problems.</p>
-      <CopyBox text={prompt} />
+      {/* A long prompt scrolls in its box, which takes the focus so that the keyboard can scroll it too. */}
+      <pre className="agent-prompt mono" role="group" tabIndex={0} aria-label="Prompt">
+        {prompt}
+      </pre>
     </div>
   );
 }

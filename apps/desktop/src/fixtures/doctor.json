@@ -2,7 +2,12 @@
   "schema_version": 1,
   "result": "problems",
   "checks": [
-    { "name": "docker_compose", "status": "passed", "message": "docker compose 2.29.1", "fix": null },
+    {
+      "name": "docker_compose",
+      "status": "passed",
+      "message": "docker compose 2.29.1",
+      "fix": null
+    },
     {
       "name": "daemon",
       "status": "passed",
@@ -12,7 +17,7 @@
     {
       "name": "session_unit",
       "status": "warning",
-      "message": "the Session unit /home/me/.config/systemd/user/procly.service is not installed, the Daemon does not start with your session",
+      "message": "the Session unit /home/me/Library/LaunchAgents/io.github.philippe-desplats.procly.plist is not installed, the Daemon does not start with your session",
       "fix": "procly unit install"
     },
     {
@@ -24,22 +29,56 @@
     {
       "name": "configuration",
       "status": "skipped",
-      "message": "/ is in no git Repository",
+      "message": "this directory is in no git Repository",
       "fix": null
     },
-    { "name": "guard", "status": "skipped", "message": "/ is in no git Repository", "fix": null },
-    { "name": "portless", "status": "skipped", "message": "/ is in no git Repository", "fix": null },
+    {
+      "name": "compose_file",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "rules",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard_codex",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard_cursor",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "portless",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
     {
       "name": "worktrunk_hooks",
       "status": "skipped",
-      "message": "/ is in no git Repository",
+      "message": "this directory is in no git Repository",
       "fix": null
     },
     {
       "name": "leased_ports",
       "status": "failed",
-      "message": "lease web.http port 24081 of /p/work/acme/web-fix is held by process 4812 node, which Procly did not start\nservice web of /p/work/acme/web-fix listens on port 10189 instead of its Lease, port 24000 (Port mismatch)",
-      "fix": "kill 4812\ncd /p/work/acme/web-fix && procly env web"
+      "message": "service api of /p/work/acme/web-fix listened on port 10189 instead of its Lease, port 24000 (Port mismatch)\nlease web.http port 24081 of /p/work/acme/web-fix is held by process 4812 node, which Procly did not start",
+      "fix": "cd /p/work/acme/web-fix && procly env api\nkill 4812"
     },
     {
       "name": "orphans",
@@ -50,11 +89,11 @@
     {
       "name": "portless_aliases",
       "status": "failed",
-      "message": "the Portless alias web.acme outlived its Lease\nthe Portless alias api.acme outlived its Lease",
-      "fix": "portless alias --remove web.acme\nportless alias --remove api.acme"
+      "message": "the Portless alias acme.web points to port 24005, which no Lease holds\nthe Portless alias acme.api points to port 24007, which no Lease holds",
+      "fix": "portless alias --remove acme.web\nportless alias --remove acme.api"
     }
   ],
-  "prompt": "`procly doctor` checked this machine and found 3 problems listed below. Fix them in the order listed.\n\n1. leased_ports: lease web.http port 24081 is held by process 4812 node\n   Commands:\n   - kill 4812\n\n2. orphans: 3 Orphans left by removed Worktrees\n   Commands:\n   - procly gc\n",
+  "prompt": "`procly doctor` checked this machine and found 3 problems listed below. Fix them in the order listed. For each problem, run the commands under it, one after the other, then say what you did. A command may only diagnose its problem instead of fixing it: then explain what it found. Run no other command and change nothing else, unless the lines under a problem ask you to. Do not start a Procly Daemon yourself. A problem with no command is one no command fixes: explain what is wrong and what you would do, and change nothing.\n\n1. leased_ports: service api of /p/work/acme/web-fix listened on port 10189 instead of its Lease, port 24000 (Port mismatch)\n   lease web.http port 24081 of /p/work/acme/web-fix is held by process 4812 node, which Procly did not start\n   Commands:\n   - cd /p/work/acme/web-fix && procly env api\n   Port 24081 is held by process 4812 node, which Procly did not start and never stops. Find out whether one of your own sessions started it, for example a dev server or a container you ran. To look, you may run:\n   - ps -o pid,ppid,command -p 4812\n   If you started it, stop it the way you started it, for example end that command in your own terminal session, then say what you stopped.\n   If you did not start it, or you cannot tell, leave it running and tell the developer it holds port 24081.\n\n2. orphans: 3 Orphans left by removed Worktrees\n   Commands:\n   - procly gc\n\n3. portless_aliases: the Portless alias acme.web points to port 24005, which no Lease holds\n   the Portless alias acme.api points to port 24007, which no Lease holds\n   Commands:\n   - portless alias --remove acme.web\n   - portless alias --remove acme.api\n",
   "agent": null,
   "daemon_version": "0.5.0"
 }
