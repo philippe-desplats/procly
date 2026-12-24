@@ -8,6 +8,29 @@ import type { MenuChoice } from "./protocol/MenuChoice";
 import { commandIn, restartService, stopService } from "./services";
 
 /**
+ * Runs the actions of one item on the Daemon: whether one is under way, why the last one failed, and `run`. Every action
+ * ends in `onChanged`, since the Daemon may have changed whatever the answer says, and `onRefused` hears of a failure.
+ */
+export function useServiceAction(onChanged: () => void, onRefused: () => void = () => undefined) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: Promise<void>): void => {
+    setBusy(true);
+    setError(null);
+    action
+      .catch((reason: unknown) => {
+        setError(failureMessage(reason));
+        onRefused();
+      })
+      .finally(() => {
+        setBusy(false);
+        onChanged();
+      });
+  };
+  return { busy, error, run };
+}
+
+/**
  * Stop and Restart of one Service, or a command to copy when the app cannot restart it. A failure stays under the
  * buttons, and every action ends in a refresh, since the Daemon may have changed whatever the answer says. `children`
  * are the other buttons of the item, drawn before these.
@@ -35,22 +58,7 @@ export function ServiceActions({
   onRefused: () => void;
   children?: ReactNode;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function run(action: Promise<void>): void {
-    setBusy(true);
-    setError(null);
-    action
-      .catch((reason: unknown) => {
-        setError(failureMessage(reason));
-        onRefused();
-      })
-      .finally(() => {
-        setBusy(false);
-        onChanged();
-      });
-  }
+  const { busy, error, run } = useServiceAction(onChanged, onRefused);
 
   // Restart and Stop of the menu bar act on the selection, which is this Service, as these buttons do.
   useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {

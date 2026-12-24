@@ -1,7 +1,7 @@
 import { expect } from "@wdio/globals";
 
 import { procly, stopDaemon, writeScene, type Scene } from "../environment";
-import { OVERVIEW, showingText } from "../window";
+import { showingTile } from "../window";
 
 describe("a Service started with the CLI", () => {
   let scene: Scene;
@@ -14,10 +14,10 @@ describe("a Service started with the CLI", () => {
     await stopDaemon();
   });
 
-  it("appears on the Overview with its port", async () => {
+  it("appears on the Overview as a tile of its Worktree, with its port and its state", async () => {
     const up = await procly(["up", "--json", scene.service], scene.path);
     expect(up.code).toBe(0);
 
-    await showingText(OVERVIEW, [scene.service, String(scene.port)]);
+    await showingTile(scene.folder, [scene.service, String(scene.port), "healthy"]);
   });
 });

@@ -145,6 +145,8 @@ body {
 .center {
   flex: 1 1 0;
   min-height: 0;
+  /* A tile the arrow keys scroll to stays clear of the title bar that sticks over the top. */
+  scroll-padding-top: 60px;
   background: var(--panel);
 }
 
@@ -840,9 +842,345 @@ body {
   white-space: nowrap;
 }
 
-/* The Services of the Overview, under the section Needs you pins on top. */
-.services {
-  margin-top: 4px;
+/* The title bar of the Overview counts what the answer holds after its title, and cuts the counts before anything else. */
+.overview-bar .title-block {
+  flex: 1 1 0;
+  min-width: 80px;
+}
+
+.overview-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* "Needs you", pinned on top: a list of one line per item in a card, its count beside its title. */
+.needs-you .list {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.needs-title {
+  margin: 0;
+  font-size: inherit;
+}
+
+.needs-count {
+  padding: 0 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  color: var(--fail);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  color: var(--muted);
+}
+
+.needs-empty .state-glyph {
+  color: var(--ok);
+}
+
+/* What separates the Seen failures from the lines that are counted. */
+.needs-divider {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: var(--size-small);
+  font-weight: 600;
+}
+
+/* A line: its item on the left, which picks it, and what fixes it on the right. A refusal takes a row of its own. */
+.item.needs-line,
+.item.needs-line:has(> .item-select) {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0;
+  padding: 4px 8px 4px 14px;
+  border-radius: 0;
+}
+
+.needs-line:last-child {
+  border-bottom: 0;
+}
+
+.needs-line .item-select {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* A long command gives way before the Worktree does, as in the bar of the drawer. It shrinks so much faster that the
+   Worktree loses no pixel to it, which would draw an ellipsis, and only gives way once the command cannot. */
+.needs-line .item-main {
+  flex: 0 10000 auto;
+}
+
+.needs-line .item-main .item-name {
+  font-weight: 600;
+}
+
+.needs-line .item-where {
+  flex: 0 1 auto;
+}
+
+.needs-line .item-ports {
+  min-width: 0;
+}
+
+.needs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.needs-actions .button {
+  flex: none;
+  padding: 2px 8px;
+  font-size: var(--size-small);
+}
+
+.needs-actions .error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--size-small);
+}
+
+/* A Seen line is set apart in the muted greys, which keep 4.5:1, never faded. */
+.needs-line[data-seen="true"] .item-name,
+.needs-line[data-seen="true"] .item-ports,
+.needs-line[data-seen="true"] .item-end > * {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.needs-line[data-seen="true"] .item-where {
+  color: var(--faint);
+  opacity: 1;
+}
+
+/* The tiles, a group for each Worktree: its folder, its branch and what it holds, then its items in a grid. */
+.tile-group {
+  margin-top: 16px;
+}
+
+.tile-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.tile-group-name {
+  flex: none;
+  margin: 0;
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.tile-group-branch {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-group-counts {
+  flex: none;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  gap: 8px;
+}
+
+/* A tile, which its button fills. Its port pills are buttons of their own, laid over the end of its first line. */
+.tile {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.tile[data-failed="true"] {
+  background:
+    linear-gradient(
+      color-mix(in srgb, var(--fail) 6%, transparent),
+      color-mix(in srgb, var(--fail) 6%, transparent)
+    ),
+    var(--tile);
+}
+
+/* A selection tints the tile and draws its bar, the keyboard focus its ring: 2 states, 2 looks. */
+.tile[data-selected="true"] {
+  background: linear-gradient(var(--selected), var(--selected)), var(--tile);
+}
+
+.tile[data-failed="true"][data-selected="true"] {
+  background:
+    linear-gradient(var(--selected), var(--selected)),
+    linear-gradient(
+      color-mix(in srgb, var(--fail) 6%, transparent),
+      color-mix(in srgb, var(--fail) 6%, transparent)
+    ),
+    var(--tile);
+}
+
+.tile[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
+}
+
+.tile-select {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 9px 11px 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.tile-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  /* The room of the port pills. */
+  padding-right: calc(var(--ports, 0) * 54px);
+}
+
+.tile-name,
+.tile-kind,
+.tile-meta,
+.tile-fact {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-name {
+  min-width: 0;
+  font-weight: 600;
+}
+
+.tile-ports {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+}
+
+.tile-kind {
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.tile-kind .word {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tile-kind .word.tone-ok {
+  color: var(--ok);
+}
+
+.tile-kind .word.tone-warn {
+  color: var(--warn);
+}
+
+.tile-kind .word.tone-fail {
+  color: var(--fail);
+}
+
+.tile-facts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-meta {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.tile-fact {
+  flex: none;
+  max-width: 60%;
+  color: var(--faint);
+}
+
+/* On the tint of a failure the faint grey falls under 4.5:1, so it takes the muted one. */
+.tile[data-failed="true"] .tile-kind,
+.tile[data-failed="true"] .tile-fact {
+  color: var(--muted);
+}
+
+/* A Seen failure keeps its shape and its glyph, its name and its word turn muted grey. */
+.tile[data-seen="true"] .tile-name,
+.tile[data-seen="true"] .tile-kind .word {
+  color: var(--muted);
+}
+
+/* What the developer just did, under the title bar, over the middle of the center. */
+.toast-region {
+  position: fixed;
+  top: 60px;
+  left: calc(236px + (100% - 236px) / 2);
+  z-index: 3;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--tile);
+  box-shadow: 0 8px 24px -10px rgb(0 0 0 / 35%);
+  white-space: nowrap;
 }
 
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
