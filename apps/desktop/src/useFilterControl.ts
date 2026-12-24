@@ -15,7 +15,7 @@ function isField(target: EventTarget | null): boolean {
 /**
  * The filter of the screen, and the keys that drive it: a letter typed on the list goes to its field, and Escape clears
  * it. `list` is the pane that holds the items. A screen with no field has no filter, so the keys do nothing there, nor
- * do they under a sheet, which owns them while it is open.
+ * do they under a sheet, which owns them while it is open. An open menu takes its Escape before the filter does.
  */
 export function useFilterControl(list: RefObject<HTMLElement | null>): FilterControl & { reset: () => void } {
   const [text, setText] = useState("");
@@ -61,6 +61,10 @@ export function useFilterControl(list: RefObject<HTMLElement | null>): FilterCon
       }
       const { key, target } = event;
       if (key === "Escape") {
+        // An open menu closes first, and leaves the filter the next Escape.
+        if (document.querySelector('[role="menu"]') !== null) {
+          return;
+        }
         if (target === input) {
           event.preventDefault();
           leave();

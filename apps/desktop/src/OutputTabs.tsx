@@ -215,9 +215,20 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
         setOpen(false);
       }
     };
+    // The open menu takes its Escape wherever the focus is, a sheet over it takes it first.
+    const escape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape" && document.querySelector('[role="dialog"]') === null) {
+        event.preventDefault();
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
     document.addEventListener("pointerdown", outside);
+    // In the capture phase, while a sheet that closes on this key is still there to be seen.
+    document.addEventListener("keydown", escape, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape, true);
     };
   }, [open]);
   const close = (): void => {
@@ -225,14 +236,6 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
     button.current?.focus();
   };
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape") {
-      // A filter that is on takes the Escape before anything closes, which leaves the menu the next one.
-      if (!event.defaultPrevented) {
-        event.preventDefault();
-        close();
-      }
-      return;
-    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
       return;
     }

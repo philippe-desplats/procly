@@ -843,24 +843,49 @@ describe("the tabs past the width of the bar", () => {
     expect(within(drawer()).queryByRole("menu")).toBeNull();
   });
 
-  it("leave the menu open on the Escape that clears a filter, and close it on the next one", async () => {
+  it.each([
+    ["on an entry of the menu", (): void => undefined],
+    // Tab leaves the menu open behind it, so the Escape has to reach it from anywhere.
+    [
+      "gone from it",
+      (): void => {
+        row("worker", "web").focus();
+      },
+    ],
+  ])("close the menu before a filter takes an Escape, with the focus %s", async (_, move) => {
     await open3();
     resize(46 + 138);
     const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
     fireEvent.change(field, { target: { value: "worker" } });
     fireEvent.click(more() as HTMLElement);
+    move();
     const escape = (): void => {
       fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
     };
 
     escape();
 
-    expect(field.value).toBe("");
-    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
+    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+    expect(field.value).toBe("worker");
 
     escape();
 
-    expect(within(drawer()).queryByRole("menu")).not.toBeInTheDocument();
+    expect(field.value).toBe("");
+  });
+
+  it("leave an Escape to a sheet opened over the menu, which stays for the next one", async () => {
+    await open3();
+    resize(46 + 138);
+    openMain();
+    fireEvent.click(more() as HTMLElement);
+    // A key that presses Release… opens the sheet with no press outside the menu.
+    fireEvent.click(center().getByRole("button", { name: "Release…" }));
+    const sheet = await screen.findByRole("dialog");
+
+    fireEvent.keyDown(within(sheet).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
   });
 
   it("mark +N while it holds an unseen failure", async () => {
