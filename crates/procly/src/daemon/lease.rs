@@ -480,6 +480,12 @@ impl Leases {
             .collect())
     }
 
+    /// Every Lease with its port, those of Pinned branches included, in the order of the document. Blocking: it reads
+    /// the document on the first request.
+    pub(super) fn all(&self) -> Result<Vec<(LeaseKey, u16)>, StoreError> {
+        self.with_table(|table| table.iter().map(|(key, granted)| (key.clone(), granted.port)).collect())
+    }
+
     /// What binds the Lease on `port` in the Repository `repository`, `None` when no Lease holds it. A port is held by
     /// one Lease at most. Blocking: it reads the document on the first request.
     pub(super) fn bound_to(&self, repository: &Path, port: u16) -> Result<Option<LeaseKey>, StoreError> {
