@@ -564,6 +564,15 @@ describe("a label cut short", () => {
     fireEvent.click(row("api", "web"));
 
     expect(kept()).toEqual([""]);
+    expect(tabs()[0]?.querySelector(".drawer-tab-name")).not.toHaveClass("drawer-tab-twin");
+  });
+
+  it("limits a name that 2 tabs have, so that where they run keeps room", async () => {
+    await openBranches("feat/checkout-shipping", "feat/checkout-payment");
+
+    for (const tab of tabs()) {
+      expect(tab.querySelector(".drawer-tab-name")).toHaveClass("drawer-tab-twin");
+    }
   });
 });
 

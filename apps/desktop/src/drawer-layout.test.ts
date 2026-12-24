@@ -89,11 +89,16 @@ describe("the tabs in the bar of the drawer", () => {
     expect(valueOf(".drawer-tablist", "padding")).toBe("0 3px");
   });
 
-  it("cuts a label from the start of where it runs, then its name, and last the end that tells it apart", () => {
+  it("cuts a label from the start of where it runs, before the end that tells it apart", () => {
     const shrink = (part: string): number => Number(valueOf(`.drawer-tab-${part}`, "flex").split(" ")[1]);
 
-    expect(shrink("head")).toBeGreaterThan(shrink("name") * 100);
-    expect(shrink("name")).toBeGreaterThan(shrink("tail") * 10);
+    // Far enough apart that the end loses less than a pixel WebKit would mark with an ellipsis.
+    expect(shrink("head")).toBeGreaterThanOrEqual(shrink("tail") * 1_000_000);
+    // A name that shares the shrinking, however little, is cut by that fraction of a pixel: it never does.
+    expect(valueOf(".drawer-tab-name", "flex")).toBe("none");
+    expect(valueOf(".drawer-tab-name", "max-width")).toBe("100%");
+    // A name that another tab has too leaves half the label to what tells them apart.
+    expect(valueOf(".drawer-tab-name.drawer-tab-twin", "max-width")).toBe("50%");
     expect(valueOf(".drawer-tab-dot", "flex")).toBe("none");
     expect(valueOf(".drawer-tab-label", "display")).toBe("flex");
     // The spaces of the separator are kept, which a flex item would otherwise lose.

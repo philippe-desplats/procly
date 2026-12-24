@@ -136,10 +136,7 @@ function Label({ tab }: { tab: OutputTab }) {
     <>
       <StateGlyph tone={state.tone} glyph={state.glyph} />
       <span className="drawer-tab-label">
-        <span
-          className="mono drawer-tab-name"
-          style={{ minWidth: `${String(Math.min(tab.name.length, 4))}ch` }}
-        >
+        <span className={tab.tail === "" ? "mono drawer-tab-name" : "mono drawer-tab-name drawer-tab-twin"}>
           {tab.name}
         </span>
         <span className="drawer-tab-where drawer-tab-dot">{" · "}</span>
