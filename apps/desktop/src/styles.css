@@ -103,8 +103,17 @@ body {
 
 .window {
   display: grid;
-  grid-template-columns: 236px minmax(380px, 1fr) minmax(320px, 400px);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
   height: 100%;
+}
+
+/* The screen, and the Output drawer docked under it: the center gives the drawer its height and scrolls in the rest. */
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
 .pane {
@@ -134,14 +143,195 @@ body {
 }
 
 .center {
+  flex: 1 1 0;
+  min-height: 0;
   background: var(--panel);
 }
 
-.inspector {
+/* The output of the item picked, docked under the center. Collapsed, only its bar is left. */
+.drawer {
+  position: relative;
   display: flex;
+  flex: none;
   flex-direction: column;
-  background: var(--panel);
-  border-left: 1px solid var(--line);
+  height: 38px;
+  border-top: 1px solid var(--line);
+  background: var(--drawer);
+}
+
+/* A third of the window until the developer sizes it. The bounds are the ones Drawer.tsx keeps a size within, and hold
+   when the window is made smaller. */
+.drawer-open {
+  height: 33.3vh;
+  min-height: 200px;
+  max-height: max(200px, 100vh - 200px);
+}
+
+/* The top edge, wider than the line it moves so that the pointer finds it. */
+.drawer-handle {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 7px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.drawer-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 37px;
+  padding: 0 8px 0 14px;
+}
+
+.drawer-bar .button {
+  flex: none;
+  padding: 2px 8px;
+  font-size: var(--size-small);
+}
+
+/* Whose output it is gives way to the tools, cut at its end. */
+.drawer-label {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 7px;
+  min-width: 72px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-small);
+  white-space: nowrap;
+}
+
+.drawer-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+
+.drawer-where {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  text-overflow: ellipsis;
+}
+
+.drawer-tools {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Where the output stands gives way before what Find counts. */
+.drawer-tools .caption {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-tools .output-matches {
+  flex-shrink: 0;
+}
+
+/* A tool that is on, such as Follow. */
+.drawer-tools .button[aria-pressed="true"] {
+  background: var(--raise);
+}
+
+/* The header takes what it needs and the output the rest. When the drawer is too low for both, the body scrolls. */
+.drawer-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.drawer-body[hidden] {
+  display: none;
+}
+
+/* What the item is on the left, what can be done with it on the right, and its facts under both. */
+.drawer-head {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  grid-template-areas:
+    "about actions"
+    "facts facts";
+  gap: 6px 20px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawer-head p {
+  margin: 0;
+}
+
+.drawer-head .facts {
+  grid-area: facts;
+}
+
+.drawer-actions {
+  grid-area: actions;
+}
+
+.drawer-about {
+  display: flex;
+  grid-area: about;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.drawer-title {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+
+.drawer-title .state {
+  flex: none;
+  align-self: center;
+  min-width: 0;
+}
+
+/* The name gives way after where the item runs does. */
+.drawer-title .title {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--size-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-title .caption {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What happened, then what to do next, on one line when both fit. */
+.drawer-phrases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
 }
 
 .title {
@@ -492,26 +682,31 @@ body {
   }
 }
 
+/* The facts of an item on one line, which wraps between 2 facts and never between a label and its value. */
 .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
   margin: 0;
+  font-size: var(--size-small);
 }
 
-.facts dd {
+.fact {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fact dt {
+  flex: none;
+  color: var(--faint);
+}
+
+.fact dd {
+  min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-}
-
-/* A short list of facts as a grid of a label and its value, as the inspector of a Foreign process draws it. */
-.facts-grid {
-  display: grid;
-  grid-template-columns: 76px 1fr;
-  gap: 6px 10px;
-  align-items: center;
-  margin: 12px 0;
-}
-
-.facts-grid dt {
-  color: var(--muted);
 }
 
 /* A value that keeps to one line and gives way with an ellipsis, its whole text being the tooltip. */
@@ -520,13 +715,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* The title block of an inspector, set apart from the facts under it by a line. */
-.inspector-head {
-  margin: 0 -16px 12px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--line);
 }
 
 /* A port as a chip, a button that copies it. */
@@ -546,11 +734,6 @@ body {
 
 .port + .port {
   margin-left: 6px;
-}
-
-/* The line under the title of an inspector that names where the item is, close to the title. */
-.foreign-where {
-  margin: -8px 0 12px;
 }
 
 .toolbar {
@@ -661,13 +844,14 @@ body {
   margin-top: 50px;
 }
 
-/* What the inspector says while nothing is picked, in the middle of the pane. */
+/* What the drawer says when it has no output, in the middle of its body. */
 .hint {
   display: flex;
+  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  min-height: 100%;
   margin: 0;
+  padding: 8px 14px;
   color: var(--faint);
   text-align: center;
 }
@@ -698,11 +882,6 @@ body {
   border-radius: 4px;
   color: var(--muted);
   font-size: var(--size-small);
-}
-
-/* Settings replaces the inspector, so the window has 2 panes. */
-.window-settings {
-  grid-template-columns: 236px minmax(0, 1fr);
 }
 
 /* Settings stays at the bottom of the sidebar, whatever the list above it holds. */
@@ -803,19 +982,6 @@ body {
   background: var(--panel);
   color: var(--text);
   font: inherit;
-}
-
-/* The actions on a Worktree stand in a column under its facts. */
-.worktree-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 16px;
-}
-
-.worktree-actions .error {
-  margin: 4px 0 0;
 }
 
 /* "Start the Daemon" is the one action drawn in the brand lime. */
@@ -1078,30 +1244,40 @@ body {
   gap: 2px;
 }
 
-/* Stop and Restart of one Service in the inspector, and the command to copy when the app cannot restart it. Nothing here is red. */
+/* The actions of an item at the end of the header of the drawer: the buttons, and under them the command to copy when
+   the app cannot carry one out. Nothing here is red but an error. */
 .controls {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 6px;
-  align-self: stretch;
-  margin: 4px 0;
 }
 
 .controls-buttons {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.controls-buttons:empty {
+  display: none;
+}
+
+.controls-buttons .error {
+  flex-basis: 100%;
+  text-align: right;
 }
 
 .controls .copybox {
-  align-self: stretch;
+  max-width: 100%;
 }
 
 .controls .error {
   margin: 0;
 }
 
-/* A row of the center is a button that picks the item for the inspector. */
+/* A row of the center is a button that picks the item for the drawer. */
 .item-select {
   display: grid;
   flex: 1;
@@ -1148,91 +1324,62 @@ body {
   background: var(--marker);
 }
 
-/* The state phrase of the inspector, with Mark as Seen at the far end of the same line. */
-.state-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.state-line .button {
-  margin-left: auto;
-}
-
-/* The output of a Service or a Job, drawn as text on the panel so that every colour holds its contrast. */
+/* The output of a Service or a Job, drawn as text on the drawer so that every colour holds its contrast. */
 .output {
-  /* Out of flow, so that the length of the output never makes the pane taller. It scrolls inside its box. */
+  /* Out of flow, so that the length of the output never makes the drawer taller. It scrolls inside its box. */
   position: absolute;
   inset: 0;
   margin: 0;
-  padding: 8px;
+  padding: 8px 14px;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
   color: var(--text);
   white-space: pre;
   user-select: text;
 }
 
-/* Wrap folds the lines at the edge of the pane, without it a long line scrolls sideways and keeps its columns. */
+/* The line Enter went to in Find. */
+.output .line[aria-current="true"] {
+  background: var(--raise);
+}
+
+/* Wrap folds the lines at the edge of the drawer, without it a long line scrolls sideways and keeps its columns. */
 .output.wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* The inspector of a Service or a Job: the facts take what they need and the output takes the rest of the pane. */
-.inspector-panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-}
-
-.output-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-}
-
-/* The room the output scrolls in: what the pane has left under its toolbar, never less than 120 px. */
+/* The room the output scrolls in: what the drawer has left under its header, never less than 96 px. */
 .output-box {
   position: relative;
   flex: 1 1 0px;
-  min-height: 120px;
-  margin: 8px 0 0;
+  min-height: 96px;
 }
 
-/* What the output is doing on the left, Find and Wrap on the right, as the mockup draws the line. */
-.output-tools {
+/* Why the output could not be read, with the command that reads it in a terminal. */
+.output-failure {
   display: flex;
-  align-items: center;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
-  margin: 4px 0 0;
+  padding: 8px 14px 0;
 }
 
-.output-tools .output-status {
-  flex: 1;
-  min-width: 0;
+.output-failure .error {
   margin: 0;
 }
 
 .output-find {
-  margin: 6px 0 0;
-  min-width: 0;
+  flex: 0 1 130px;
+  width: 130px;
+  min-width: 60px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--tile);
+  color: var(--text);
+  font: inherit;
   font-size: var(--size-small);
-}
-
-/* The port of a Service with the action that opens it, on one line. */
-.port-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.port-line .error {
-  flex-basis: 100%;
-  margin: 0;
 }
 
 .output .bold {

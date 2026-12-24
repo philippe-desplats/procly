@@ -325,7 +325,7 @@ describe("the title line of a screen", () => {
   });
 });
 
-describe("the hint of an empty inspector", () => {
+describe("the hint of an empty drawer", () => {
   it("sits in the middle of the pane, in the faint colour", () => {
     const hint = declarations(".hint");
     expect(hint).toMatch(/align-items:\s*center\s*;/);

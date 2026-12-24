@@ -13,7 +13,7 @@ export const WINDOW_VISIBLE = "window-visible";
 const REDRAW_MS = 50;
 
 /**
- * Whose output the inspector shows. A Service or a Job is followed live. A Compose service cannot be, so its output is
+ * Whose output the drawer holds. A Service or a Job is followed live. A Compose service cannot be, so its output is
  * a snapshot the developer reads again with Refresh. `running` is false once the item has ended.
  */
 export type OutputTarget =
@@ -57,7 +57,7 @@ function nextTicket(): number {
 
 /**
  * The output of `target`, followed from a fresh backlog whenever the item changes, the window comes back, or an ended
- * Service runs again. The follow is closed when the item changes, the inspector shows something else, or the window
+ * Service runs again. The follow is closed when the item changes, the drawer holds something else, or the window
  * is hidden. It is keyed on the names of the item and never on its state, so a new answer of the poller does not
  * restart it.
  */

@@ -48,7 +48,7 @@ function clipboard(): string[] {
 /** The 3 parts of the 3-pane shell, which a Daemon that cannot be read leaves nothing to put in. */
 function expectNoShell(): void {
   expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
   expect(screen.queryByText(/^Updated /)).not.toBeInTheDocument();
 }
@@ -103,7 +103,7 @@ describe("a Daemon that does not answer well", () => {
 
   const UNREADABLE: Failure = { kind: "decode", message: "unreadable answer from the daemon" };
 
-  it("takes the whole window, with the brand mark, the title and why, and no sidebar, toolbar or inspector", async () => {
+  it("takes the whole window, with the brand mark, the title and why, and no sidebar, toolbar or drawer", async () => {
     rust(failed(UNREADABLE));
 
     render(<App store={createDaemonStore()} />);
@@ -172,7 +172,7 @@ describe("a Daemon that does not run", () => {
     expect(screen.getByText("To start it with your session instead")).toBeInTheDocument();
   });
 
-  it("takes the whole window, with the brand mark and the title, and no sidebar, toolbar or inspector", async () => {
+  it("takes the whole window, with the brand mark and the title, and no sidebar, toolbar or drawer", async () => {
     rust(failed(NOT_RUNNING));
 
     render(<App store={createDaemonStore()} />);
@@ -378,7 +378,7 @@ describe("a Daemon of another protocol version", () => {
 
     expect(await screen.findByRole("region", { name: "Overview" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Worktrees" })).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "The Daemon runs an older version" }),
     ).not.toBeInTheDocument();

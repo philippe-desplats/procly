@@ -96,7 +96,7 @@ interface Call {
   args: unknown;
 }
 
-/** Plays the Rust side: every command the window sends is kept, the actions of the inspector succeed. */
+/** Plays the Rust side: every command the window sends is kept, the actions of the drawer succeed. */
 function rust(): Call[] {
   const calls: Call[] = [];
   const update: Update = { at_ms: AT, response: scene, needs_you: [failedJob], seen: [] };
@@ -140,7 +140,7 @@ async function openWorktree(): Promise<HTMLElement> {
   return center;
 }
 
-/** Picks the row of `center` that starts with `name`, which puts it in the inspector. */
+/** Picks the row of `center` that starts with `name`, which puts it in the drawer. */
 function pick(center: HTMLElement, name: string | RegExp): void {
   fireEvent.click(
     within(center).getByRole("button", { name: typeof name === "string" ? new RegExp(`^${name}`) : name }),
@@ -214,7 +214,7 @@ describe("the menu bar", () => {
       });
     });
 
-    // The Daemon holds no environment for `api`, so the inspector offers a command to copy and no Restart.
+    // The Daemon holds no environment for `api`, so the drawer offers a command to copy and no Restart.
     pick(center, "api");
     await waitFor(() => {
       expect(lastContext(calls)).toMatchObject({ restart: false, stop: true });
@@ -288,7 +288,7 @@ describe("the menu bar", () => {
     expect(calls.map((call) => call.command)).not.toContain("set_menu_context");
   });
 
-  it("restarts the selection as the inspector does, then asks for a fresh answer", async () => {
+  it("restarts the selection as the drawer does, then asks for a fresh answer", async () => {
     const calls = rust();
     pick(await openWorktree(), "web");
 
@@ -302,7 +302,7 @@ describe("the menu bar", () => {
     });
   });
 
-  it("restarts nothing the inspector offers no Restart for", async () => {
+  it("restarts nothing the drawer offers no Restart for", async () => {
     const calls = rust();
     pick(await openWorktree(), "api");
 
@@ -392,13 +392,11 @@ describe("the menu bar", () => {
     });
   });
 
-  it("opens the Worktree of a Foreign process from the Worktree menu, though its inspector has no buttons", async () => {
+  it("opens the Worktree of a Foreign process from the Worktree menu, though its drawer has no actions", async () => {
     const calls = rust();
     const center = await openWorktree();
     pick(center, /node server\.js/);
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
-    });
+    expect(screen.getByRole("region", { name: "Output" })).toHaveTextContent("node server.js");
 
     await choose("open-in-terminal");
 

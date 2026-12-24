@@ -3,15 +3,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { browser, expect } from "@wdio/globals";
 
 import { freePort, procly, stopDaemon, testServer, writeScene, type Scene } from "../environment";
-import { pick, press, showingText, textOf } from "../window";
-
-/** The inspector of the window. */
-const INSPECTOR = 'aside[aria-label="Inspector"]';
+import { DRAWER, openingDrawer, pick, press, showingText, textOf } from "../window";
 
 /** The section of Needs you on the Overview. */
 const NEEDS_YOU = 'section[aria-label="Needs you"]';
 
-/** A row of Needs you on the Overview, which picks its item for the inspector. */
+/** A row of Needs you on the Overview, which picks its item for the drawer. */
 const NEEDS_YOU_ROW = `${NEEDS_YOU} li.item button.item-select`;
 
 describe("a Foreign process selected in its Worktree", () => {
@@ -29,7 +26,7 @@ describe("a Foreign process selected in its Worktree", () => {
     await stopDaemon();
   });
 
-  it("shows in the inspector the command that stops it, and no Stop of Procly's", async () => {
+  it("shows in the drawer the command that stops it, and no Stop of Procly's", async () => {
     const up = await procly(["up", "--json", scene.service], scene.path);
     expect(up.code).toBe(0);
     const port = await freePort();
@@ -56,13 +53,14 @@ describe("a Foreign process selected in its Worktree", () => {
       },
     );
 
-    await showingText(INSPECTOR, ["started outside Procly", "Stop it yourself", `kill ${String(pid)}`]);
+    await openingDrawer();
+    await showingText(DRAWER, ["started outside Procly", "Stop it yourself", `kill ${String(pid)}`]);
     const stops = await browser.execute(
       (css: string) =>
         Array.from(document.querySelectorAll(`${css} button`)).filter((button) =>
           (button.getAttribute("aria-label") ?? button.textContent).startsWith("Stop"),
         ).length,
-      INSPECTOR,
+      DRAWER,
     );
     expect(stops).toBe(0);
   });

@@ -36,7 +36,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 
 - **NEVER** send `Request::Up` from the app, start a Service again only through `Request::Restart`, and only when its `ServiceStatus` says `restartable`.
   - ADR 0014: a Service runs with the environment of the request that started it, and an app opened from the Dock only has the `PATH` of launchd. `Restart` replays the environment the Daemon holds from the last `up`, so the app never gives an environment of its own to start anything.
-  - Without a held environment, a re-attached Service or a Daemon that restarted, the inspector offers the command to copy instead, `(cd <path> && procly restart <service>)`. A Service a Group covers is restarted from the row of its Group.
+  - Without a held environment, a re-attached Service or a Daemon that restarted, the header of the Output drawer offers the command to copy instead, `(cd <path> && procly restart <service>)`. A Service a Group covers is restarted from the row of its Group.
   - Example: `async fn restart(service: String, cwd: PathBuf, client: State<'_, DaemonClient>) -> Result<Response, ClientError>` sends `Request::Restart { service, cwd }`, and the button is drawn only when `restartable` is true.
 
 - **ALWAYS** send `gc --apply` from the app as `Request::Gc { apply: true, only }`, with `only` listing the Orphans of the dry run the developer confirmed, never as a bare apply.
@@ -89,7 +89,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 
 - **ALWAYS** stream the output of a Service or a Job to the frontend through a `tauri::ipc::Channel`, and keep events for small notifications.
   - Channels are ordered and built for throughput, the event system evaluates JavaScript per message and does not scale to log streams.
-  - Only the item shown in the inspector is followed, through `Logs { follow: true }`. Changing the selection or hiding the window drops the connection, which cancels the follow in the Daemon. A Compose service has no follow and keeps a snapshot with a Refresh.
+  - Only the item the Output drawer holds is followed, through `Logs { follow: true }`, and it stays followed while the drawer is collapsed. Changing the selection or hiding the window drops the connection, which cancels the follow in the Daemon. A Compose service has no follow and keeps a snapshot with a Refresh.
   - Example: `async fn follow(name: String, cwd: PathBuf, on_output: Channel<Response>) -> Result<(), ClientError>`, forwarding the backlog, each `Output` and the final `LogsEnded` unchanged.
 
 - **ALWAYS** import the frontend API from the v2 module paths.

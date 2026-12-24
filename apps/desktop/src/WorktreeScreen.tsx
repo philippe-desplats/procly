@@ -14,7 +14,7 @@ import { foreignId } from "./selection";
 import { foreignWord, jobWord } from "./state";
 import { WorktreeHeader } from "./WorktreeHeader";
 
-/** A Foreign process of the Worktree. A row picks it for the inspector, which gives the command to stop it by hand. */
+/** A Foreign process of the Worktree. A row picks it for the drawer, which gives the command to stop it by hand. */
 function ForeignRow({ process, worktreePath }: { process: ForeignProcess; worktreePath: string }) {
   return (
     <ItemRow
@@ -30,9 +30,19 @@ function ForeignRow({ process, worktreePath }: { process: ForeignProcess; worktr
   );
 }
 
+/** Whether nothing runs in the Worktree, so that its screen has no item to pick. */
+export function worktreeIsEmpty(worktree: WorktreeStatus): boolean {
+  return (
+    worktree.services.length === 0 &&
+    worktree.jobs.length === 0 &&
+    (worktree.foreign ?? []).length === 0 &&
+    (worktree.containers ?? []).length === 0
+  );
+}
+
 /**
  * One Worktree in detail: what runs in it that Procly did not start, then its Services, its Isolated Compose services
- * and its Jobs. It draws what the status returns and nothing else. A row picks the item for the inspector, which holds
+ * and its Jobs. It draws what the status returns and nothing else. A row picks the item for the drawer, which holds
  * the Stop and the Restart.
  */
 export function WorktreeScreen({
@@ -63,11 +73,6 @@ export function WorktreeScreen({
 }) {
   const foreign = worktree.foreign ?? [];
   const containers = worktree.containers ?? [];
-  const empty =
-    worktree.services.length === 0 &&
-    worktree.jobs.length === 0 &&
-    foreign.length === 0 &&
-    containers.length === 0;
   return (
     <section>
       <WorktreeHeader
@@ -88,7 +93,7 @@ export function WorktreeScreen({
           Release…
         </button>
       </div>
-      {empty ? <p className="muted">Nothing runs in this Worktree.</p> : null}
+      {worktreeIsEmpty(worktree) ? <p className="muted">Nothing runs in this Worktree.</p> : null}
       {foreign.length > 0 ? (
         <>
           <h3 className="caption">Foreign processes</h3>
@@ -134,7 +139,7 @@ export function WorktreeScreen({
 }
 
 /**
- * A Job of the screen outside any Repository, with the directory it started in. A row picks it for the inspector,
+ * A Job of the screen outside any Repository, with the directory it started in. A row picks it for the drawer,
  * which follows its output as for any other Job.
  */
 function OutsideJobRow({ job, seen }: { job: JobStatus; seen: FailureKey[] }) {
@@ -157,7 +162,7 @@ function OutsideJobRow({ job, seen }: { job: JobStatus; seen: FailureKey[] }) {
 
 /**
  * The Jobs started in a directory outside any Repository. They have no Worktree, so nothing here stops them, and a row
- * picks the Job for the inspector.
+ * picks the Job for the drawer.
  */
 export function OutsideRepositoriesScreen({
   jobs,

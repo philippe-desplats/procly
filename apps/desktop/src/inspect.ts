@@ -5,7 +5,7 @@ import type { ServiceEnd } from "./protocol/ServiceEnd";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import { foreignWord, jobWord, serviceWord, type StateWord } from "./state";
 
-/** What the inspector says of the selection: its state, what happened to it in words, and what to do next. */
+/** What the Output drawer says of the selection: its state, what happened to it in words, and what to do next. */
 export interface Statement {
   state: StateWord;
   summary: string;
@@ -198,7 +198,7 @@ export function composeStatement(container: ContainerStatus): Statement {
 
 /**
  * What to say of a Foreign process: Procly did not start it and never stops it, so the developer does. It has no next
- * step of its own, the inspector holds the command to stop it right under the sentence.
+ * step of its own, the drawer holds the command to stop it beside the sentence.
  */
 export function foreignStatement(): Pick<Statement, "state" | "summary"> {
   return {

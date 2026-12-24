@@ -55,7 +55,7 @@ function poller(last: Update | null = null, onMarkSeen?: (key: unknown) => Updat
       if (command === "refresh" || command === "stop_follow") {
         return undefined;
       }
-      // The inspector follows what is picked: it waits for output that never comes.
+      // The drawer follows what is picked: it waits for output that never comes.
       if (command === "follow_logs") {
         return new Promise<void>(() => undefined);
       }
@@ -79,7 +79,7 @@ describe("the window", () => {
     clearMocks();
   });
 
-  it("draws the 3 panes and the Worktrees of the answer the poller already has", async () => {
+  it("draws the sidebar, the center and the drawer, and the Worktrees of the answer the poller already has", async () => {
     const commands = poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
@@ -91,7 +91,7 @@ describe("the window", () => {
     expect(within(sidebar).getByRole("button", { name: "web-fix" })).toBeInTheDocument();
     expect(within(sidebar).getByRole("heading", { name: "web" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
     expect(commands).toContain("last_update");
   });
 
@@ -336,7 +336,7 @@ describe("the Overview", () => {
   });
 });
 
-describe("the inspector of a Worktree", () => {
+describe("the facts of the Worktree of an item", () => {
   afterEach(() => {
     cleanup();
     clearMocks();
@@ -344,38 +344,13 @@ describe("the inspector of a Worktree", () => {
 
   const BRANCH = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
-  /** The facts the inspector lists, as `name: value` pairs in the order it lists them. */
+  /** The facts the drawer lists, as `name: value` pairs in the order it lists them. */
   function facts(): string[] {
-    const inspector = screen.getByRole("complementary", { name: "Inspector" });
-    return within(inspector)
+    const drawer = screen.getByRole("region", { name: "Output" });
+    return within(drawer)
       .getAllByRole("term")
       .map((term) => `${term.textContent}: ${term.nextElementSibling?.textContent ?? ""}`);
   }
-
-  it("names the branch, the folder and the slug of the Worktree on screen", async () => {
-    poller(answered(many));
-    render(<App store={createDaemonStore()} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
-    // The title names the folder, the branch is one of the names the inspector gives.
-    await within(screen.getByRole("main")).findByRole("heading", { name: "web-login", level: 2 });
-
-    expect(facts()).toEqual(
-      expect.arrayContaining([`Branch: ${BRANCH}`, "Folder: web-login", "Slug: web_login"]),
-    );
-  });
-
-  it("titles the inspector of a Worktree with nothing picked by its folder, and says what kind it is", async () => {
-    poller(answered(many));
-    render(<App store={createDaemonStore()} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-
-    const title = within(inspector).getByRole("heading", { name: "web-login", level: 2 });
-    expect(title.closest("header")).toHaveClass("inspector-head");
-    expect(within(inspector).getByText("Worktree")).toBeInTheDocument();
-  });
 
   it("names the branch, the folder and the slug of the Worktree of the item picked", async () => {
     poller(answered(many));
@@ -384,6 +359,7 @@ describe("the inspector of a Worktree", () => {
     const center = screen.getByRole("main");
 
     fireEvent.click(await within(center).findByRole("button", { name: /^api/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(facts()).toEqual(
       expect.arrayContaining([`Branch: ${BRANCH}`, "Folder: web-login", "Slug: web_login"]),
@@ -395,7 +371,10 @@ describe("the inspector of a Worktree", () => {
     render(<App store={createDaemonStore()} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "docs-preview" }));
-    await within(screen.getByRole("main")).findByRole("heading", { name: "docs-preview", level: 2 });
+    const center = screen.getByRole("main");
+    await within(center).findByRole("heading", { name: "docs-preview", level: 2 });
+    fireEvent.click(within(center).getByRole("button", { name: /^site/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(facts()).toEqual(expect.arrayContaining(["Branch: none", "Folder: docs-preview"]));
   });
@@ -588,7 +567,7 @@ describe("the sidebar", () => {
       );
     });
 
-    it("lets go of a Job picked there when it vanishes, the inspector asks for a pick again", async () => {
+    it("lets go of a Job picked there when it vanishes, the drawer asks for a pick again", async () => {
       const base = status as Extract<Response, { response: "status" }>;
       poller(answered({ ...base, jobs_outside_repositories: [OUTSIDE_JOB] } as Response));
       render(<App store={createDaemonStore()} />);
@@ -598,14 +577,15 @@ describe("the sidebar", () => {
         name: "Outside Repositories",
       });
       fireEvent.click(within(screenOfJobs).getByRole("button", { name: /make watch/ }));
-      const inspector = screen.getByRole("complementary", { name: "Inspector" });
-      expect(await within(inspector).findByRole("heading", { name: "make watch" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
+      const drawer = screen.getByRole("region", { name: "Output" });
+      expect(await within(drawer).findByRole("heading", { name: "make watch" })).toBeInTheDocument();
 
       await tick(answered({ ...base, jobs_outside_repositories: [] } as Response));
 
       expect(await screen.findByRole("region", { name: "Overview" })).toBeInTheDocument();
-      expect(within(inspector).queryByRole("heading", { name: "make watch" })).toBeNull();
-      expect(within(inspector).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
+      expect(within(drawer).queryByRole("heading", { name: "make watch" })).toBeNull();
+      expect(within(drawer).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
     });
 
     it("does not bring the screen back when a Job runs outside a Repository again later", async () => {
@@ -656,7 +636,7 @@ describe("Needs you", () => {
     clearMocks();
   });
 
-  /** Picks the row of Needs you whose name starts with `name`, then marks it as Seen from the inspector. */
+  /** Picks the row of Needs you whose name starts with `name`, then marks it as Seen from the drawer. */
   async function markAsSeen(name: RegExp): Promise<void> {
     const needs = await screen.findByRole("region", { name: "Needs you" });
     fireEvent.click(within(needs).getByRole("button", { name }));
@@ -704,7 +684,7 @@ describe("Needs you", () => {
     expect(
       needs.compareDocumentPosition(firstService as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // No row carries the button, it lives in the inspector of the selection.
+    // No row carries the button, it lives in the drawer of the selection.
     expect(screen.queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
   });
 
@@ -780,16 +760,16 @@ describe("Needs you", () => {
     }
   });
 
-  it("selects a failed Service of Needs you into the inspector, which offers Mark as Seen", async () => {
+  it("selects a failed Service of Needs you into the drawer, which offers Mark as Seen", async () => {
     poller(answered(many, { needsYou: [API_FAILURE, FOREIGN] }));
     render(<App store={createDaemonStore()} />);
     const needs = await screen.findByRole("region", { name: "Needs you" });
-    const inspector = screen.getByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
+    const drawer = screen.getByRole("region", { name: "Output" });
+    expect(within(drawer).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
 
     fireEvent.click(within(needs).getByRole("button", { name: /^api/ }));
 
-    const panel = await within(inspector).findByRole("region", { name: "Selection" });
+    const panel = await within(drawer).findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "api" })).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Mark as Seen" })).toBeInTheDocument();
     expect(within(needs).getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
@@ -799,7 +779,7 @@ describe("Needs you", () => {
     );
   });
 
-  it("puts Mark as Seen beside the state phrase of the inspector", async () => {
+  it("puts Mark as Seen in the header of the drawer, with the state it is about", async () => {
     poller(answered(many, { needsYou: [API_FAILURE] }));
     render(<App store={createDaemonStore()} />);
     const needs = await screen.findByRole("region", { name: "Needs you" });
@@ -808,7 +788,8 @@ describe("Needs you", () => {
 
     const panel = await screen.findByRole("region", { name: "Selection" });
     const button = within(panel).getByRole("button", { name: "Mark as Seen" });
-    expect(button.parentElement).toContainElement(panel.querySelector(".state"));
+    expect(panel).toContainElement(button);
+    expect(within(panel).getByText("exited 1")).toBeInTheDocument();
   });
 
   it("offers no Mark as Seen for a Service that ended in a routine way, or a failure already Seen", async () => {
@@ -817,6 +798,7 @@ describe("Needs you", () => {
     await screen.findByRole("region", { name: "Overview" });
 
     fireEvent.click(within(apiRow() as HTMLElement).getByRole("button", { name: /^api/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "api" })).toBeInTheDocument();
@@ -827,7 +809,7 @@ describe("Needs you", () => {
     expect(within(panel).queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
   });
 
-  it("picks a Foreign process of Needs you for the inspector, with the kill command and no Mark as Seen", async () => {
+  it("picks a Foreign process of Needs you for the drawer, with the kill command and no Mark as Seen", async () => {
     const withForeign: Response = JSON.parse(JSON.stringify(many)) as Response;
     if (withForeign.response !== "status") {
       throw new Error("the recorded answer is a status");
@@ -846,6 +828,7 @@ describe("Needs you", () => {
     const row = within(needs).getByRole("button", { name: /^node server.js/ });
     expect(row).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(row);
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(row).toHaveAttribute("aria-pressed", "true");
     const panel = await screen.findByRole("region", { name: "Selection" });
@@ -856,7 +839,7 @@ describe("Needs you", () => {
     expect(within(panel).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
   });
 
-  it("calls a Foreign container of Needs you a container in the inspector", async () => {
+  it("calls a Foreign container of Needs you a container in the drawer", async () => {
     const container: ForeignProcess = {
       kind: "container",
       name: "acme-db-1",
@@ -881,6 +864,7 @@ describe("Needs you", () => {
     const needs = await screen.findByRole("region", { name: "Needs you" });
 
     fireEvent.click(within(needs).getByRole("button", { name: /^acme-db-1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByText("Foreign container in main")).toBeInTheDocument();
@@ -1075,7 +1059,7 @@ describe("Needs you", () => {
     });
     render(<App store={createDaemonStore()} />);
 
-    // The inspector of a failed Job offers it as well.
+    // The drawer of a failed Job offers it as well.
     await markAsSeen(/^make test/);
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();

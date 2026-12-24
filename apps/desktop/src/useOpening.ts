@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import { failureOf } from "./settings";
 
@@ -11,6 +11,8 @@ export function useOpening(onNeedEditor: () => void): {
   /** The message of the last failure that is not a missing editor, `null` after a success. */
   error: string | null;
   run: (action: Promise<void>) => void;
+  /** Lets go of the failure, for a screen that no longer shows what it was about. */
+  clear: () => void;
 } {
   const [error, setError] = useState<string | null>(null);
 
@@ -26,5 +28,9 @@ export function useOpening(onNeedEditor: () => void): {
     });
   }
 
-  return { error, run };
+  const clear = useCallback(() => {
+    setError(null);
+  }, []);
+
+  return { error, run, clear };
 }

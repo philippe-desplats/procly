@@ -80,9 +80,9 @@ export function logsCommand(selected: Selected): string | null {
 }
 
 /**
- * What the menu bar may do with what the inspector shows: `selected`, or the Worktree `current` when nothing is picked.
- * Restart and Stop follow the buttons of the inspector, Mark as Seen needs a failure of "Needs you", whose keys are
- * `needsYou`, and the Worktree menu acts on the Worktree the inspector offers to open. `⌘C` copies the main value of
+ * What the menu bar may do with what is on show: `selected`, or the Worktree `current` when nothing is picked.
+ * Restart and Stop follow the buttons of the Output drawer, Mark as Seen needs a failure of "Needs you", whose keys are
+ * `needsYou`, and the Worktree menu acts on the Worktree of the selection. `⌘C` copies the main value of
  * the selection unless `textSelected` says text is selected in the window, which the standard Copy copies.
  */
 export function menuContext(

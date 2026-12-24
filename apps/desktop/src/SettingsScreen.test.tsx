@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./App";
-import { createDaemonStore, type Update } from "./daemon";
+import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
 import type { DetectedApps, Settings } from "./settings";
@@ -37,6 +37,8 @@ function app(
     apps?: DetectedApps;
     opening?: (command: string, args: unknown) => unknown;
     saving?: () => unknown;
+    /** What "Needs you" lists, nothing unless it is given. */
+    needsYou?: NeedsYou[];
     /** What the system says about Open at login, and what it answers when the switch is asked to change. */
     login?: { enabled: boolean; switching?: (enabled: boolean) => unknown };
     /** What the system answers when the notification permission is asked, and what opening its settings does. */
@@ -51,7 +53,7 @@ function app(
       calls.push({ command, args });
       switch (command) {
         case "last_update":
-          return FIXED;
+          return { ...FIXED, needs_you: options.needsYou ?? [] };
         case "get_settings":
           return {
             ...(options.settings ?? { editor: null, terminal: "Terminal", show_in_dock: true }),
@@ -112,7 +114,7 @@ describe("the Settings screen", () => {
     clearMocks();
   });
 
-  it("is an entry pinned at the bottom of the sidebar, and replaces the inspector with the screen", async () => {
+  it("is an entry pinned at the bottom of the sidebar, and replaces the drawer with the screen", async () => {
     app();
     render(<App store={createDaemonStore()} />);
 
@@ -123,7 +125,7 @@ describe("the Settings screen", () => {
     fireEvent.click(entries.at(-1)!);
 
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
     expect(entries.at(-1)).toHaveAttribute("aria-current", "true");
     expect(within(sidebar).getByRole("button", { name: /^Overview/ })).not.toHaveAttribute("aria-current");
   });
@@ -559,23 +561,44 @@ describe("a clicked banner", () => {
     clearMocks();
   });
 
-  it("brings the window back on the failed Job, selected in the inspector of its Worktree", async () => {
-    app();
+  it("brings the window back on the failed Job, selected in its Worktree with the drawer open on it", async () => {
+    app({
+      needsYou: [
+        {
+          kind: "job",
+          worktree: "/p/work/acme/web-fix",
+          id: "a4e2ea77",
+          command: "sh -c 'exit 3'",
+          end: { kind: "exited", code: 3 },
+        },
+      ],
+    });
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    // The entry of the Worktree says why it needs the developer, after its label.
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     await act(async () => {
       await emit("open-failure", { kind: "job", worktree: "/p/work/acme/web-fix", id: "a4e2ea77" });
     });
 
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-    expect(await within(inspector).findByRole("heading", { name: "sh -c 'exit 3'" })).toBeInTheDocument();
-    expect(within(inspector).getByText("a4e2ea77")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "web-fix" })).toHaveAttribute("aria-current", "true");
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(await within(drawer).findByRole("heading", { name: "sh -c 'exit 3'" })).toBeInTheDocument();
+    expect(within(drawer).getByText("a4e2ea77")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^web-fix/ })).toHaveAttribute("aria-current", "true");
   });
 
-  it("brings the window back on the failed Service, selected in the inspector of its Worktree", async () => {
-    app();
+  it("brings the window back on the failed Service, selected in its Worktree with the drawer open on it", async () => {
+    app({
+      needsYou: [
+        {
+          kind: "service",
+          worktree: "/p/work/acme/web",
+          service: "api",
+          started_at: 1,
+          end: { kind: "exited", code: 1 },
+        },
+      ],
+    });
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("button", { name: /^main/ });
 
@@ -583,12 +606,12 @@ describe("a clicked banner", () => {
       await emit("open-failure", { kind: "service", worktree: "/p/work/acme/web", service: "api" });
     });
 
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-    expect(await within(inspector).findByRole("heading", { name: "api" })).toBeInTheDocument();
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(await within(drawer).findByRole("heading", { name: "api" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
   });
 
-  it("brings the window back on the Worktree of a Foreign process, which the inspector does not explain", async () => {
+  it("brings the window back on the Worktree of a Foreign process", async () => {
     app();
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("button", { name: "web-fix" });
@@ -597,9 +620,7 @@ describe("a clicked banner", () => {
       await emit("open-failure", { kind: "worktree", worktree: "/p/work/acme/web-fix" });
     });
 
-    expect(await screen.findByRole("complementary", { name: "Inspector" })).toHaveTextContent(
-      "/p/work/acme/web-fix",
-    );
+    expect(await within(screen.getByRole("main")).findByText("/p/work/acme/web-fix")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "web-fix" })).toHaveAttribute("aria-current", "true");
   });
 
@@ -607,7 +628,7 @@ describe("a clicked banner", () => {
     app();
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
-    await screen.findByRole("complementary", { name: "Inspector" });
+    await screen.findByRole("region", { name: "Output" });
 
     await act(async () => {
       await emit("open-failure", null);
@@ -625,7 +646,7 @@ describe("opening a Worktree", () => {
 
   async function selectWorktree(): Promise<void> {
     fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
-    await screen.findByRole("complementary", { name: "Inspector" });
+    await screen.findByRole("region", { name: "Output" });
   }
 
   it("asks Rust to open the Worktree in the terminal, by its path", async () => {
@@ -642,18 +663,16 @@ describe("opening a Worktree", () => {
     });
   });
 
-  it("asks Rust to open it in the editor, and to reveal it in the Finder with the same path", async () => {
+  it("asks Rust to open it in the editor, by the same path", async () => {
     const calls = app();
     render(<App store={createDaemonStore()} />);
     await selectWorktree();
 
     fireEvent.click(screen.getByRole("button", { name: "Open in Editor" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
 
     await waitFor(() => {
       expect(calls.filter((call) => call.command.endsWith("_worktree"))).toEqual([
         { command: "open_worktree", args: { path: "/p/work/acme/web-fix", with: "editor" } },
-        { command: "reveal_worktree", args: { path: "/p/work/acme/web-fix" } },
       ]);
     });
   });
@@ -693,7 +712,7 @@ describe("opening a Worktree", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "cannot open /p/work/acme/web-fix with Ghostty: Unable to find application",
     );
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
   });
 
   it("drops an error when another Worktree is selected", async () => {

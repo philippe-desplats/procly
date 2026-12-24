@@ -29,6 +29,7 @@ import {
   type DoctorStore,
 } from "./doctor";
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
+import { Drawer, DrawerContent, useDrawer } from "./Drawer";
 import { GlyphMark } from "./Glyph";
 import { ItemRow } from "./ItemRow";
 import { basename, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
@@ -47,8 +48,8 @@ import { OrphansScreen } from "./OrphansScreen";
 import { endedIn, type Ended } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
-import { foreignId, foreignToShow, resolve, selectedKey, type Selected, type Selection } from "./selection";
-import { failureKeyOf, SelectedPanel, WorktreeNames } from "./SelectedPanel";
+import { foreignId, foreignToShow, resolve, selectedKey, type Selection } from "./selection";
+import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
 import { SettingsScreen } from "./SettingsScreen";
 import { SidebarFooter } from "./SidebarFooter";
@@ -63,12 +64,12 @@ import { foreignWord, jobEndWord, runs, serviceEndWord } from "./state";
 import { TitleBar } from "./TitleBar";
 import { formatMoment } from "./time";
 import { useOpening } from "./useOpening";
-import { OutsideRepositoriesScreen, WorktreeScreen } from "./WorktreeScreen";
+import { OutsideRepositoriesScreen, worktreeIsEmpty, WorktreeScreen } from "./WorktreeScreen";
 
 /**
  * What the center shows: the Overview of every Service, one Worktree, the Jobs outside any Repository, the Orphans,
- * Doctor, or Settings. The Orphans and Settings hide the inspector. `focusEditor`
- * sends the developer to the editor field, because "Open in Editor" found none set.
+ * Doctor, or Settings. The Output drawer sits under the first 3. `focusEditor` sends the developer to the editor
+ * field, because "Open in Editor" found none set.
  */
 type View =
   | { kind: "overview" }
@@ -94,11 +95,29 @@ export function App({
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
-  // Another screen shows another set of items, so what was picked in the one before is no longer on show.
-  const setView = useCallback((next: View): void => {
-    setCurrentView(next);
+  // A failure to open a Worktree from the menu bar or from the context menu of a Worktree, shown above the center.
+  const {
+    error: openingFailure,
+    run: runOpening,
+    clear: clearOpening,
+  } = useOpening(() => {
+    setCurrentView({ kind: "settings", focusEditor: true });
     setSelection(null);
-  }, []);
+  });
+  // Why the Stop of the context menu of a row was refused, shown in the same place.
+  const [stopError, setStopError] = useState<string | null>(null);
+  const openingError = openingFailure ?? stopError;
+  // Another screen shows another set of items, so what was picked in the one before is no longer on show, nor why
+  // something there failed.
+  const setView = useCallback(
+    (next: View): void => {
+      setCurrentView(next);
+      setSelection(null);
+      clearOpening();
+      setStopError(null);
+    },
+    [clearOpening],
+  );
   // The entry of the Jobs outside any Repository is only there while one runs. When the last one ends under its open
   // screen, the Overview takes its place, as it does for a Worktree that is no longer reported, and what was picked
   // there goes with it. Kept while rendering, as React advises for state that follows a prop.
@@ -121,7 +140,7 @@ export function App({
     }),
     [selection],
   );
-  // Which ends are failures is Rust's to say, the rows and the inspector draw them from this.
+  // Which ends are failures is Rust's to say, the rows and the drawer draw them from this.
   const failures = useMemo(
     () => (snapshot.kind === "status" ? failuresOf(snapshot.needsYou, snapshot.seen) : []),
     [snapshot],
@@ -195,7 +214,7 @@ export function App({
     };
   }, [setView]);
 
-  // A clicked banner or line of the menu brings the window back on its item, selected in the inspector, or on the
+  // A clicked banner or line of the menu brings the window back on its item, selected in the center, or on the
   // Overview when it names none.
   useTauriEvent<Place | null>(OPEN_FAILURE, (place) => {
     if (place === null) {
@@ -221,6 +240,7 @@ export function App({
     }
   });
 
+  const needsYou = snapshot.kind === "status" ? snapshot.needsYou : [];
   const repositories = snapshot.kind === "status" ? snapshot.report.repositories : [];
   const worktrees = repositories.flatMap((repository) => repository.worktrees);
   // A Worktree that is no longer reported leaves the Overview in its place.
@@ -229,19 +249,13 @@ export function App({
 
   // The Daemon may stop reporting what was picked, an ended Job it evicted for one.
   const selected = snapshot.kind === "status" ? resolve(selection, snapshot.report) : null;
-  // The Worktree the inspector offers to open, which the Worktree menu acts on.
+  // The Worktree the Worktree menu acts on: the one of the item picked, else the one on screen.
   const inspected = selected === null ? current : selected.worktree;
   const failure = selected === null ? null : failureKeyOf(selected);
+  const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
+  const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
   const textSelected = useTextSelected();
-  useMenuContext(
-    menuContext(
-      selected,
-      current,
-      failure,
-      snapshot.kind === "status" ? snapshot.needsYou.flatMap((line) => failureKey(line) ?? []) : [],
-      textSelected,
-    ),
-  );
+  useMenuContext(menuContext(selected, current, failure, unseen, textSelected));
   const release = (worktree: WorktreeStatus): void => {
     setReleasing({
       path: worktree.path,
@@ -261,13 +275,6 @@ export function App({
   };
 
   const showMenu = useContextMenu();
-  // A failure to open from the context menu of a Worktree, which the inspector shows.
-  const { error: openingFailure, run: runOpening } = useOpening(() => {
-    setView({ kind: "settings", focusEditor: true });
-  });
-  // Why the Stop of the context menu of a row was refused, shown in the same place.
-  const [stopError, setStopError] = useState<string | null>(null);
-  const openingError = openingFailure ?? stopError;
   const showRowMenu = (target: Selection): void => {
     const picked = snapshot.kind === "status" ? resolve(target, snapshot.report) : null;
     if (picked === null || snapshot.kind !== "status") {
@@ -276,7 +283,7 @@ export function App({
     const key = failureKeyOf(picked);
     // A Seen failure is still a failure, the marks are offered on failures only.
     const failed = key !== null && failures.some((known) => sameFailure(known, key));
-    // Stop is offered where the inspector offers it: on a Service that runs and on an Isolated Compose service.
+    // Stop is offered where the drawer offers it: on a Service that runs and on an Isolated Compose service.
     const service =
       picked.kind === "service" && runs(picked.service)
         ? picked.service.service
@@ -340,7 +347,18 @@ export function App({
     );
   };
 
-  // Restart, Stop and the opening of the Worktree are carried out by the inspector, which shows how they went.
+  const settings = view.kind === "settings";
+  const checking = view.kind === "doctor";
+  const orphans = view.kind === "orphans";
+  const outside = view.kind === "outside";
+  // The Output drawer sits under the screens that list items to pick. Settings, the Orphans and the checks list none,
+  // nor do the Overview of a Daemon that knows nothing and a Worktree where nothing runs, as the mockup draws them.
+  const emptyOverview = current === null && !outside && overviewIsEmpty(needsYou, worktrees);
+  const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
+  const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
+
+  // Restart, Stop and Find in Output are carried out by the content of the drawer, which stays mounted while it is
+  // collapsed and shows how they went.
   useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
     switch (choice) {
       case "overview":
@@ -362,11 +380,28 @@ export function App({
           release(inspected);
         }
         break;
+      case "open-in-editor":
+        if (inspected !== null) {
+          runOpening(openWorktree(inspected.path, "editor"));
+        }
+        break;
+      case "open-in-terminal":
+        if (inspected !== null) {
+          runOpening(openWorktree(inspected.path, "terminal"));
+        }
+        break;
+      case "reveal-in-finder":
+        if (inspected !== null) {
+          runOpening(revealWorktree(inspected.path));
+        }
+        break;
+      case "show-output":
+        if (drawn) {
+          drawer.toggle();
+        }
+        break;
       case "restart":
       case "stop":
-      case "open-in-editor":
-      case "open-in-terminal":
-      case "reveal-in-finder":
       case "find-in-output":
         break;
       // Rust carries these out without the window, so it never sends them.
@@ -385,26 +420,6 @@ export function App({
     }
   });
 
-  const settings = view.kind === "settings";
-  const checking = view.kind === "doctor";
-  const orphans = view.kind === "orphans";
-  const outside = view.kind === "outside";
-  // Settings, the Orphans and the checks show nothing the inspector explains. The Jobs outside any Repository are picked
-  // for it.
-  // The Overview of a Daemon that knows nothing has no item for an inspector to explain either, as the mockup draws it.
-  const emptyOverview =
-    snapshot.kind === "status" &&
-    (view.kind === "overview" || (view.kind === "worktree" && current === null)) &&
-    overviewIsEmpty(snapshot.needsYou, worktrees);
-  const wide = settings || orphans || checking || emptyOverview;
-  // A failure to open from the context menu of a Worktree shows in the inspector, or above the center when a wide
-  // screen hides the inspector.
-  const openingAlert =
-    openingError === null ? null : (
-      <p role="alert" className="error">
-        {openingError}
-      </p>
-    );
   // The Overview and a Worktree draw their own title line, with the controls of the toolbar at its end, so the toolbar
   // is left out.
   const titled = snapshot.kind === "status";
@@ -432,6 +447,8 @@ export function App({
     if (processToShow?.kind === "foreign") {
       setView({ kind: "worktree", path: processToShow.worktree });
       setSelection(processToShow);
+      // A Foreign process is no failure, so the drawer that explains it does not open by itself.
+      drawer.show();
     }
   };
   const orphanDryRun = useOrphanScan(orphanScan);
@@ -443,7 +460,7 @@ export function App({
     setView({ kind: "settings", focusEditor: true });
   };
 
-  // Without a Daemon to read there is nothing for a sidebar or an inspector to hold, so the window is one screen.
+  // Without a Daemon to read there is nothing for a sidebar or a drawer to hold, so the window is one screen.
   if (isBlocking(snapshot)) {
     return <DaemonStateScreen snapshot={snapshot} store={store} doctor={doctor} lastAnswer={lastAnswer} />;
   }
@@ -451,7 +468,7 @@ export function App({
   return (
     <SelectionContext.Provider value={control}>
       <FailuresContext.Provider value={failures}>
-        <div className={wide ? "window window-settings" : "window"}>
+        <div className="window">
           <nav className="pane sidebar" aria-label="Worktrees">
             <div className="drag-strip" data-tauri-drag-region />
             <Sidebar
@@ -466,7 +483,7 @@ export function App({
               updatedAt={snapshot.kind === "status" ? snapshot.at : null}
               doctor={doctorRun}
               orphanScan={orphanDryRun}
-              needsYou={snapshot.kind === "status" ? snapshot.needsYou : []}
+              needsYou={needsYou}
               onSelect={(path) => {
                 setView({ kind: "worktree", path });
               }}
@@ -488,79 +505,91 @@ export function App({
               }}
             />
           </nav>
-          <main className="pane center">
-            {wide ? openingAlert : null}
-            {view.kind === "settings" ? (
-              <SettingsScreen focusEditor={view.focusEditor} />
-            ) : view.kind === "orphans" && snapshot.kind === "status" ? (
-              <OrphansScreen store={orphanScan} />
-            ) : view.kind === "outside" && snapshot.kind === "status" ? (
-              <OutsideRepositoriesScreen
-                jobs={snapshot.report.jobs_outside_repositories}
-                seen={snapshot.seen}
-                controls={
-                  <RefreshControls snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
-                }
-              />
-            ) : (
-              <>
-                {titled ? null : (
-                  <Toolbar snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
-                )}
-                {titled ? null : banner}
-                {view.kind === "doctor" ? (
-                  <DoctorScreen
-                    store={doctor}
-                    controls={
-                      <RefreshControls
-                        snapshot={snapshot}
-                        store={store}
-                        doctor={doctor}
-                        orphans={orphanScan}
-                      />
-                    }
-                    banner={banner}
-                    onShowOrphans={() => {
-                      setView({ kind: "orphans" });
-                    }}
-                    onShowProcess={processToShow === null ? null : showProcess}
-                  />
+          <div className="workspace">
+            <main className="pane center">
+              {openingError === null ? null : (
+                <p role="alert" className="error">
+                  {openingError}
+                </p>
+              )}
+              {view.kind === "settings" ? (
+                <SettingsScreen focusEditor={view.focusEditor} />
+              ) : view.kind === "orphans" && snapshot.kind === "status" ? (
+                <OrphansScreen store={orphanScan} />
+              ) : view.kind === "outside" && snapshot.kind === "status" ? (
+                <OutsideRepositoriesScreen
+                  jobs={snapshot.report.jobs_outside_repositories}
+                  seen={snapshot.seen}
+                  controls={
+                    <RefreshControls snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
+                  }
+                />
+              ) : (
+                <>
+                  {titled ? null : (
+                    <Toolbar snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
+                  )}
+                  {titled ? null : banner}
+                  {view.kind === "doctor" ? (
+                    <DoctorScreen
+                      store={doctor}
+                      controls={
+                        <RefreshControls
+                          snapshot={snapshot}
+                          store={store}
+                          doctor={doctor}
+                          orphans={orphanScan}
+                        />
+                      }
+                      banner={banner}
+                      onShowOrphans={() => {
+                        setView({ kind: "orphans" });
+                      }}
+                      onShowProcess={processToShow === null ? null : showProcess}
+                    />
+                  ) : (
+                    <Center
+                      snapshot={snapshot}
+                      current={current}
+                      doctor={doctor}
+                      banner={banner}
+                      controls={
+                        <RefreshControls
+                          snapshot={snapshot}
+                          store={store}
+                          doctor={doctor}
+                          orphans={orphanScan}
+                        />
+                      }
+                      onRelease={release}
+                      onNeedEditor={needEditor}
+                    />
+                  )}
+                </>
+              )}
+            </main>
+            {drawn ? (
+              <Drawer drawer={drawer}>
+                {selected === null ? (
+                  <DrawerContent drawer={drawer} label="Output">
+                    <p className="hint">
+                      {outside ? "Select a Job." : "Select a Service or a Job to see its output."}
+                    </p>
+                  </DrawerContent>
                 ) : (
-                  <Center
-                    snapshot={snapshot}
-                    current={current}
-                    doctor={doctor}
-                    banner={banner}
-                    controls={
-                      <RefreshControls
-                        snapshot={snapshot}
-                        store={store}
-                        doctor={doctor}
-                        orphans={orphanScan}
-                      />
-                    }
-                    onRelease={release}
-                    onNeedEditor={needEditor}
+                  <SelectedPanel
+                    key={selectedKey(selected)}
+                    drawer={drawer}
+                    selected={selected}
+                    at={snapshot.at}
+                    seen={snapshot.seen}
+                    onMarkSeen={onMarkSeen}
+                    onChanged={refresh}
                   />
                 )}
-              </>
-            )}
-          </main>
-          {wide ? null : (
-            <aside className="pane inspector" aria-label="Inspector">
-              {openingAlert}
-              <Inspector
-                current={current}
-                selected={selected}
-                hint={outside ? "Select a Job." : "Select a Service or a Job to see its output."}
-                at={snapshot.kind === "loading" ? 0 : snapshot.at}
-                seen={snapshot.kind === "status" ? snapshot.seen : []}
-                onMarkSeen={onMarkSeen}
-                onChanged={refresh}
-                onNeedEditor={needEditor}
-              />
-            </aside>
-          )}
+              </Drawer>
+            ) : null}
+          </div>
         </div>
         {releasing === null ? null : (
           <ReleaseSheet
@@ -1005,7 +1034,7 @@ function lineKey(line: NeedsYou): string {
   }
 }
 
-/** The item a line of Needs you picks for the inspector. */
+/** The item a line of Needs you picks for the drawer. */
 function targetOfLine(line: NeedsYou): Selection {
   switch (line.kind) {
     case "service":
@@ -1022,8 +1051,8 @@ function targetOfLine(line: NeedsYou): Selection {
 }
 
 /**
- * A failure is picked like any row, and its inspector holds Mark as Seen. A Foreign process is picked too, and its
- * inspector gives the command to stop it. A line that is Seen leaves Needs you, so a line here is never dimmed.
+ * A failure is picked like any row, and the drawer holds its Mark as Seen. A Foreign process is picked too, and the
+ * drawer gives the command to stop it. A line that is Seen leaves Needs you, so a line here is never dimmed.
  */
 function NeedsYouLine({ line, worktrees }: { line: NeedsYou; worktrees: WorktreeStatus[] }) {
   const target = targetOfLine(line);
@@ -1079,127 +1108,4 @@ function NeedsYouLine({ line, worktrees }: { line: NeedsYou; worktrees: Worktree
       throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
     }
   }
-}
-
-function Inspector({
-  current,
-  selected,
-  hint,
-  at,
-  seen,
-  onMarkSeen,
-  onChanged,
-  onNeedEditor,
-}: {
-  current: WorktreeStatus | null;
-  selected: Selected | null;
-  /** What the inspector says while nothing is picked and no Worktree is open. */
-  hint: string;
-  at: number;
-  seen: FailureKey[];
-  onMarkSeen: (key: FailureKey) => void;
-  onChanged: () => void;
-  onNeedEditor: () => void;
-}) {
-  if (selected !== null) {
-    return (
-      <>
-        <SelectedPanel
-          key={selectedKey(selected)}
-          selected={selected}
-          at={at}
-          seen={seen}
-          onMarkSeen={onMarkSeen}
-          onChanged={onChanged}
-        />
-        {selected.worktree === null ? null : (
-          <WorktreeActions
-            key={selected.worktree.path}
-            path={selected.worktree.path}
-            // The inspector of a Foreign process draws no Reveal in Finder, the Worktree menu still opens its Worktree.
-            buttons={selected.kind !== "foreign"}
-            onNeedEditor={onNeedEditor}
-          />
-        )}
-      </>
-    );
-  }
-  if (current === null) {
-    return <p className="hint">{hint}</p>;
-  }
-  return (
-    <>
-      <WorktreeFacts current={current} />
-      <WorktreeActions key={current.path} path={current.path} onNeedEditor={onNeedEditor} />
-    </>
-  );
-}
-
-/**
- * Reveals the Worktree in the Finder, and opens it in the editor or the terminal the settings name when Open in Editor,
- * Open in Terminal or Reveal in Finder of the menu bar ask for it, so that a failure shows here. The buttons that open it live in the
- * title line of the Worktree.
- */
-function WorktreeActions({
-  path,
-  buttons = true,
-  onNeedEditor,
-}: {
-  path: string;
-  /** Whether the button is drawn. Without it the menu bar still opens the Worktree, and a failure still shows. */
-  buttons?: boolean;
-  onNeedEditor: () => void;
-}) {
-  const { error, run } = useOpening(onNeedEditor);
-
-  useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
-    if (choice === "open-in-editor") {
-      run(openWorktree(path, "editor"));
-    } else if (choice === "open-in-terminal") {
-      run(openWorktree(path, "terminal"));
-    } else if (choice === "reveal-in-finder") {
-      run(revealWorktree(path));
-    }
-  });
-
-  return (
-    <div className="worktree-actions">
-      {buttons ? (
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            run(revealWorktree(path));
-          }}
-        >
-          Reveal in Finder
-        </button>
-      ) : null}
-      {error === null ? null : (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function WorktreeFacts({ current }: { current: WorktreeStatus }) {
-  return (
-    <>
-      <header className="inspector-head">
-        <h2 className="title">{basename(current.path)}</h2>
-        <p className="caption foreign-where">{current.main ? "Main worktree" : "Worktree"}</p>
-      </header>
-      <dl className="facts facts-grid">
-        <WorktreeNames worktree={current} />
-        <dt>Path</dt>
-        <dd className="mono">{current.path}</dd>
-        <dt>Services</dt>
-        <dd>{current.services.length}</dd>
-        <dt>Jobs</dt>
-        <dd>{current.jobs.length}</dd>
-      </dl>
-    </>
-  );
 }

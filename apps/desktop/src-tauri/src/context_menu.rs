@@ -108,7 +108,7 @@ fn native(window: &Window, entries: &[ContextEntry]) -> tauri::Result<Menu<tauri
 }
 
 /// Shows `entries` as a native context menu at the pointer. A menu that cannot be drawn shows nothing: the same
-/// actions stay in the menu bar and the inspector.
+/// actions stay in the menu bar and the Output drawer.
 #[tauri::command]
 #[expect(
     clippy::needless_pass_by_value,

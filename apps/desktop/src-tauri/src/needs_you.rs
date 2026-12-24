@@ -58,7 +58,7 @@ pub(crate) enum NeedsYou {
 }
 
 /// What a click on a line of "Needs you", in the menu or on its banner, opens the window on: the item itself, which the
-/// window selects in the inspector, or the Worktree of a Foreign process, which the inspector does not explain.
+/// window selects, or the Worktree of a Foreign process, which it does not select.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Place {
