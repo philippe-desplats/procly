@@ -117,7 +117,8 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
   useLayoutEffect(() => {
     if (waiting === null && picked.current !== null) {
       if (open) {
-        picked.current.scrollIntoView({ block: "nearest" });
+        // The whole tile holds its port pills under its button.
+        (picked.current.closest("li") ?? picked.current).scrollIntoView({ block: "nearest" });
       }
       picked.current = null;
     }

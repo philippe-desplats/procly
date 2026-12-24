@@ -959,6 +959,8 @@ describe("a double click on a tile the drawer would cover", () => {
   let boxes = RECORDED;
   /** How far the list has scrolled up. */
   let scrolled = 0;
+  /** How much of each tile sits under its button, where several port pills take a line of their own. */
+  let underButton = 0;
 
   const pickers = (): Element[] => [...screen.getByRole("main").querySelectorAll("[data-picker]")];
   /** The top edge of the drawer, from the height the app gives it, else that of its bar alone. */
@@ -976,11 +978,14 @@ describe("a double click on a tile the drawer would cover", () => {
   beforeEach(() => {
     boxes = RECORDED;
     scrolled = 0;
+    underButton = 0;
     vi.stubGlobal("innerHeight", WINDOW);
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function rect(this: Element) {
-      const known = boxes[pickers().indexOf(this)];
+      // A whole tile or row holds its button, and what sits under it.
+      const whole = this.matches("li");
+      const known = boxes[pickers().indexOf(whole ? (this.querySelector("[data-picker]") ?? this) : this)];
       const top = (known?.top ?? 0) - scrolled;
-      return { top, bottom: top + (known?.height ?? 0) } as DOMRect;
+      return { top, bottom: top + (known?.height ?? 0) + (whole ? underButton : 0) } as DOMRect;
     });
     // As the window does for the nearest edge: the list scrolls until the picker is just above the drawer.
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function scroll(this: Element) {
@@ -1084,6 +1089,16 @@ describe("a double click on a tile the drawer would cover", () => {
 
     expect(drawerTop()).toBe(OPEN);
     expect(bottomOf(MAIN_API)).toBe(drawerTop());
+  });
+
+  it("brings the whole tile above the drawer, what sits under its button included", async () => {
+    underButton = 24;
+    await openFailing();
+
+    press(at(MAIN_API), 1);
+    wait(500);
+
+    expect(bottomOf(MAIN_API) + underButton).toBe(drawerTop());
   });
 
   it("waits for a tile that only the bottom bar puts under the drawer", async () => {

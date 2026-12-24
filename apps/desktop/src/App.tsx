@@ -600,6 +600,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                         }
                         onRelease={release}
                         onNeedEditor={needEditor}
+                        onShowOrphans={() => {
+                          setView({ kind: "orphans" });
+                        }}
                         onShowOutput={(target) => {
                           setSelection(target);
                           drawer.show();
@@ -721,6 +724,7 @@ function Center({
   banner,
   onRelease,
   onNeedEditor,
+  onShowOrphans,
   ...acts
 }: {
   snapshot: Exclude<DaemonSnapshot, BlockingSnapshot>;
@@ -732,6 +736,7 @@ function Center({
   banner: ReactNode;
   onRelease: (worktree: WorktreeStatus) => void;
   onNeedEditor: () => void;
+  onShowOrphans: () => void;
 } & LineActs) {
   switch (snapshot.kind) {
     case "loading":
@@ -757,6 +762,7 @@ function Center({
           banner={banner}
           onRelease={onRelease}
           onNeedEditor={onNeedEditor}
+          onShowOrphans={onShowOrphans}
         />
       );
     default: {
