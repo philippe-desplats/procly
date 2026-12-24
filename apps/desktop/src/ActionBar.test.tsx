@@ -174,6 +174,24 @@ describe("the primary action the bar names for the selection", () => {
     expect(primary()).toHaveAccessibleName("Restart");
   });
 
+  it("names Restart for a healthy Service that listens nowhere", async () => {
+    rust(
+      answered(
+        altered(([web]) => {
+          const worker = web?.services[1];
+          if (worker !== undefined) {
+            Object.assign(worker, { state: "healthy" });
+          }
+        }),
+      ),
+    );
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web", "worker");
+
+    expect(primary()).toHaveAccessibleName("Restart");
+  });
+
   it("names Mark as Seen for a Job whose failure is not Seen", async () => {
     rust(answered(failedBuild, { needsYou: [buildFailure] }));
     render(<App store={createDaemonStore()} />);
@@ -457,6 +475,9 @@ describe("Enter", () => {
       await enter(document.body, held);
     }
     await enter(document.body, { repeat: true });
+    for (const key of [" ", "r", "Tab"]) {
+      fireEvent.keyDown(document.body, { key });
+    }
 
     expect(actions(sent)).toEqual([]);
     // The same window does run the action on a bare Enter.
