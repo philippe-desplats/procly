@@ -47,6 +47,13 @@ describe("the window", () => {
     expect(declarations(".action-bar")).toMatch(/grid-column:\s*1 \/ -1\s*;/);
   });
 
+  it("lets a long command in the bar give way without taking the room of its Worktree", () => {
+    // 2 tracks that grow together, each up to its text: the shorter text is whole first, and the longer takes the rest.
+    expect(declarations(".action-bar-target")).toMatch(
+      /grid-template-columns:\s*minmax\(0, max-content\) minmax\(0, max-content\)\s*;/,
+    );
+  });
+
   it("lets the window alone size the open drawer, so that its handle announces the height it is drawn at", () => {
     expect(css).not.toMatch(/\.drawer-open\b/);
     expect(declarations(".drawer")).not.toMatch(/(min|max)-height/);
