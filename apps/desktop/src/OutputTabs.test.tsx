@@ -694,7 +694,7 @@ describe("the tabs past the width of the bar", () => {
     doubleClick(row("site", "docs-preview"));
   }
 
-  const more = (): HTMLElement | null => within(drawer()).queryByRole("button", { name: /more tabs?$/ });
+  const more = (): HTMLElement | null => within(drawer()).queryByRole("button", { name: /more tabs?(,|$)/ });
 
   it("all show while they fit, each at its least width of 136 px", async () => {
     await open3();
@@ -771,6 +771,68 @@ describe("the tabs past the width of the bar", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(within(drawer()).queryByRole("menu")).toBeNull();
+  });
+
+  it("mark +N while it holds an unseen failure", async () => {
+    await open(answered(overview, [LOGIN_FAILURE]));
+    doubleClick(row("worker", "web"));
+    doubleClick(row("site", "docs-preview"));
+    const mark = (): Element | null | undefined => more()?.querySelector('[data-glyph="failure"]');
+
+    resize(46 + 138);
+
+    expect(labels()).toEqual(["site · docs-preview"]);
+    expect(more()).toHaveAccessibleName("2 more tabs, 1 with an unseen failure");
+    expect(more()).toHaveAttribute("title", "2 more tabs, 1 with an unseen failure");
+    expect(mark()).not.toBeNull();
+
+    // Marked as Seen, it is one more tab among the others.
+    await tick(answered(overview, []));
+    expect(more()).toHaveAccessibleName("2 more tabs");
+    expect(mark()).toBeNull();
+  });
+
+  it("leave +N unmarked while the unseen failure is in the bar", async () => {
+    await open(answered(overview, [LOGIN_FAILURE]));
+    doubleClick(row("worker", "web"));
+    doubleClick(row("site", "docs-preview"));
+
+    resize(46 + 2 * 138);
+
+    expect(labels()).toEqual([LOGIN_TAB, "site · docs-preview"]);
+    expect(more()).toHaveAccessibleName("1 more tab");
+  });
+
+  /** Closes a tab as the keyboard does: the focus is on its cross, which is then pressed. */
+  function closeFromKeyboard(label: string): void {
+    const cross = within(drawer()).getByRole("button", { name: `Close ${label}` });
+    act(() => {
+      cross.focus();
+    });
+    fireEvent.click(cross);
+  }
+
+  it("give the focus to the tab that takes the place of the only one in the bar, once closed", async () => {
+    await open3();
+    resize(46 + 138);
+
+    closeFromKeyboard("site · docs-preview");
+
+    expect(labels()).toEqual(["worker · main"]);
+    expect(tabs()[0]).toHaveFocus();
+  });
+
+  it("give it to the next one when nothing is picked", async () => {
+    await open3();
+    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: /^Overview/ }));
+    resize(46 + 138);
+    expect(labels()).toEqual(["api · main"]);
+
+    closeFromKeyboard("api · main");
+
+    expect(labels()).toEqual(["worker · main"]);
+    expect(tabs()[0]).toHaveFocus();
   });
 
   it("move the focus between the entries of the menu with the arrows", async () => {

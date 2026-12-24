@@ -11,6 +11,8 @@ export interface OutputTab {
   selection: Selection;
   item: Selected;
   pinned: boolean;
+  /** Whether its item is a failure that Needs you still lists, which is one not marked as Seen. */
+  unseen: boolean;
   /** The Service, the command of the Job or the Foreign process. */
   name: string;
   /** The Worktree, or the directory of a Job outside Repositories, told apart from the other tabs of the same name. */
@@ -70,12 +72,17 @@ export function useOutputTabs(
         ? []
         : [{ selection, pinned: false }];
     const tabs = [...pinned.map((kept) => ({ selection: kept, pinned: true })), ...preview];
+    const unseen = (answer?.needsYou ?? []).filter((line) => failureKey(line) !== null).map(targetOfLine);
     return withTails(
       toldApart(
         report,
         tabs.flatMap((tab) => {
           const item = resolve(tab.selection, report);
-          return item === null ? [] : [{ ...tab, item, name: nameOf(item), where: whereOf(item), tail: "" }];
+          if (item === null) {
+            return [];
+          }
+          const failed = unseen.some((target) => sameSelection(target, tab.selection));
+          return [{ ...tab, item, unseen: failed, name: nameOf(item), where: whereOf(item), tail: "" }];
         }),
       ),
     );

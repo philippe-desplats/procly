@@ -30,17 +30,27 @@ export function OutputTabs({
   const width = useWidth(strip);
   const isActive = (tab: OutputTab): boolean => sameSelection(selection, tab.selection);
   const [visible, hidden] = fitted(tabs, width, isActive);
+  // The item whose tab takes the focus of a tab just closed, once the strip is drawn without it.
+  const focusOn = useRef<Selection | null>(null);
+  useLayoutEffect(() => {
+    const target = focusOn.current;
+    if (target !== null) {
+      focusOn.current = null;
+      const place = visible.findIndex((tab) => sameSelection(target, tab.selection));
+      strip?.querySelectorAll<HTMLElement>('[role="tab"]')[Math.max(0, place)]?.focus();
+    }
+  });
   // Closing the tab on show leaves the pick to the pinned one before it, or to the one after. With none left, the item
   // stays picked and its Output moves to the preview tab.
   const close = (tab: OutputTab): void => {
-    // The cross goes with its tab, so the focus moves to the tab beside it, which stays.
-    const buttons = strip?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [];
-    const place = visible.indexOf(tab);
-    (buttons[place - 1] ?? buttons[place + 1])?.focus();
-    onClose(tab.selection);
     // The tab on show is pinned here, so there is no preview tab among its neighbours.
     const at = tabs.indexOf(tab);
     const next = tabs[at - 1] ?? tabs[at + 1];
+    // The cross goes with its tab, so the focus moves to the tab beside it in the bar. With none, it goes to the one that
+    // takes its place, from behind +N, or to the preview tab its item is left with.
+    const place = visible.indexOf(tab);
+    focusOn.current = (visible[place - 1] ?? visible[place + 1] ?? next ?? tab).selection;
+    onClose(tab.selection);
     if (isActive(tab) && next !== undefined) {
       onOpen(next);
     }
@@ -233,20 +243,28 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
     const step = event.key === "ArrowDown" ? 1 : -1;
     entries[(at + step + entries.length) % entries.length]?.focus();
   };
+  const failed = tabs.filter((tab) => tab.unseen).length;
   const count = `${String(tabs.length)} more ${tabs.length === 1 ? "tab" : "tabs"}`;
+  // A failure the developer has not seen stays in sight while its tab is not.
+  const name =
+    failed === 0
+      ? count
+      : `${count}, ${String(failed)} with ${failed === 1 ? "an unseen failure" : "unseen failures"}`;
   return (
     <div ref={box} className="drawer-more">
       <button
         ref={button}
         type="button"
         className="drawer-more-button"
-        aria-label={count}
+        aria-label={name}
+        title={name}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
           setOpen(!open);
         }}
       >
+        {failed === 0 ? null : <StateGlyph tone="fail" glyph="failure" />}
         {`+${String(tabs.length)}`}
       </button>
       {open ? (

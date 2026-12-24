@@ -358,9 +358,13 @@ body {
 }
 
 .drawer-more .drawer-more-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   min-width: 34px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 6px;
   border-radius: 7px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
