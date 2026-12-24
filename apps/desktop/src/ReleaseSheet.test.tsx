@@ -7,6 +7,7 @@ import { App } from "./App";
 import { createDaemonStore, type Update } from "./daemon";
 import recordedRelease from "./fixtures/release.json";
 import recordedRetention from "./fixtures/release-retention.json";
+import { MENU_CHOICE } from "./menu";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { Response } from "./protocol/Response";
 
@@ -169,6 +170,17 @@ async function openWorktree(name: RegExp): Promise<HTMLElement> {
 async function openSheet(): Promise<HTMLElement> {
   const center = await openWorktree(/^web-fix/);
   fireEvent.click(await within(center).findByRole("button", { name: "Release…" }));
+  return screen.findByRole("dialog");
+}
+
+/**
+ * Opens the sheet of `web-fix` once Git no longer lists it: its header offers Show Orphans alone, so the Worktree menu
+ * of the menu bar is what releases it.
+ */
+async function openRemovedSheet(): Promise<HTMLElement> {
+  const center = await openWorktree(/^web-fix/);
+  await within(center).findByRole("button", { name: "Show Orphans" });
+  await act(() => emit(MENU_CHOICE, "release"));
   return screen.findByRole("dialog");
 }
 
@@ -376,7 +388,7 @@ describe("the Worktree release sheet", () => {
   it("does not warn about a Worktree git no longer lists", async () => {
     app({ listed: false });
 
-    const sheet = within(await openSheet());
+    const sheet = within(await openRemovedSheet());
 
     await sheet.findByRole("heading", { name: "Will stop" });
     expect(sheet.queryByRole("alert")).not.toBeInTheDocument();
@@ -633,7 +645,7 @@ describe("the Worktree release sheet", () => {
         listed: false,
         releasing: () => Promise.reject({ kind: "unreachable", message: "no Daemon answers" }),
       });
-      const dialog = await openSheet();
+      const dialog = await openRemovedSheet();
       fireEvent.click(await within(dialog).findByRole("button", { name: "Release" }));
 
       const error = await within(dialog).findByRole("alert");

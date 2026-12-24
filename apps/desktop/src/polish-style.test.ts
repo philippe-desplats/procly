@@ -19,13 +19,6 @@ describe("the sheets of a screen that holds the whole window", () => {
   });
 });
 
-describe("Release… under the title line of a Worktree", () => {
-  // The line sits at the top of the pane, so a margin of 18px leaves the 18px of air of the mockup.
-  it("sits 18px under the line", () => {
-    expect(declarations(".actions-row.release-row")).toMatch(/margin-top:\s*18px\s*;/);
-  });
-});
-
 describe("the title line of a screen", () => {
   // The line is pinned by the 16px of padding of the pane it bleeds into, so it sticks 16px above where 0 would put it:
   // with 0 it sat 16px under its place in the flow, and the first row under it touched its rule (measured in the window).

@@ -165,8 +165,15 @@ describe("the title line of a screen", () => {
     expect(value(declarations(".title-bar .caption"), "white-space")).toBe("nowrap");
   });
 
-  it("gives Release… the 18px of air of the mockup under a bar that sticks where it sits in the flow", () => {
-    expect(declarations(".title-bar")).toMatch(/top:\s*-16px\s*;/);
-    expect(px(value(declarations(".actions-row.release-row"), "margin-top"))).toBe(18);
+  it("gives the facts of a Worktree no width of their own, wraps them and cuts a long one with an ellipsis", () => {
+    const facts = declarations(".worktree-facts");
+    expect(value(facts, "width")).toBe("0");
+    expect(value(facts, "min-width")).toBe("100%");
+    expect(value(facts, "flex-wrap")).toBe("wrap");
+    expect(value(declarations(".worktree-fact"), "min-width")).toBe("0");
+    const fact = declarations(".worktree-value");
+    expect(value(fact, "overflow")).toBe("hidden");
+    expect(value(fact, "text-overflow")).toBe("ellipsis");
+    expect(value(fact, "white-space")).toBe("nowrap");
   });
 });

@@ -111,7 +111,7 @@ function WorktreeGroup({ worktree, seen, at }: { worktree: WorktreeStatus; seen:
   );
 }
 
-function ServiceTile({
+export function ServiceTile({
   service,
   worktree,
   seen,
@@ -145,7 +145,7 @@ function ServiceTile({
 }
 
 /** An Isolated Compose service: the answer lists the containers that run, and no other state of them. */
-function ComposeTile({ container, worktree }: { container: ContainerStatus; worktree: string }) {
+export function ComposeTile({ container, worktree }: { container: ContainerStatus; worktree: string }) {
   return (
     <Tile
       target={{ kind: "compose", worktree, service: container.service }}
@@ -159,7 +159,7 @@ function ComposeTile({ container, worktree }: { container: ContainerStatus; work
 }
 
 /** A Job, which the answer gives no start time: its id names it, and `meta` says where it runs outside a Repository. */
-function JobTile({ job, seen, meta }: { job: JobStatus; seen: FailureKey[]; meta: string }) {
+export function JobTile({ job, seen, meta }: { job: JobStatus; seen: FailureKey[]; meta: string }) {
   const key: FailureKey = { kind: "job", id: job.id };
   const failed = useFailed(key);
   const marked = isSeen(seen, key);
@@ -176,7 +176,7 @@ function JobTile({ job, seen, meta }: { job: JobStatus; seen: FailureKey[]; meta
   );
 }
 
-function ForeignTile({ process, worktree }: { process: ForeignProcess; worktree: string }) {
+export function ForeignTile({ process, worktree }: { process: ForeignProcess; worktree: string }) {
   return (
     <Tile
       target={{ kind: "foreign", worktree, process: foreignId(process) }}

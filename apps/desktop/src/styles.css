@@ -1163,6 +1163,183 @@ body {
   color: var(--muted);
 }
 
+/* The title line of a Worktree: its folder in the face of a path, and under it its branch, path and slug. They add
+   nothing to the width the title asks for, so a long path never pushes the actions to a line of their own. */
+.worktree-bar .title {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.worktree-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: 0;
+  min-width: 100%;
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.worktree-fact {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.worktree-fact dd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+}
+
+.worktree-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--faint);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+}
+
+/* A section of a screen: its heading, what it says about what it holds, and an action at the end of the line. */
+.section {
+  margin-top: 20px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 22px;
+  margin-bottom: 8px;
+}
+
+.section-title {
+  flex: none;
+  margin: 0;
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.section-meta {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.section-action {
+  flex: none;
+  margin-left: auto;
+}
+
+.badges {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: var(--size-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-fail {
+  background: color-mix(in srgb, var(--fail) 10%, transparent);
+  color: var(--fail);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
+}
+
+.link-button {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--size-small);
+  cursor: default;
+}
+
+.link-button:hover {
+  color: var(--text);
+}
+
+/* The checks of a Worktree sit in one box, under their heading. */
+.worktree-checks .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.worktree-checks .checks > .item:last-child {
+  border-bottom: 0;
+}
+
+/* A Worktree where nothing runs, in one box where its tiles would be. */
+.worktree-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 28px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  text-align: center;
+}
+
+.worktree-empty .glyph {
+  width: 16px;
+  height: 16px;
+  color: var(--ended);
+}
+
+.worktree-empty .title,
+.worktree-empty p {
+  margin: 0;
+}
+
+.worktree-empty p {
+  max-width: 52ch;
+}
+
+.foot-note {
+  margin: 20px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The folder in front of the directory of a group of Jobs outside any Repository. */
+.tile-group-head .fact-icon {
+  align-self: center;
+}
+
 /* What the developer just did, under the title bar, over the middle of the center. */
 .toast-region {
   position: fixed;
@@ -1804,17 +1981,6 @@ body {
   .skel {
     animation: none;
   }
-}
-
-.actions-row {
-  display: flex;
-  gap: 8px;
-  margin: 12px 0;
-}
-
-/* Release… under the title line of a Worktree: 18px of air under the line, as the mockup leaves it. */
-.actions-row.release-row {
-  margin-top: 18px;
 }
 
 /* How many Orphans are checked, and the button that checks or unchecks them all. */

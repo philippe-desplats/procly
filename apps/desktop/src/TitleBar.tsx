@@ -10,6 +10,7 @@ export function TitleBar({
   tooltip,
   beside,
   under,
+  facts,
   actions,
   className,
   children,
@@ -19,8 +20,10 @@ export function TitleBar({
   tooltip?: string;
   /** What follows the title on its line, quietly: the mark of a removed Worktree, the legend of the Main worktree. */
   beside?: ReactNode;
-  /** A quiet line under the title, cut with an ellipsis, such as the path of a Worktree. */
+  /** A quiet line under the title, cut with an ellipsis, such as when the checks ran. */
   under?: string;
+  /** The facts under the title, such as the branch and the path of a Worktree, which wrap. */
+  facts?: ReactNode;
   /** The buttons that act on what the screen shows, between the title and the controls. */
   actions?: ReactNode;
   className?: string;
@@ -35,6 +38,7 @@ export function TitleBar({
           {beside}
         </div>
         {under === undefined ? null : <p className="title-under">{under}</p>}
+        {facts}
       </div>
       {actions === undefined ? null : <div className="title-actions">{actions}</div>}
       {children === undefined ? null : <div className="title-controls">{children}</div>}
