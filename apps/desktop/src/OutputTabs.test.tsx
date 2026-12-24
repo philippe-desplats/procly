@@ -213,6 +213,32 @@ describe("a pinned tab", () => {
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
     expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("leaves the pick to the tab before the middle one, and to the one after the first", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+    doubleClick(row("worker", "web"));
+    doubleClick(row("site", "docs-preview"));
+
+    fireEvent.click(tabs()[1] as HTMLElement);
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+    expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+    expect(row("site", "docs-preview")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the pick when another tab is closed", async () => {
+    await open();
+    doubleClick(row("api", "web"));
+    doubleClick(row("worker", "web"));
+    fireEvent.click(row("site", "docs-preview"));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+
+    expect(row("site", "docs-preview")).toHaveAttribute("aria-pressed", "true");
+    expect(labels()).toEqual(["api · main", "site · docs-preview"]);
+  });
 });
 
 /** The `api` of web-login, which exited with code 1, as a line of Needs you. */
@@ -366,6 +392,25 @@ describe("the other items a tab holds", () => {
 });
 
 describe("the label of a tab", () => {
+  it("gives their directory to 2 Jobs outside Repositories that read the same", async () => {
+    const twins = changed((status) => {
+      status.jobs_outside_repositories = ["/tmp/a/demo", "/tmp/b/demo"].map((cwd) => ({
+        id: cwd,
+        command: "npx serve",
+        cwd,
+        state: "running" as const,
+      }));
+    });
+    await open(answered(twins));
+    fireEvent.click(screen.getByRole("button", { name: "2 Jobs" }));
+
+    const [first, second] = await screen.findAllByRole("button", { name: /npx serve/ });
+    doubleClick(first);
+    fireEvent.click(second as HTMLElement);
+
+    expect(labels()).toEqual(["npx serve · demo (/tmp/a/demo)", "npx serve · demo (/tmp/b/demo)"]);
+  });
+
   it("adds nothing to 2 Jobs of the same command in the same Worktree", async () => {
     const webMain = "/p/work/acme/web";
     const twice = changed((status) => {
@@ -522,6 +567,15 @@ describe("the tabs past the width of the bar", () => {
     expect(more()).toHaveAccessibleName("2 more tabs");
   });
 
+  it("keep room for +N itself, which takes the place a second tab would have had", async () => {
+    await open3();
+
+    resize(2 * 138 + 10);
+
+    expect(tabs()).toHaveLength(1);
+    expect(more()).toHaveTextContent("+2");
+  });
+
   it("are picked from the menu, which then holds what left the bar", async () => {
     await open3();
     resize(46 + 2 * 138);
@@ -553,6 +607,9 @@ describe("the tabs past the width of the bar", () => {
     expect(button).toHaveFocus();
 
     fireEvent.click(button);
+    // A press on an entry is not one outside: the entry is still there for the click that follows.
+    fireEvent.pointerDown(within(drawer()).getAllByRole("menuitem")[0] as HTMLElement);
+    expect(within(drawer()).getByRole("menu")).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
     expect(within(drawer()).queryByRole("menu")).toBeNull();
 

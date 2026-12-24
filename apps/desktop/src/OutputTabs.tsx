@@ -210,7 +210,6 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       event.preventDefault();
-      event.stopPropagation();
       close();
       return;
     }
