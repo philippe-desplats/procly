@@ -1,24 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { worktreeLabel, worktreeName, worktreeTooltip } from "./labels";
+import { worktreeName, worktreeTooltip } from "./labels";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
 
-describe("the label of a Worktree", () => {
-  it("is its branch", () => {
-    expect(worktreeLabel({ path: "/p/work/acme/web-fix", slug: "web_fix", branch: "fix/login" })).toBe(
-      "fix/login",
-    );
-  });
-
-  it("falls back to the basename of its path, without a detached marker, when there is no branch", () => {
-    const detached = { path: "/p/work/acme/web-fix/", slug: "web_fix" };
-
-    expect(worktreeLabel({ ...detached, branch: null })).toBe("web-fix");
-    expect(worktreeLabel(detached)).toBe("web-fix");
-    expect(worktreeLabel({ ...detached, branch: "" })).toBe("web-fix");
-    expect(worktreeLabel({ ...detached, branch: null })).not.toMatch(/detached/i);
-  });
-
+describe("the names of a Worktree", () => {
   it("shows the branch, the basename and the slug in its tooltip", () => {
     const tooltip = worktreeTooltip({ path: "/p/work/acme/web-fix", slug: "web_fix", branch: "fix/login" });
 

@@ -9,15 +9,6 @@ export function basename(path: string): string {
 
 type Named = Pick<WorktreeStatus, "path" | "slug" | "branch">;
 
-/**
- * What the drawer header calls a Worktree: its branch, or the basename of its path when it has none. Nothing marks a
- * detached `HEAD`. The bars name it by `worktreeName`.
- */
-export function worktreeLabel(worktree: Named): string {
-  const branch = worktree.branch ?? "";
-  return branch === "" ? basename(worktree.path) : branch;
-}
-
 /** The 3 names a Worktree goes by, each with what it is, as the tooltip and the Output drawer list them. */
 export function worktreeNames(worktree: Named): [name: string, value: string][] {
   const branch = worktree.branch ?? "";
@@ -36,7 +27,7 @@ export function worktreeTooltip(worktree: Named): string {
 }
 
 /**
- * What the bars of the window call the Worktree at `path`: its folder, as the sidebar and its title line do, then its
+ * What the bars and the drawer call the Worktree at `path`: its folder, as the sidebar and its title line do, then its
  * Repository when another Worktree has a folder of the same name, or its path when their Repositories read the same
  * too. Nothing when no Worktree of the status is there.
  */
@@ -60,7 +51,7 @@ export function worktreeName(repositories: RepositoryStatus[], path: string): st
   return `${folder} (${shared ? path : found.repository})`;
 }
 
-/** "3 need you", "1 needs you":how many lines of Needs you there are, as the sidebar and the Actions panel say it. */
+/** "3 need you", "1 needs you": how many lines of Needs you there are, as the sidebar and the Actions panel say it. */
 export function needsYouCount(count: number): string {
   return `${count} ${count === 1 ? "needs" : "need"} you`;
 }

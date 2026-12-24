@@ -662,7 +662,7 @@ describe("the actions that show where a problem is", () => {
 
       const drawer = await screen.findByRole("region", { name: "Output" });
       expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
-      expect(within(drawer).getByText("Foreign process in main")).toBeInTheDocument();
+      expect(within(drawer).getByText("Foreign process in web")).toBeInTheDocument();
       // The entry of the Worktree in the sidebar says the same command, so the tile is looked for in the center.
       const center = screen.getByRole("main");
       expect(within(center).getByRole("button", { name: /procly-test-server/ })).toHaveAttribute(

@@ -28,8 +28,14 @@ export const PrimaryActionHidden = createContext(false);
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
 const PICKED = '[data-picker][aria-pressed="true"]';
 
-/** The Repositories on show, which say how the bar names the Worktree a primary action acts in. */
-export const PrimaryActionRepositories = createContext<RepositoryStatus[]>([]);
+/** The Repositories on show, which say how the bars and the drawer name a Worktree. */
+export const ShownRepositories = createContext<RepositoryStatus[]>([]);
+
+/** What names the directory at a path: the name of the Worktree there, or the path when it is none. */
+export function useWorktreeName(): (path: string) => string {
+  const repositories = useContext(ShownRepositories);
+  return (path) => worktreeName(repositories, path) ?? path;
+}
 
 /**
  * What a primary action acts on: the name of the item and the directory it runs in, which the bar writes as the name of
@@ -64,7 +70,7 @@ export function PrimaryAction({
 }) {
   const { element: slot, name } = useContext(PrimaryActionSlot);
   const hidden = useContext(PrimaryActionHidden);
-  const repositories = useContext(PrimaryActionRepositories);
+  const nameOf = useWorktreeName();
   // The named action runs the newest `run`, which may be long after it was named.
   const latest = useRef(run);
   useEffect(() => {
@@ -123,7 +129,7 @@ export function PrimaryAction({
   if (slot === null || hidden) {
     return null;
   }
-  const place = target === undefined ? "" : (worktreeName(repositories, target.where) ?? target.where);
+  const place = target === undefined ? "" : nameOf(target.where);
   return createPortal(
     <>
       {target === undefined ? null : (

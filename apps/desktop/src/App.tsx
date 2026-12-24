@@ -34,12 +34,7 @@ import { createOrphanScanStore, useOrphanScan, type OrphanScanStore } from "./or
 import { OrphansScreen } from "./OrphansScreen";
 import { OutputTabs } from "./OutputTabs";
 import { useOutputTabs, type OutputTab } from "./tabs";
-import {
-  PrimaryActionHidden,
-  PrimaryActionRepositories,
-  PrimaryActionSlot,
-  type NamedAction,
-} from "./PrimaryAction";
+import { PrimaryActionHidden, PrimaryActionSlot, ShownRepositories, type NamedAction } from "./PrimaryAction";
 import { endedItems, runningItems, type EndedItem, type RunningItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext, useRowDoubleClick } from "./selectable";
@@ -599,7 +594,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
       <FailuresContext.Provider value={failures}>
         <FilterContext.Provider value={filter}>
           <PrimaryActionSlot.Provider value={primaryPlace}>
-            <PrimaryActionRepositories.Provider value={repositories}>
+            <ShownRepositories.Provider value={repositories}>
               <div className="window">
                 <nav className="pane sidebar" aria-label="Worktrees">
                   <div className="drag-strip" data-tauri-drag-region />
@@ -771,7 +766,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                   <ActionsPanel sections={sections} barActs={named !== null} onClose={closePanel} />
                 ) : null}
               </div>
-            </PrimaryActionRepositories.Provider>
+            </ShownRepositories.Provider>
           </PrimaryActionSlot.Provider>
         </FilterContext.Provider>
         {releasing === null ? null : (
