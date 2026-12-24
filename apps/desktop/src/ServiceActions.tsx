@@ -2,11 +2,9 @@ import { useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
-import { useTauriEvent } from "./doctor";
 import { basename } from "./labels";
-import { MENU_CHOICE } from "./menu";
+import { useMenuChoice } from "./menu";
 import { PrimaryAction } from "./PrimaryAction";
-import type { MenuChoice } from "./protocol/MenuChoice";
 import { commandIn, restartService, stopService } from "./services";
 import { useCopy } from "./Toast";
 
@@ -76,7 +74,7 @@ export function ServiceActions({
   };
 
   // Restart and Stop of the menu bar act on the selection, which is this Service, as these buttons do.
-  useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
+  useMenuChoice((choice) => {
     if (busy) {
       return;
     }

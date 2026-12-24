@@ -34,6 +34,8 @@ pub(crate) enum Choice {
     ShowOutput,
     /// Asks the poller for an answer at once. It never restarts anything.
     Refresh,
+    /// Opens the Actions panel of the window, or closes it when it is open.
+    Actions,
     /// Copies the `procly logs` command of the selection.
     CopyLogsCommand,
     /// Restarts the selection, as the Output drawer does.
@@ -68,13 +70,14 @@ pub(crate) enum Choice {
 pub(crate) const HELP_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#readme");
 
 /// Every [`Choice`], so that an id is read back and every item is drawn.
-const CHOICES: [Choice; 19] = [
+const CHOICES: [Choice; 20] = [
     Choice::Settings,
     Choice::Overview,
     Choice::Doctor,
     Choice::Orphans,
     Choice::ShowOutput,
     Choice::Refresh,
+    Choice::Actions,
     Choice::CopyLogsCommand,
     Choice::Restart,
     Choice::Stop,
@@ -106,6 +109,7 @@ impl Choice {
             Self::Orphans => "orphans",
             Self::ShowOutput => "show-output",
             Self::Refresh => "refresh",
+            Self::Actions => "actions",
             Self::CopyLogsCommand => "copy-logs-command",
             Self::Restart => "restart",
             Self::Stop => "stop",
@@ -139,6 +143,7 @@ impl Choice {
             Self::Orphans => "Orphans",
             Self::ShowOutput => "Show Output",
             Self::Refresh => "Refresh",
+            Self::Actions => "Actions…",
             Self::CopyLogsCommand => "Copy Logs Command",
             Self::Restart => "Restart",
             Self::Stop => "Stop",
@@ -164,6 +169,7 @@ impl Choice {
             Self::Doctor => Some("CmdOrCtrl+Shift+D"),
             Self::ShowOutput => Some("CmdOrCtrl+J"),
             Self::Refresh => Some("CmdOrCtrl+R"),
+            Self::Actions => Some("CmdOrCtrl+K"),
             Self::Stop => Some("CmdOrCtrl+."),
             Self::OpenInEditor => Some("CmdOrCtrl+E"),
             Self::OpenInTerminal => Some("CmdOrCtrl+T"),
@@ -191,10 +197,17 @@ impl Choice {
     }
 
     /// Whether the item can be chosen with what the window has selected. The items of the Procly and View menus always
-    /// can, but Show Output, which needs the window to draw the drawer.
+    /// can, but Show Output, which needs the window to draw the drawer. So can Actions, whose panel lists what the
+    /// selection allows.
     fn enabled(self, context: &MenuContext) -> bool {
         match self {
-            Self::Settings | Self::Overview | Self::Doctor | Self::Orphans | Self::Refresh | Self::Help => true,
+            Self::Settings
+            | Self::Overview
+            | Self::Doctor
+            | Self::Orphans
+            | Self::Refresh
+            | Self::Actions
+            | Self::Help => true,
             Self::ShowOutput => context.drawer,
             Self::CopyLogsCommand => context.logs_command.is_some(),
             Self::Restart => context.restart,
@@ -325,6 +338,8 @@ const BAR: [Submenu; 8] = [
         title: "Actions",
         id: None,
         entries: &[
+            Entry::Item(Choice::Actions),
+            Entry::Separator,
             Entry::Item(Choice::CopyLogsCommand),
             Entry::Item(Choice::Restart),
             Entry::Separator,
@@ -364,7 +379,8 @@ const BAR: [Submenu; 8] = [
 ];
 
 /// What the selection of the window allows, which the window sends each time it changes. The default is what holds
-/// before the window says anything: every item of Actions and Worktree is disabled, and so is Show Output.
+/// before the window says anything: every item of Actions and Worktree is disabled, but Actions…, and so is Show
+/// Output.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[expect(
@@ -783,10 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn actions_offers_restart_with_no_key_equivalent_and_stop_with_command_period() {
+    fn actions_offers_the_panel_with_command_k_restart_with_no_key_equivalent_and_stop_with_command_period() {
         assert_eq!(
             lines("Actions"),
             [
+                "Actions… CmdOrCtrl+K",
+                "---",
                 "Copy Logs Command",
                 "Restart",
                 "---",
@@ -875,7 +893,15 @@ mod tests {
 
         assert_eq!(
             enabled,
-            ["Settings…", "Overview", "Doctor", "Orphans", "Refresh", "Procly Help"]
+            [
+                "Settings…",
+                "Overview",
+                "Doctor",
+                "Orphans",
+                "Refresh",
+                "Actions…",
+                "Procly Help"
+            ]
         );
     }
 

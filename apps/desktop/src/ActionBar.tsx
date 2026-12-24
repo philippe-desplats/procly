@@ -12,12 +12,17 @@ export function ActionBar({
   updatedAt,
   answering,
   primarySlot,
+  panelOpen,
+  onActions,
 }: {
   version: string | null;
   updatedAt: number | null;
   answering: boolean;
   /** Told the element the primary action is drawn in, which `PrimaryActionSlot` hands to what owns the action. */
   primarySlot: (element: HTMLElement | null) => void;
+  panelOpen: boolean;
+  /** Opens or closes the Actions panel. */
+  onActions: () => void;
 }) {
   return (
     <footer className="action-bar" aria-label="Action bar">
@@ -32,6 +37,19 @@ export function ActionBar({
       <div className="action-bar-main">
         {updatedAt === null ? null : <span>{`Status read at ${formatMoment(updatedAt, updatedAt)}`}</span>}
         <div className="action-bar-primary" ref={primarySlot} />
+        {/* The panel leaves a press here to the click, which toggles it. */}
+        <button
+          type="button"
+          className="button action-bar-actions"
+          data-actions-trigger
+          aria-haspopup="dialog"
+          aria-expanded={panelOpen}
+          aria-keyshortcuts="Meta+K"
+          onClick={onActions}
+        >
+          Actions
+          <kbd aria-hidden="true">⌘K</kbd>
+        </button>
       </div>
     </footer>
   );

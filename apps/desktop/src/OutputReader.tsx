@@ -1,9 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-import { useTauriEvent } from "./doctor";
-import { MENU_CHOICE } from "./menu";
+import { useMenuChoice } from "./menu";
 import type { OutputView } from "./output";
-import type { MenuChoice } from "./protocol/MenuChoice";
 import { formatMoment } from "./time";
 import { ToolButton } from "./ToolButton";
 import type { Line } from "./transcript";
@@ -53,7 +51,7 @@ export function useOutputReading(all: Line[], show: () => void): OutputReading {
   // Find in Output of the menu bar opens the field and focuses it, also when it is already open.
   const field = useRef<HTMLInputElement>(null);
   const [findAsked, setFindAsked] = useState(0);
-  useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
+  useMenuChoice((choice) => {
     if (choice === "find-in-output") {
       show();
       setFinding(true);

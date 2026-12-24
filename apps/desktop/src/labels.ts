@@ -31,6 +31,11 @@ export function worktreeTooltip(worktree: Named): string {
     .join("\n");
 }
 
+/** "3 need you", "1 needs you": how many lines of Needs you there are, as the sidebar and the Actions panel say it. */
+export function needsYouCount(count: number): string {
+  return `${count} ${count === 1 ? "needs" : "need"} you`;
+}
+
 /** A Repository is named after the directory that holds its `.git`. */
 export function repositoryLabel(gitCommonDir: string): string {
   const segments = gitCommonDir.split("/").filter((segment) => segment !== "");

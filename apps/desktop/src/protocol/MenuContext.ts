@@ -2,7 +2,8 @@
 
 /**
  * What the selection of the window allows, which the window sends each time it changes. The default is what holds
- * before the window says anything: every item of Actions and Worktree is disabled, and so is Show Output.
+ * before the window says anything: every item of Actions and Worktree is disabled, but Actions…, and so is Show
+ * Output.
  */
 export type MenuContext = { 
 /**
