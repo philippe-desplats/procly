@@ -4,7 +4,14 @@ import type { FailureKey, NeedsYou } from "./daemon";
 import { basename, worktreeName } from "./labels";
 import { failureKey, sameFailure } from "./needs-you";
 import type { StatusReport } from "./protocol/StatusReport";
-import { resolve, sameSelection, targetOfLine, type Selected, type Selection } from "./selection";
+import {
+  resolve,
+  sameSelection,
+  selectedName,
+  targetOfLine,
+  type Selected,
+  type Selection,
+} from "./selection";
 
 /** A tab of the Output drawer: the item it holds, as the last answer reports it, and what its label says. */
 export interface OutputTab {
@@ -82,31 +89,20 @@ export function useOutputTabs(
           }
           const failed = unseen.some((target) => sameSelection(target, tab.selection));
           return [
-            { ...tab, item, unseen: failed, name: nameOf(item), where: whereOf(report, item), tail: "" },
+            {
+              ...tab,
+              item,
+              unseen: failed,
+              name: selectedName(item),
+              where: whereOf(report, item),
+              tail: "",
+            },
           ];
         }),
       ),
     );
   };
   return { shown, pin, close };
-}
-
-/** What a tab is named after. */
-function nameOf(item: Selected): string {
-  switch (item.kind) {
-    case "service":
-      return item.service.service;
-    case "compose":
-      return item.container.service;
-    case "job":
-      return item.job.command;
-    case "foreign":
-      return item.process.kind === "process" ? item.process.command : item.process.name;
-    default: {
-      const unhandled: never = item;
-      throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
-    }
-  }
 }
 
 /** The directory the item runs in: its Worktree, or that of a Job started outside any Repository. */

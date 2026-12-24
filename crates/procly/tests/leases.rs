@@ -1295,6 +1295,44 @@ fn the_status_lists_the_lease_of_a_pinned_branch_in_the_worktree_on_that_branch_
     assert_eq!(main_status["leases"], serde_json::json!([]), "{main_status}");
 }
 
+/// The first Repository of the status read in `worktree`.
+fn repository_of(procly: &Procly, worktree: &Path) -> serde_json::Value {
+    let output = procly.procly_in(worktree, &["status", "--json"]);
+    assert_success(&output);
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the status is JSON");
+    document["repositories"][0].clone()
+}
+
+#[test]
+fn a_repository_lists_the_leases_of_its_own_pinned_branches_and_no_other_lease() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let config = format!("{}[pinned.develop]\n", web_declaring(free_port()));
+    write(&main, "procly.toml", &config);
+    assert_success(&procly.procly_in(&main, &["env", "web"]));
+    // A Repository without a Lease of a Pinned branch leaves the key out.
+    let before = repository_of(&procly, &main);
+    assert_eq!(before.get("pinned_leases"), None, "{before}");
+
+    let develop = worktree_on(&main, "app-develop", "develop", true);
+    write(&develop, "procly.toml", &config);
+    let port = env_port(&procly.procly_in(&develop, &["env", "web"]));
+    let parent = procly.scratch().join("other-parent");
+    std::fs::create_dir(&parent).expect("create the parent of the repository");
+    let other = git_repository(&parent, "other");
+
+    // Listed while a Worktree has the branch checked out too, and only in the Repository that pins it.
+    let pinned = repository_of(&procly, &main);
+    assert_eq!(
+        pinned["pinned_leases"],
+        serde_json::json!([lease("web", "http", port)]),
+        "{pinned}"
+    );
+    let elsewhere = repository_of(&procly, &other);
+    assert_eq!(elsewhere.get("pinned_leases"), None, "{elsewhere}");
+}
+
 #[test]
 fn the_status_answers_without_the_leases_when_their_document_cannot_be_read() {
     let procly = Procly::new();

@@ -5,6 +5,7 @@ import type { JobStatus } from "./protocol/JobStatus";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
+import { foreignName } from "./Rows";
 
 /**
  * What the developer picked in the center: the item the Output drawer explains and follows. It names the item and holds
@@ -53,14 +54,18 @@ export function targetOfLine(line: NeedsYou): Selection {
 
 /**
  * The Foreign process the Doctor takes the developer to from a failed `leased_ports` check, chosen from the Status
- * alone: the first, in Status order, that holds the port of a Lease of any Worktree, since the check fails whoever
- * holds it, and `null` when none does. A Worktree that comes without `leases`, from a Daemon older than the key, also
- * counts the ports of its own Services for its own processes. The message of the check is text for a person and is
- * never parsed (ADR 0009).
+ * alone: the first, in Status order, that holds the port of a Lease of any Worktree or of any Pinned branch, since
+ * the check fails whoever holds it, and `null` when none does. A Worktree that comes without `leases`, from a Daemon
+ * older than the key, also counts the ports of its own Services for its own processes. The message of the check is
+ * text for a person and is never parsed (ADR 0009).
  */
 export function foreignToShow(report: StatusReport): Selection | null {
   const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
-  const leased = worktrees.flatMap((worktree) => worktree.leases ?? []).map((lease) => lease.port);
+  // A Pinned branch keeps its Leases while no Worktree has it checked out, so the Repository lists them apart.
+  const pinned = report.repositories.flatMap((repository) => repository.pinned_leases ?? []);
+  const leased = [...pinned, ...worktrees.flatMap((worktree) => worktree.leases ?? [])].map(
+    (lease) => lease.port,
+  );
   for (const worktree of worktrees) {
     const own = worktree.leases ? [] : worktree.services.map((service) => service.port);
     const chosen = (worktree.foreign ?? []).find((process) =>
@@ -140,6 +145,24 @@ export function resolve(selection: Selection | null, report: StatusReport): Sele
     }
     default: {
       const unhandled: never = selection;
+      throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** The name of the item picked, as its tile says it. */
+export function selectedName(selected: Selected): string {
+  switch (selected.kind) {
+    case "service":
+      return selected.service.service;
+    case "compose":
+      return selected.container.service;
+    case "job":
+      return selected.job.command;
+    case "foreign":
+      return foreignName(selected.process);
+    default: {
+      const unhandled: never = selected;
       throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
     }
   }

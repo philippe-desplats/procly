@@ -101,9 +101,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   // What the window draws: the last Status stays on screen while a short outage lasts.
   const { snapshot, outage } = useOutage(answer);
   // While the Daemon does not answer, what is on screen is old: no primary action is offered and no command is sent.
-  // The answer says so for as long as it lasts, past the outage too, when the blocking screen has taken the window and
-  // a context menu shown before is still open.
-  const held = answer.kind === "failure";
+  // The answer says so for as long as it lasts, past the outage too, and when no Daemon accepts the connection: the
+  // blocking screen has then taken the window and a context menu shown before is still open. A Daemon that answered
+  // something other than a Status is not held.
+  const held = answer.kind === "no-daemon" || (answer.kind === "failure" && answer.unanswered);
   const maySend = useDaemonGate(held);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);

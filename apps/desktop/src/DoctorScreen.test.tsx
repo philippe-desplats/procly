@@ -16,6 +16,7 @@ import repairs from "./fixtures/doctor-worktree-repairs.json";
 import ofWorktree from "./fixtures/doctor-worktree.json";
 import recordedGc from "./fixtures/gc.json";
 import leasedEnv from "./fixtures/status-leased-env.json";
+import leasedPinned from "./fixtures/status-leased-pinned.json";
 import leasedSecondary from "./fixtures/status-leased-secondary.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
@@ -687,6 +688,33 @@ describe("the actions that show where a problem is", () => {
       );
     },
   );
+
+  // What a real Daemon answered once the Worktree of `develop` was removed: no Worktree holds the Lease of the branch.
+  it("offers Show the Process for a Foreign process on the Lease of a Pinned branch no Worktree is on", async () => {
+    const onBranch: DoctorDocument = {
+      ...(leasedEnvDoctor as DoctorDocument),
+      checks: (leasedEnvDoctor as DoctorDocument).checks.map((check) =>
+        check.name === "leased_ports"
+          ? {
+              ...check,
+              message:
+                "lease web.http port 23280 of the Pinned branch develop is held by process 96683 procly-test-server, which Procly did not start",
+              fix: "kill 96683",
+            }
+          : check,
+      ),
+    };
+    rust(answered(AT, leasedPinned as Response), () => onBranch);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByText("leased_ports");
+
+    fireEvent.click(within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }));
+
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Foreign process in web")).toBeInTheDocument();
+  });
 
   it("offers no Show the Process when the Status reports no Foreign process to show", async () => {
     rust(answered(), () => MACHINE);

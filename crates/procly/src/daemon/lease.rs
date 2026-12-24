@@ -592,6 +592,18 @@ impl Leases {
         })
     }
 
+    /// The Leases bound to a Pinned branch of the Repository `repository`, in the order of the document. Blocking: it
+    /// reads the document on the first request.
+    pub(super) fn pinned(&self, repository: &Path) -> Result<Vec<LeaseHeld>, StoreError> {
+        self.with_table(|table| {
+            table
+                .iter()
+                .filter(|(key, _)| key.repository == repository && matches!(key.scope, Scope::Branch(_)))
+                .map(|(key, granted)| lease_held(key, granted))
+                .collect()
+        })
+    }
+
     /// Runs `read` on the Leases, reading the document first if no request did.
     fn with_table<T>(&self, read: impl FnOnce(&Table) -> T) -> Result<T, StoreError> {
         let mut table = self

@@ -447,6 +447,7 @@ mod tests {
             answer: Answer::Response(Response::Status(StatusReport {
                 repositories: vec![RepositoryStatus {
                     git_common_dir: PathBuf::from("/p/work/acme/web/.git"),
+                    pinned_leases: Vec::new(),
                     worktrees: vec![WorktreeStatus {
                         worktree: Worktree {
                             path: PathBuf::from("/p/work/acme/web"),

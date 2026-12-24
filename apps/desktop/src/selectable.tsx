@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, type ReactNode } from "re
 import { sameSelection, type Selection } from "./selection";
 
 /** The button of a row or a tile that picks its item. */
-const PICKER = "[data-picker]";
+export const PICKER = "[data-picker]";
 
 /** What a click opens the drawer from: a row or a tile, and a button that shows its output. */
 const OPENS = `${PICKER}, [data-opens-output]`;

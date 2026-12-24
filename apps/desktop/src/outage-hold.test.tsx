@@ -109,10 +109,40 @@ const answered: Update = { at_ms: AT, response: scene, needs_you: needsYou, seen
 
 const unanswered: Update = {
   at_ms: AT + 2000,
-  failure: { kind: "decode", message: "unreadable answer from the daemon" },
+  failure: { kind: "connection", message: "the daemon did not answer on /p/state/procly.sock" },
   needs_you: needsYou,
   seen: [SEEN],
 };
+
+/** No Daemon accepted the connection, which takes the whole window at once. */
+const unreachable: Update = {
+  at_ms: AT + 2000,
+  failure: { kind: "unreachable", message: "the daemon did not answer on /p/state/procly.sock" },
+  needs_you: needsYou,
+  seen: [SEEN],
+};
+
+/** A Daemon that answered, though not with a Status. */
+const answeredBadly: { name: string; update: Update }[] = [
+  {
+    name: "an error",
+    update: {
+      at_ms: AT + 2000,
+      response: { response: "error", message: "cannot list the Worktrees" },
+      needs_you: needsYou,
+      seen: [SEEN],
+    },
+  },
+  {
+    name: "an unreadable answer",
+    update: {
+      at_ms: AT + 2000,
+      failure: { kind: "decode", message: "unreadable answer from the daemon" },
+      needs_you: needsYou,
+      seen: [SEEN],
+    },
+  },
+];
 
 interface Call {
   command: string;
@@ -503,6 +533,42 @@ describe("while the Daemon does not answer", () => {
       await tick(answered);
       await gesture();
       expect(sent(calls)).toContain(command);
+    },
+  );
+
+  // No Daemon took the connection: it did not answer either, and the screen that says so takes the whole window.
+  it.each(surfaces.filter(({ outlives }) => outlives === true))(
+    "sends nothing from $name once no Daemon accepts the connection",
+    async ({ command, reach }) => {
+      const calls = await open();
+      const gesture = await reach(calls);
+      calls.length = 0;
+      await tick(unreachable);
+
+      await gesture();
+
+      expect(sent(calls)).toEqual([]);
+      expect(screen.getByText(NOTHING_SENT)).toBeInTheDocument();
+
+      await tick(answered);
+      await gesture();
+      expect(sent(calls)).toContain(command);
+    },
+  );
+
+  it.each(answeredBadly)(
+    "holds nothing back after $name, which the Daemon did answer",
+    async ({ update }) => {
+      const calls = await open();
+      await pickRow(/^api/);
+      await tick(update);
+
+      await click(button(drawer(), "Stop api"));
+
+      expect(sent(calls)).toEqual(["stop_service"]);
+      expect(screen.queryByText(NOTHING_SENT)).not.toBeInTheDocument();
+      const told = lastArgs<{ context: MenuContext }>(calls, "set_menu_context").context;
+      expect(told).toMatchObject({ restart: true, stop: true });
     },
   );
 

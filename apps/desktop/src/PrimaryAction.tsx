@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { worktreeNamer } from "./labels";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
+import { PICKER } from "./selectable";
 
 /** The primary action as something other than the bar offers it: what it is called and what runs it. */
 export interface NamedAction {
@@ -26,7 +27,7 @@ export const PrimaryActionSlot = createContext<{
 export const PrimaryActionHidden = createContext(false);
 
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
-const PICKED = '[data-picker][aria-pressed="true"]';
+const PICKED = `${PICKER}[aria-pressed="true"]`;
 
 /** The Repositories on show, which say how the bars and the drawer name a Worktree. */
 export const ShownRepositories = createContext<RepositoryStatus[]>([]);

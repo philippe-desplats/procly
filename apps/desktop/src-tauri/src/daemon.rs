@@ -258,6 +258,9 @@ impl DaemonClient {
                     keep(held);
                     return (answer, took);
                 }
+                // The connections of the held request are dropped from here on. The handle that closes one is a
+                // duplicate of its socket, which would keep it open.
+                *lock(&closer) = None;
                 // Unless the request is gone without an answer, closed by the Daemon or by `stop_waiting`, this is
                 // the answer. A Daemon may serve the socket now.
                 if !matches!(answer, Err(ClientError::NoResponse | ClientError::Connection { .. })) {
@@ -328,10 +331,8 @@ impl Source for DaemonClient {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead as _, BufReader, Write as _};
-    use std::os::unix::net::UnixListener;
-    #[cfg(target_os = "macos")]
-    use std::os::unix::net::UnixStream;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -365,6 +366,7 @@ mod tests {
         let report = StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/p/work/acme/web/.git"),
+                pinned_leases: Vec::new(),
                 worktrees: vec![WorktreeStatus {
                     worktree: worktree.clone(),
                     branch: Some("main".to_owned()),
@@ -719,6 +721,61 @@ mod tests {
             matches!(second.answer, Answer::Response(Response::Status(_))),
             "{second:?}"
         );
+    }
+
+    /// Reads `stream` as the Daemon does after the request, and says whether the client closed the connection: nothing
+    /// more is ever sent on it, so a read ends only then.
+    fn was_closed(mut stream: &UnixStream) -> bool {
+        matches!(stream.read(&mut [0; 1]), Ok(0))
+    }
+
+    /// Accepts the next connection of the app and reads its request. A read of it is bounded from now on: macOS
+    /// refuses to set the bound once the client has closed.
+    fn accept_request(listener: &UnixListener) -> UnixStream {
+        let (stream, _) = listener.accept().expect("the app connects");
+        stream
+            .set_read_timeout(Some(PATIENCE))
+            .expect("the read can be bounded");
+        BufReader::new(&stream)
+            .read_line(&mut String::new())
+            .expect("the request line is read");
+        stream
+    }
+
+    #[test]
+    fn a_held_status_that_is_finally_answered_leaves_its_connection_closed() {
+        let (_dir, state) = state();
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        failed_status(&client);
+        let held = accept_request(&listener);
+        (&held).write_all(answer.as_bytes()).expect("the answer is written");
+
+        tauri::async_runtime::block_on(client.status()).expect("the late answer is read");
+
+        assert!(was_closed(&held));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_status_that_a_new_one_replaces_leaves_its_connection_closed() {
+        let (_dir, state) = state();
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        client.status().await.expect_err("nobody answers");
+        let replaced = accept_request(&listener);
+        let daemon = thread::spawn(move || {
+            let new = accept_request(&listener);
+            (&new).write_all(answer.as_bytes()).expect("the answer is written");
+        });
+
+        // Long enough for the client to send a request of its own beside the held one.
+        tokio::time::advance(FIRST_NEW_ASK_AFTER).await;
+        client.status().await.expect("the new Status is answered");
+
+        daemon.join().expect("the stand-in Daemon ends");
+        assert!(was_closed(&replaced));
     }
 
     #[test]

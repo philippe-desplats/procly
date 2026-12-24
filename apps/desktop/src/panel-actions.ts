@@ -1,10 +1,10 @@
 import type { NeedsYou } from "./daemon";
-import { basename, needsYouCount } from "./labels";
+import { needsYouCount } from "./labels";
 import type { NamedAction } from "./PrimaryAction";
 import type { MenuChoice } from "./protocol/MenuChoice";
 import type { MenuContext } from "./protocol/MenuContext";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
-import type { Selected } from "./selection";
+import { selectedName, type Selected } from "./selection";
 import { leaseUrl, placeOf } from "./SelectedPanel";
 import { runs } from "./state";
 
@@ -71,24 +71,6 @@ export interface PanelInput {
   /** How many Jobs run outside any Repository, and what shows them. */
   outsideJobs: number;
   openOutside: () => void;
-}
-
-/** The name of the selection, as its tile says it. */
-function itemName(selected: Selected): string {
-  switch (selected.kind) {
-    case "service":
-      return selected.service.service;
-    case "compose":
-      return selected.container.service;
-    case "foreign":
-      return selected.process.kind === "process" ? selected.process.command : selected.process.name;
-    case "job":
-      return selected.job.command;
-    default: {
-      const unhandled: never = selected;
-      throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
-    }
-  }
 }
 
 function itemActions(input: PanelInput, selected: Selected): PanelAction[] {
@@ -206,7 +188,7 @@ function goTo(input: PanelInput): PanelAction[] {
     const lines = needsYou.filter((line) => line.worktree === worktree.path).length;
     return {
       id: `go:${worktree.path}`,
-      label: basename(worktree.path),
+      label: input.nameOf(worktree.path),
       sub: lines === 0 ? (worktree.branch ?? undefined) : needsYouCount(lines),
       run: () => openWorktreeScreen(worktree.path),
     };
@@ -230,9 +212,9 @@ export function panelSections(input: PanelInput): PanelSection[] {
       ? []
       : [
           {
-            title: `${itemName(selected)} in ${input.nameOf(placeOf(selected))}`,
+            title: `${selectedName(selected)} in ${input.nameOf(placeOf(selected))}`,
             // A result found by typing says it as the bottom bar does.
-            from: `${itemName(selected)} · ${input.nameOf(placeOf(selected))}`,
+            from: `${selectedName(selected)} · ${input.nameOf(placeOf(selected))}`,
             actions: itemActions(input, selected),
           },
         ]),
@@ -240,7 +222,7 @@ export function panelSections(input: PanelInput): PanelSection[] {
       ? []
       : [
           {
-            title: `Worktree ${basename(context.worktree)}`,
+            title: `Worktree ${input.nameOf(context.worktree)}`,
             from: "Worktree",
             actions: worktreeActions(input, context.worktree),
           },
