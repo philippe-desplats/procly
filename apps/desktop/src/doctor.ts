@@ -61,11 +61,16 @@ const WORKTREE_CHECKS: readonly string[] = [
 const RESTART_FIX = "procly daemon stop";
 
 /**
- * How many checks of a run failed, which the sidebar counts as problems. A warning is no problem: it changes neither the
- * result of doctor nor its exit code (`docs/json.md`), and `procly doctor --agent` counts the failed checks only.
+ * How many checks of a run failed, the problems of the run. A warning is no problem: it changes neither the result of
+ * doctor nor its exit code (`docs/json.md`), and `procly doctor --agent` counts the failed checks only.
  */
 export function problemCount(document: DoctorDocument): number {
   return document.checks.filter((check) => check.status === "failed").length;
+}
+
+/** How many checks of a run only warn, which the sidebar names apart from the failed ones. */
+export function warningCount(document: DoctorDocument): number {
+  return document.checks.filter((check) => check.status === "warning").length;
 }
 
 /**

@@ -106,10 +106,8 @@ describe("the window", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    expect(
-      await within(sidebar).findByRole("button", { name: /^main\s*Main worktree$/ }),
-    ).toBeInTheDocument();
-    expect(within(sidebar).getByRole("button", { name: "web-fix" })).toBeInTheDocument();
+    expect(await within(sidebar).findByRole("button", { name: /^web, Main worktree/ })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /^web-fix/ })).toBeInTheDocument();
     expect(within(sidebar).getByRole("heading", { name: "web" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
@@ -120,7 +118,7 @@ describe("the window", () => {
     const commands = poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     // The menu bar is told that the Overview draws the Output drawer, which asks the Daemon nothing.
     expect(commands).toEqual(["last_update", "doctor", "list_orphans", "set_menu_context"]);
@@ -132,18 +130,18 @@ describe("the window", () => {
     expect(await screen.findAllByText("Reading the Daemon…")).not.toHaveLength(0);
 
     await tick(answered(status));
-    expect(await screen.findByRole("button", { name: "web-fix" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^web-fix/ })).toBeInTheDocument();
 
     await tick(answered(many));
     expect(await screen.findByRole("button", { name: /^docs-old/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "web-fix" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^web-fix/ })).not.toBeInTheDocument();
   });
 
   it("opens a Worktree from the sidebar", async () => {
     poller(answered(status));
     render(<App store={createDaemonStore()} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
 
     const center = screen.getByRole("main");
     expect(await within(center).findByText("exited 3")).toBeInTheDocument();
@@ -348,7 +346,7 @@ describe("the Overview", () => {
   it("comes back with ⌘0 from a Worktree, which the Overview item of the View menu carries", async () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "docs-preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^docs-preview/ }));
     expect(screen.queryByRole("region", { name: "Overview" })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -378,7 +376,7 @@ describe("the facts of the Worktree of an item", () => {
   it("names the branch, the folder and the slug of the Worktree of the item picked", async () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-login/ }));
     const center = screen.getByRole("main");
 
     fireEvent.click(await within(center).findByRole("button", { name: /^api/ }));
@@ -393,7 +391,7 @@ describe("the facts of the Worktree of an item", () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "docs-preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^docs-preview/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "docs-preview", level: 2 });
     fireEvent.click(within(center).getByRole("button", { name: /^site/ }));
@@ -415,7 +413,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     expect(within(sidebar).queryByRole("heading", { level: 1 })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Procly" })).toBeNull();
   });
@@ -426,7 +424,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     const region = sidebar.querySelector("[data-tauri-drag-region]");
     expect(region).not.toBeNull();
     expect(sidebar.firstElementChild).toBe(region);
@@ -434,13 +432,13 @@ describe("the sidebar", () => {
     expect(region?.textContent).toBe("");
   });
 
-  it("lists the Worktrees by branch, by folder name when there is no branch, and marks the removed ones", async () => {
+  it("lists the Worktrees by folder with their branch under it, when they have one, and marks the removed ones", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     const labels = within(sidebar)
       .getAllByRole("button")
       .map((button) => button.textContent)
@@ -453,12 +451,12 @@ describe("the sidebar", () => {
           text !== "Settings⌘,",
       );
     expect(labels).toEqual([
-      "mainMain worktree",
-      "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
-      "mainMain worktree",
+      "webmainMain worktree",
+      "web-loginfeature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
+      "docsmainMain worktree",
       "docs-preview",
-      "docs-oldRemoved",
-      "mainMain worktree",
+      "docs-oldRemoveddocs-old",
+      "inframainMain worktree",
     ]);
     expect(within(sidebar).queryByText(/detached/i)).not.toBeInTheDocument();
     expect(within(sidebar).getAllByText("Removed")).toHaveLength(1);
@@ -481,31 +479,29 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const long = await within(sidebar).findByRole("button", {
-      name: "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
-    });
+    const long = await within(sidebar).findByRole("button", { name: /^web-login/ });
     expect(long).toHaveAttribute(
       "title",
       "Branch: feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end\nFolder: web-login\nSlug: web_login",
     );
-    expect(within(long).getByText(/^feature\//)).toHaveClass("row-name");
-    const detached = within(sidebar).getByRole("button", { name: "docs-preview" });
+    expect(within(long).getByText("web-login")).toHaveClass("row-name");
+    expect(within(long).getByText(/^feature\//)).toHaveClass("row-branch");
+    const detached = within(sidebar).getByRole("button", { name: /^docs-preview/ });
     expect(detached).toHaveAttribute("title", "Branch: none\nFolder: docs-preview\nSlug: docs_preview");
   });
 
-  it("captions the Main worktree beside its label, and the label alone is the name of the row", async () => {
+  it("captions the Main worktree beside its branch, outside the element that carries the branch", async () => {
     poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const main = await within(sidebar).findByRole("button", { name: /^main\s*Main worktree$/ });
-    expect(within(main).getByText("Main worktree")).toBeInTheDocument();
-    expect(main.querySelector(".row-name")).toHaveTextContent(/^main$/);
-    // The legend sits beside the label, outside the element that carries it, and "main" is not said twice.
-    expect(main.querySelector(".row-name")).not.toContainElement(within(main).getByText("Main worktree"));
-    expect(within(main).getAllByText(/main/i)).toHaveLength(2);
-    expect(within(main).queryByText("main", { selector: ".caption" })).toBeNull();
+    const main = await within(sidebar).findByRole("button", { name: /^web, Main worktree/ });
+    const legend = within(main).getByText("Main worktree");
+    expect(within(main).getByText("web")).toHaveClass("row-name");
+    expect(main.querySelector(".row-branch")).toHaveTextContent(/^main$/);
+    expect(main.querySelector(".row-branch")).not.toContainElement(legend);
+    expect(main.querySelector(".row-name")).not.toContainElement(legend);
   });
 
   it("gives a Worktree that is not the Main worktree no legend", async () => {
@@ -514,7 +510,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const fix = await within(sidebar).findByRole("button", { name: "web-fix" });
+    const fix = await within(sidebar).findByRole("button", { name: /^web-fix/ });
     expect(within(fix).queryByText("Main worktree")).toBeNull();
   });
 
@@ -549,7 +545,7 @@ describe("the sidebar", () => {
       poller(answered({ ...base, jobs_outside_repositories: [] } as Response));
       render(<App store={createDaemonStore()} />);
       const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-      await within(sidebar).findByRole("button", { name: "web-fix" });
+      await within(sidebar).findByRole("button", { name: /^web-fix/ });
 
       expect(within(sidebar).queryByRole("heading", { name: "Outside Repositories" })).toBeNull();
       expect(within(sidebar).queryByRole("button", { name: /^(No Job|\d+ Jobs?)$/ })).toBeNull();
@@ -560,7 +556,7 @@ describe("the sidebar", () => {
       poller(answered({ ...base, jobs_outside_repositories: [] } as Response));
       render(<App store={createDaemonStore()} />);
       const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-      await within(sidebar).findByRole("button", { name: "web-fix" });
+      await within(sidebar).findByRole("button", { name: /^web-fix/ });
 
       await tick(answered({ ...base, jobs_outside_repositories: [OUTSIDE_JOB] } as Response));
 
@@ -1073,7 +1069,7 @@ describe("Needs you", () => {
     // The drawer of a failed Job offers it as well.
     await markAsSeen(/^make test/);
     await screen.findByRole("list", { name: "Seen" });
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
 
     expect(marked).toEqual([{ kind: "job", id: "j-7" }]);
     const row = (await screen.findByText("make test")).closest("li");
@@ -1086,8 +1082,6 @@ describe("the reason line of a Worktree in the sidebar", () => {
     cleanup();
     clearMocks();
   });
-
-  const LONG_BRANCH = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
   /** The sidebar entry of the Worktree whose folder is `folder`, found by the tooltip that names it. */
   async function entryOf(folder: string): Promise<HTMLElement> {
@@ -1117,7 +1111,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     expect(reason).toHaveTextContent("api exited 1");
     expect(reason?.querySelector("svg")).toHaveAttribute("data-glyph", "failure");
     // The label stays on its own line, above the reason.
-    expect(entry.querySelector(".row-line")).toHaveTextContent(LONG_BRANCH);
+    expect(entry.querySelector(".row-line")).toHaveTextContent("web-login");
     expect(entry.querySelector(".row-line")).not.toContainElement(reason as HTMLElement);
     // The glyph carries the state, the colour class repeats it.
     expect(reason).toHaveClass("tone-fail");
@@ -1177,7 +1171,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     expect(reasons()).toHaveLength(1);
     const quiet = await entryOf("docs");
     expect(quiet.querySelector(".row-reason")).toBeNull();
-    expect(quiet).toHaveTextContent(/^mainMain worktree$/);
+    expect(quiet).toHaveTextContent(/^docsmainMain worktree$/);
   });
 
   it("draws no reason line at all while nothing needs the developer", async () => {
@@ -1259,7 +1253,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const entry = await within(sidebar).findByRole("button", { name: new RegExp(`^${LONG_BRANCH}`) });
+    const entry = await within(sidebar).findByRole("button", { name: /^web-login/ });
     expect(entry).toHaveAccessibleName(/api exited 1$/);
   });
 
@@ -1278,7 +1272,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     await waitFor(() => {
       expect(reasons()).toHaveLength(0);
     });
-    expect((await entryOf("web-login")).querySelector(".row-line")).toHaveTextContent(LONG_BRANCH);
+    expect((await entryOf("web-login")).querySelector(".row-line")).toHaveTextContent("web-login");
   });
 
   it("moves to the next item of the Worktree when the first one is marked as Seen", async () => {

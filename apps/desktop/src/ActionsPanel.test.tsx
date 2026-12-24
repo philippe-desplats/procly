@@ -257,7 +257,7 @@ describe("the Actions panel", () => {
   it("offers the Worktree on screen while nothing is picked there, as the menu bar does", async () => {
     rust();
     await open();
-    fireEvent.click(screen.getByRole("button", { name: /^fix\/login/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix,/ }));
     await screen.findByRole("heading", { name: "web-fix", level: 2 });
 
     await choose("actions");
@@ -587,7 +587,7 @@ describe("the keyboard in the Actions panel", () => {
   it("stays shut while a sheet is open", async () => {
     rust();
     await open();
-    fireEvent.click(screen.getByRole("button", { name: /^fix\/login/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix,/ }));
     await screen.findByRole("heading", { name: "web-fix", level: 2 });
     await choose("release");
 

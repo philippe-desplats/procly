@@ -134,7 +134,7 @@ export async function writeScene(name: string, service: string): Promise<Scene> 
   const port = await freePort();
   mkdirSync(path);
   // The identity and the branch are passed on the command line, so no configuration of the developer is read or
-  // written, and the sidebar names the Worktree by the same branch on every machine.
+  // written, and the sidebar shows the same branch under the Worktree on every machine.
   await run("git", ["init", "--quiet", "--initial-branch=main"], { cwd: path });
   await run(
     "git",

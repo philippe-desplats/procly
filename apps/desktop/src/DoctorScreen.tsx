@@ -14,6 +14,7 @@ import {
 import { PrimaryAction } from "./PrimaryAction";
 import type { Check } from "./protocol/Check";
 import type { CheckStatus } from "./protocol/CheckStatus";
+import { Section } from "./Section";
 import { formatMinute, formatMoment } from "./time";
 import { TitleBar } from "./TitleBar";
 import { useCopy } from "./Toast";
@@ -132,15 +133,77 @@ function AgentPrompt({ prompt }: { prompt: string }) {
   );
 }
 
-/** The doctor checks of one Worktree: doctor runs from its directory when the Worktree screen opens. */
-export function WorktreeChecks({ store, path }: { store: DoctorStore; path: string }) {
+/** How many of the checks of a Worktree failed and how many warn, as 2 badges named in words. */
+function ProblemBadges({ checks }: { checks: Check[] }) {
+  const failed = checks.filter((check) => check.status === "failed").length;
+  const warnings = checks.filter((check) => check.status === "warning").length;
+  if (failed === 0 && warnings === 0) {
+    return null;
+  }
+  const name = [
+    ...(failed > 0 ? [`${String(failed)} failed`] : []),
+    ...(warnings > 0 ? [counted(warnings, "warning")] : []),
+  ].join(", ");
+  return (
+    <span className="badges" title={name}>
+      <span className="visually-hidden">{name}</span>
+      {failed > 0 ? (
+        <span className="badge badge-fail" aria-hidden="true">
+          {failed}
+        </span>
+      ) : null}
+      {warnings > 0 ? (
+        <span className="badge badge-warn" aria-hidden="true">
+          {warnings}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * The doctor checks of one Worktree: doctor runs from its directory when the Worktree screen opens, and again on Check
+ * Again. A Removed Worktree has no directory to check from, so it offers no run and says why quietly.
+ */
+export function WorktreeChecks({
+  store,
+  path,
+  listed,
+}: {
+  store: DoctorStore;
+  path: string;
+  listed: boolean;
+}) {
   useDoctorOpen(store, path);
   const state = useDoctor(store, path);
+  const answered = state.kind === "report" || state.kind === "running" ? state : null;
+  const ran =
+    answered === null || answered.at === null ? "" : `, at ${formatMinute(answered.at, answered.at)}`;
   return (
-    <section aria-label="Doctor checks" className="worktree-checks">
-      <h3 className="caption">Doctor checks</h3>
-      <Checks state={state} pick={worktreeChecks} worktree={path} />
-    </section>
+    <Section
+      title="Checks"
+      label="Doctor checks"
+      className="worktree-checks"
+      badges={
+        answered === null || answered.document === null ? null : (
+          <ProblemBadges checks={worktreeChecks(answered.document.checks)} />
+        )
+      }
+      meta={`configuration, Guard and Worktrunk hooks${ran}`}
+      action={
+        listed ? (
+          <button type="button" className="link-button" onClick={() => void store.run(path)}>
+            Check Again
+          </button>
+        ) : undefined
+      }
+    >
+      {!listed && state.kind === "failure" ? (
+        <p className="caption">{state.message}</p>
+      ) : (
+        <Checks state={state} pick={worktreeChecks} worktree={path} />
+      )}
+    </Section>
   );
 }
 

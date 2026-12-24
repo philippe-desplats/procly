@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "result": "problems",
+  "checks": [
+    {
+      "name": "configuration",
+      "status": "passed",
+      "message": "/p/work/acme/web-fix/procly.toml is valid and its Drivers load",
+      "fix": null
+    },
+    {
+      "name": "guard",
+      "status": "warning",
+      "message": "/p/work/acme/web-fix/.claude/settings.json holds no Guard",
+      "fix": "procly agent install"
+    },
+    {
+      "name": "portless",
+      "status": "skipped",
+      "message": "settings.portless is not on, nothing calls portless",
+      "fix": null
+    },
+    {
+      "name": "worktrunk_hooks",
+      "status": "failed",
+      "message": "the Worktrunk hooks block in /p/work/acme/web-fix/.config/wt.toml left the file",
+      "fix": "procly worktree hooks"
+    }
+  ],
+  "prompt": null,
+  "agent": null,
+  "daemon_version": "0.7.1"
+}
