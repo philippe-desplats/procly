@@ -216,6 +216,18 @@ describe("a Daemon that stops answering", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 
+  it("shows the banner again after an outage that ended behind the blocking screen", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+    await wait(30);
+    await tick(answered(AT + 31_000));
+
+    await tick(failed(UNANSWERED));
+
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("alert").parentElement).toHaveTextContent("for 0 s");
+  });
+
   it("asks for a tick from the banner", async () => {
     const commands = await answering({ refresh: () => undefined });
     await tick(failed(UNANSWERED));
