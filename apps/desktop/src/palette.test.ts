@@ -222,6 +222,15 @@ describe("the palette", () => {
     expect(contrast(drawn, plan), `.skel on --side, ${theme}`).toBeGreaterThanOrEqual(1.5);
   });
 
+  it("pulses a skeleton row toward more contrast, never toward its plan", () => {
+    const share = (from: RegExp): number => Number(from.exec(css)?.[1]);
+    const base = share(/\.skel\s*\{[^}]*var\(--muted\) (\d+)%/);
+    const pulse = /@keyframes skeleton-pulse\s*\{\s*50%\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+
+    expect(pulse).not.toMatch(/opacity/);
+    expect(share(/@keyframes skeleton-pulse[^}]*var\(--muted\) (\d+)%/)).toBeGreaterThan(base);
+  });
+
   it.each(THEMES)("keeps the mark cut out of a warning triangle readable in the %s theme", (theme) => {
     const colours = palette()[theme];
     const cut = colours.get("--panel") ?? "";

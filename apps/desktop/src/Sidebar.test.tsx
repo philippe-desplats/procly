@@ -235,6 +235,30 @@ describe("a Worktree of the sidebar", () => {
     );
   });
 
+  it("counts beside its reason the other lines of Needs you it has", async () => {
+    const line = (worktree: string, id: string): NeedsYou => ({
+      kind: "job",
+      worktree,
+      id,
+      command: "bun test",
+      end: { kind: "exited", code: 1 },
+    });
+
+    const nav = await sidebar(many, [
+      line("/p/work/acme/web-checkout", "a1"),
+      line("/p/work/acme/web-checkout", "a2"),
+      line("/p/work/acme/web-login", "b1"),
+    ]);
+
+    const checkout = entry(nav, "web-checkout");
+    expect(checkout.querySelector(".row-reason-more")).toHaveTextContent("+1");
+    expect(checkout).toHaveAccessibleName(
+      expect.stringContaining("Needs you: bun test exited 1, and 1 more"),
+    );
+    expect(entry(nav, "web-login").querySelector(".row-reason-more")).toBeNull();
+    expect(entry(nav, "web-login")).toHaveAccessibleName(expect.not.stringContaining("more"));
+  });
+
   it("shows one glyph per Service, Compose service and Job, each with a tooltip saying its state", async () => {
     const checkout = entry(await sidebar(), "web-checkout");
 

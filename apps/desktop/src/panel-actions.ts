@@ -53,6 +53,8 @@ export interface PanelInput {
   /** The name of a screen with a primary action of its own and no item to pick, the Orphans and Doctor. */
   screen: "Orphans" | "Doctor" | null;
   worktrees: WorktreeStatus[];
+  /** What names the directory at a path, as the bottom bar does. */
+  nameOf: (path: string) => string;
   /** The lines of Needs you, which a Go to entry counts for its Worktree. */
   needsYou: NeedsYou[];
   drawer: { drawn: boolean; open: boolean };
@@ -228,9 +230,9 @@ export function panelSections(input: PanelInput): PanelSection[] {
       ? []
       : [
           {
-            title: `${itemName(selected)} in ${placeOf(selected)}`,
+            title: `${itemName(selected)} in ${input.nameOf(placeOf(selected))}`,
             // A result found by typing says it as the bottom bar does.
-            from: `${itemName(selected)} · ${placeOf(selected)}`,
+            from: `${itemName(selected)} · ${input.nameOf(placeOf(selected))}`,
             actions: itemActions(input, selected),
           },
         ]),

@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 
+import { FactIcon } from "./FactIcon";
+
 /** How long a toast stays, as the mockup has it. */
 const SHOWN = 1900;
 
@@ -28,7 +30,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       {/* Always there, so that a screen reader hears the message that enters it. */}
       <div className="toast-region" aria-live="polite">
-        {toast === null ? null : <p className="toast">{toast.message}</p>}
+        {toast === null ? null : (
+          <p className="toast">
+            <FactIcon icon="check" />
+            {toast.message}
+          </p>
+        )}
       </div>
     </ToastContext.Provider>
   );

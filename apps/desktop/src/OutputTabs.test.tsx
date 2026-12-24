@@ -14,7 +14,6 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 
 const AT = 1_793_907_200_000;
 const LOGIN = "/p/work/acme/web-login";
-const LONG = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
 type Status = StatusReport & { response: "status" };
 
@@ -155,13 +154,13 @@ describe("the preview tab", () => {
     expect(tabs()).toEqual([]);
 
     fireEvent.click(row("api", "web"));
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
-    expect(tabs()[0]).toHaveAttribute("title", "api · main, preview, double click to keep it open");
+    expect(tabs()[0]).toHaveAttribute("title", "api · web, preview, double click to keep it open");
 
     fireEvent.click(row("worker", "web"));
 
-    expect(labels()).toEqual(["worker · main"]);
+    expect(labels()).toEqual(["worker · web"]);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
   });
 });
@@ -171,21 +170,21 @@ describe("a pinned tab", () => {
     await open();
 
     doubleClick(row("api", "web"));
-    expect(labels()).toEqual(["api · main"]);
-    expect(tabs()[0]).toHaveAttribute("title", "api · main");
+    expect(labels()).toEqual(["api · web"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · web");
 
     fireEvent.click(row("worker", "web"));
-    expect(labels()).toEqual(["api · main", "worker · main"]);
+    expect(labels()).toEqual(["api · web", "worker · web"]);
     fireEvent.click(row("site", "docs-preview"));
     fireEvent.click(row("site", "docs-old"));
 
-    expect(labels()).toEqual(["api · main", "site · docs-old"]);
+    expect(labels()).toEqual(["api · web", "site · docs-old"]);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "false");
     expect(tabs()[1]).toHaveAttribute("aria-selected", "true");
 
     // The pinned item picked again is its own tab, and no preview is left beside it.
     fireEvent.click(row("api", "web"));
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
   });
 
@@ -195,23 +194,23 @@ describe("a pinned tab", () => {
     doubleClick(row("api", "web"));
     doubleClick(row("api", "web"));
 
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
   });
 
   it("is made by the pin button of the preview tab, which then closes it", async () => {
     await open();
     fireEvent.click(row("api", "web"));
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Keep api · main open" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Keep api · web open" }));
 
-    expect(tabs()[0]).toHaveAttribute("title", "api · main");
+    expect(tabs()[0]).toHaveAttribute("title", "api · web");
     expect(within(drawer()).queryByRole("button", { name: /^Keep / })).toBeNull();
     fireEvent.click(row("worker", "web"));
-    expect(labels()).toEqual(["api · main", "worker · main"]);
+    expect(labels()).toEqual(["api · web", "worker · web"]);
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · web" }));
 
-    expect(labels()).toEqual(["worker · main"]);
+    expect(labels()).toEqual(["worker · web"]);
   });
 
   it("is made by a double click on the preview tab", async () => {
@@ -221,17 +220,17 @@ describe("a pinned tab", () => {
     doubleClick(tabs()[0]);
     fireEvent.click(row("worker", "web"));
 
-    expect(labels()).toEqual(["api · main", "worker · main"]);
+    expect(labels()).toEqual(["api · web", "worker · web"]);
   });
 
   it("becomes the preview tab again when it is closed while its item is picked and it is the only one", async () => {
     await open();
     doubleClick(row("api", "web"));
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · web" }));
 
-    expect(labels()).toEqual(["api · main"]);
-    expect(tabs()[0]).toHaveAttribute("title", "api · main, preview, double click to keep it open");
+    expect(labels()).toEqual(["api · web"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · web, preview, double click to keep it open");
   });
 
   it("leaves the pick to the tab before it when the active one is closed", async () => {
@@ -239,9 +238,9 @@ describe("a pinned tab", () => {
     doubleClick(row("api", "web"));
     doubleClick(row("worker", "web"));
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · web" }));
 
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
     expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
   });
@@ -253,10 +252,10 @@ describe("a pinned tab", () => {
     doubleClick(row("site", "docs-preview"));
 
     fireEvent.click(tabs()[1] as HTMLElement);
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · web" }));
     expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close api · web" }));
     expect(row("site", "docs-preview")).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -266,10 +265,10 @@ describe("a pinned tab", () => {
     doubleClick(row("worker", "web"));
     fireEvent.click(row("site", "docs-preview"));
 
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · main" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close worker · web" }));
 
     expect(row("site", "docs-preview")).toHaveAttribute("aria-pressed", "true");
-    expect(labels()).toEqual(["api · main", "site · docs-preview"]);
+    expect(labels()).toEqual(["api · web", "site · docs-preview"]);
   });
 });
 
@@ -282,7 +281,7 @@ const LOGIN_FAILURE: NeedsYou = {
   end: { kind: "exited", code: 1 },
 };
 
-const LOGIN_TAB = `api · ${LONG}`;
+const LOGIN_TAB = "api · web-login";
 
 describe("closing a tab from the keyboard", () => {
   it("leaves the focus on the tab before it, not nowhere", async () => {
@@ -291,7 +290,7 @@ describe("closing a tab from the keyboard", () => {
     doubleClick(row("worker", "web"));
     doubleClick(row("site", "docs-preview"));
     fireEvent.click(row("api", "web"));
-    const button = within(drawer()).getByRole("button", { name: "Close worker · main" });
+    const button = within(drawer()).getByRole("button", { name: "Close worker · web" });
     button.focus();
 
     fireEvent.click(button);
@@ -315,11 +314,11 @@ describe("an unseen failure", () => {
     fireEvent.click(row("worker", "web"));
 
     await tick(answered(overview, [LOGIN_FAILURE]));
-    expect(labels()).toEqual([LOGIN_TAB, "worker · main"]);
+    expect(labels()).toEqual([LOGIN_TAB, "worker · web"]);
 
     // Marked as Seen, it leaves Needs you and keeps its tab.
     await tick(answered(overview, []));
-    expect(labels()).toEqual([LOGIN_TAB, "worker · main"]);
+    expect(labels()).toEqual([LOGIN_TAB, "worker · web"]);
   });
 
   it("is told apart from the same Service of another Worktree by its label", async () => {
@@ -327,7 +326,7 @@ describe("an unseen failure", () => {
 
     fireEvent.click(row("api", "web"));
 
-    expect(labels()).toEqual([LOGIN_TAB, "api · main"]);
+    expect(labels()).toEqual([LOGIN_TAB, "api · web"]);
   });
 
   it("stays closed once the developer closed its tab, until the Service fails again", async () => {
@@ -364,7 +363,7 @@ describe("the other items a tab holds", () => {
     expect(tabs()).toEqual([]);
     // The line of Needs you comes before the tile.
     fireEvent.click(center().getAllByRole("button", { name: /node server\.js/ })[0] as HTMLElement);
-    expect(labels()).toEqual(["node server.js · main"]);
+    expect(labels()).toEqual(["node server.js · web"]);
   });
 
   it("counts a pinned Foreign process of Needs you as no unseen failure behind +N", async () => {
@@ -389,7 +388,7 @@ describe("the other items a tab holds", () => {
       worktreeAt(status, webMain).jobs = [{ ...ended, state: "ended", end }];
     });
     await open(answered(withJob, [{ kind: "job", worktree: webMain, id: "j-7", command: "make test", end }]));
-    expect(labels()).toEqual(["make test · main"]);
+    expect(labels()).toEqual(["make test · web"]);
 
     fireEvent.click(tabs()[0] as HTMLElement);
 
@@ -433,7 +432,7 @@ describe("the other items a tab holds", () => {
     fireEvent.click(tabs()[0] as HTMLElement);
 
     expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
-    expect(labels()).toEqual(["db · main"]);
+    expect(labels()).toEqual(["db · web"]);
   });
 });
 
@@ -462,7 +461,7 @@ describe("the label of a tab", () => {
     const job = { id: "j-1", command: "make watch", cwd: webMain, state: "running" as const };
     const both = changed((status) => {
       worktreeAt(status, webMain).jobs = [job];
-      status.jobs_outside_repositories = [{ ...job, id: "o-1", cwd: "/tmp/main" }];
+      status.jobs_outside_repositories = [{ ...job, id: "o-1", cwd: "/tmp/web" }];
     });
     await open(answered(both));
     fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
@@ -471,7 +470,8 @@ describe("the label of a tab", () => {
 
     fireEvent.click(await center().findByRole("button", { name: /make watch/ }));
 
-    expect(labels()).toEqual(["make watch · main (/tmp/main)", "make watch · main (web)"]);
+    // The Worktree keeps the name the bottom bar gives it, the directory outside is the one written whole.
+    expect(labels()).toEqual(["make watch · web (/tmp/web)", "make watch · web"]);
   });
 
   it("adds nothing to 2 Jobs of the same command in the same Worktree", async () => {
@@ -491,35 +491,39 @@ describe("the label of a tab", () => {
     doubleClick(first);
     fireEvent.click(second as HTMLElement);
 
-    expect(labels()).toEqual(["make watch · main", "make watch · main"]);
+    expect(labels()).toEqual(["make watch · web", "make watch · web"]);
   });
 
-  it("names the Repository when 2 of them have a Worktree of the same name", async () => {
+  it("names the Repository when 2 of them have a Worktree of the same folder", async () => {
     const twice = changed((status) => {
-      worktreeAt(status, "/p/work/acme/docs").services = [API];
+      const other = worktreeAt(status, "/p/work/acme/docs");
+      other.path = "/p/work/acme/docs/web";
+      other.services = [API];
     });
     await open(answered(twice));
 
     doubleClick(row("api", "web"));
-    fireEvent.click(row("api", "docs"));
+    fireEvent.click(row("api", "web", 1));
 
-    expect(labels()).toEqual(["api · main (web)", "api · main (docs)"]);
+    expect(labels()).toEqual(["api · web (web)", "api · web (docs)"]);
   });
 
-  it("gives the folder of the Worktree when their Repositories have the same name too", async () => {
+  it("gives the path of the Worktree when their Repositories have the same name too", async () => {
     const twins = changed((status) => {
       const docs = status.repositories[1];
       if (docs !== undefined) {
         docs.git_common_dir = "/p/other/web/.git";
       }
-      worktreeAt(status, "/p/work/acme/docs").services = [API];
+      const other = worktreeAt(status, "/p/work/acme/docs");
+      other.path = "/p/other/web";
+      other.services = [API];
     });
     await open(answered(twins));
 
     doubleClick(row("api", "web"));
-    fireEvent.click(row("api", "docs"));
+    fireEvent.click(row("api", "web", 1));
 
-    expect(labels()).toEqual(["api · main (/p/work/acme/web)", "api · main (/p/work/acme/docs)"]);
+    expect(labels()).toEqual(["api · web (/p/work/acme/web)", "api · web (/p/other/web)"]);
   });
 });
 
@@ -528,45 +532,64 @@ describe("a label cut short", () => {
   const kept = (): (string | null)[] =>
     tabs().map((tab) => tab.querySelector(".drawer-tab-tail")?.textContent ?? null);
 
-  async function openBranches(...branches: string[]): Promise<void> {
+  async function openFolders(...folders: string[]): Promise<void> {
     const paths = ["/p/work/acme/web", LOGIN, "/p/work/acme/docs"];
     const named = changed((status) => {
-      branches.forEach((branch, index) => {
+      folders.forEach((folder, index) => {
         const worktree = worktreeAt(status, paths[index] as string);
-        worktree.branch = branch;
+        worktree.path = `/p/work/acme/${folder}`;
         worktree.services = [API];
       });
     });
     await open(answered(named));
-    for (const folder of ["web", "web-login", "docs"].slice(0, branches.length)) {
+    for (const folder of folders) {
       doubleClick(row("api", folder));
     }
   }
 
-  it("keeps the end that tells 2 branches of the same Service apart", async () => {
-    await openBranches("feat/checkout-shipping", "feat/checkout-payment");
+  it("keeps the end that tells 2 folders of the same Service apart", async () => {
+    await openFolders("web-checkout-shipping", "web-checkout-payment");
 
     expect(kept()).toEqual(["shipping", "payment"]);
-    expect(labels()).toEqual(["api · feat/checkout-shipping", "api · feat/checkout-payment"]);
-    expect(tabs()[0]).toHaveAttribute("title", "api · feat/checkout-shipping");
+    expect(labels()).toEqual(["api · web-checkout-shipping", "api · web-checkout-payment"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · web-checkout-shipping");
   });
 
-  it("compares each branch with the one it shares the most with", async () => {
-    await openBranches("feat/checkout-shipping", "feat/checkout-payment", "feat/search");
+  it("compares each folder with the one it shares the most with", async () => {
+    await openFolders("web-checkout-shipping", "web-checkout-payment", "web-search");
 
     expect(kept()).toEqual(["shipping", "payment", "search"]);
   });
 
-  it("cuts where the branches part when no word ends near there", async () => {
-    await openBranches("feat/checkoutshipping", "feat/checkoutpayment");
+  it("cuts where the folders part when no word ends near there", async () => {
+    await openFolders("web-checkoutshipping", "web-checkoutpayment");
 
     expect(kept()).toEqual(["shipping", "payment"]);
   });
 
   it("keeps the whole word that differs rather than its last letters", async () => {
-    await openBranches("release-2026-01", "release-2026-02");
+    await openFolders("release-2026-01", "release-2026-02");
 
     expect(kept()).toEqual(["01", "02"]);
+  });
+
+  it("caps a long name, such as a command, so that where it runs stays in the tab", async () => {
+    const long = changed((status) => {
+      worktreeAt(status, "/p/work/acme/web").jobs = [
+        {
+          id: "j-long",
+          command: "bun run test --coverage --watch",
+          cwd: "/p/work/acme/web",
+          state: "running",
+        },
+      ];
+    });
+    await open(answered(long));
+    openMain();
+
+    fireEvent.click(await center().findByRole("button", { name: /bun run test/ }));
+
+    expect(tabs()[0]?.querySelector(".drawer-tab-name")).toHaveClass("drawer-tab-long");
   });
 
   it("keeps the folder that tells apart 2 Repositories of the same name", async () => {
@@ -587,7 +610,7 @@ describe("a label cut short", () => {
     doubleClick(row("api", "web", 1));
 
     expect(kept()).toEqual(["acme/web)", "globex/web)"]);
-    expect(tabs()[1]).toHaveAttribute("title", "api · main (/p/work/clients/globex/web)");
+    expect(tabs()[1]).toHaveAttribute("title", "api · web (/p/work/clients/globex/web)");
   });
 
   it("cuts nothing from a tab whose name no other one has", async () => {
@@ -601,7 +624,7 @@ describe("a label cut short", () => {
   });
 
   it("limits a name that 2 tabs have, so that where they run keeps room", async () => {
-    await openBranches("feat/checkout-shipping", "feat/checkout-payment");
+    await openFolders("web-checkout-shipping", "web-checkout-payment");
 
     for (const tab of tabs()) {
       expect(tab.querySelector(".drawer-tab-name")).toHaveClass("drawer-tab-twin");
@@ -629,7 +652,7 @@ describe("a tab picked", () => {
 
     expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
     expect(row("api", "web")).toHaveAttribute("aria-pressed", "true");
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
   });
 
   it("keeps the filter that hides its item, and the bar offers nothing on it", async () => {
@@ -666,7 +689,7 @@ describe("a tab picked", () => {
     // A Worktree screen is titled by its folder.
     expect(center().getByRole("heading", { name: "web" })).toBeInTheDocument();
     expect(center().getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
   });
 
   it("stays on the Overview for a Job, which it lists as a tile", async () => {
@@ -784,7 +807,7 @@ describe("the tabs past the width of the bar", () => {
 
     resize(3 * 138 - 1);
 
-    expect(labels()).toEqual(["api · main", "site · docs-preview"]);
+    expect(labels()).toEqual(["api · web", "site · docs-preview"]);
     expect(more()).toHaveTextContent("+1");
     expect(more()).toHaveAccessibleName("1 more tab");
     expect(more()).toHaveAttribute("aria-expanded", "false");
@@ -827,13 +850,13 @@ describe("the tabs past the width of the bar", () => {
     expect(more()).toHaveAttribute("aria-expanded", "true");
     const menu = within(drawer()).getByRole("menu");
     const entries = within(menu).getAllByRole("menuitem");
-    expect(entries.map((entry) => entry.textContent)).toEqual(["worker · main"]);
+    expect(entries.map((entry) => entry.textContent)).toEqual(["worker · web"]);
     expect(entries[0]).toHaveFocus();
 
     fireEvent.click(entries[0] as HTMLElement);
 
     expect(within(drawer()).queryByRole("menu")).toBeNull();
-    expect(labels()).toEqual(["api · main", "worker · main"]);
+    expect(labels()).toEqual(["api · web", "worker · web"]);
     expect(tabs()[1]).toHaveAttribute("aria-selected", "true");
     expect(row("worker", "web")).toHaveAttribute("aria-pressed", "true");
   });
@@ -1008,7 +1031,7 @@ describe("the tabs past the width of the bar", () => {
 
     closeFromKeyboard("site · docs-preview");
 
-    expect(labels()).toEqual(["worker · main"]);
+    expect(labels()).toEqual(["worker · web"]);
     expect(tabs()[0]).toHaveFocus();
   });
 
@@ -1017,11 +1040,11 @@ describe("the tabs past the width of the bar", () => {
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
     fireEvent.click(within(sidebar).getByRole("button", { name: /^Overview/ }));
     resize(46 + 138);
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
 
-    closeFromKeyboard("api · main");
+    closeFromKeyboard("api · web");
 
-    expect(labels()).toEqual(["worker · main"]);
+    expect(labels()).toEqual(["worker · web"]);
     expect(tabs()[0]).toHaveFocus();
 
     // Given once: the next answer does not take the focus back from where the developer went.
@@ -1059,12 +1082,12 @@ describe("a pinned tab whose item the Daemon no longer reports", () => {
       const main = worktreeAt(status, "/p/work/acme/web");
       main.services = main.services.filter((service) => service.service !== "worker");
     });
-    expect(labels()).toEqual(["worker · main", "api · main"]);
+    expect(labels()).toEqual(["worker · web", "api · web"]);
     await tick(answered(without));
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
 
     await tick(answered());
-    expect(labels()).toEqual(["api · main"]);
+    expect(labels()).toEqual(["api · web"]);
   });
 });
 
@@ -1213,8 +1236,8 @@ describe("a double click on a tile the drawer would cover", () => {
 
     expect(first).toBe(pickers()[MAIN_API]);
     expect(second).not.toBe(first);
-    expect(titles()).toContain("api · main");
-    expect(titles()).not.toContain(`api · main, ${PREVIEW}`);
+    expect(titles()).toContain("api · web");
+    expect(titles()).not.toContain(`api · web, ${PREVIEW}`);
     expect(asked).toContain("last_update");
     expect(asked.filter((command) => command === "stop_service" || command === "restart_service")).toEqual(
       [],
@@ -1378,7 +1401,7 @@ describe("a double click on a tile the drawer would cover", () => {
     expect(second).toHaveAccessibleName("Stop worker");
     expect(asked).toContain("last_update");
     expect(asked).not.toContain("stop_service");
-    expect(titles()).toContain("worker · main");
+    expect(titles()).toContain("worker · web");
 
     // The same button answers a click of its own.
     fireEvent.mouseDown(second, { detail: 1 });
@@ -1401,7 +1424,7 @@ describe("a double click on a tile the drawer would cover", () => {
     expect(first).toBe(pickers()[LINE]);
     expect(second).toHaveAccessibleName("Restart api");
     expect(asked).not.toContain("restart_service");
-    expect(titles()).toContain(`api · ${LONG}`);
+    expect(titles()).toContain("api · web-login");
 
     // The same button answers a click of its own.
     fireEvent.mouseDown(second, { detail: 1 });

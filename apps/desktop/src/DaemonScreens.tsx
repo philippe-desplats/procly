@@ -4,6 +4,7 @@ import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
 import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
+import { FactIcon } from "./FactIcon";
 import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
 import { GlyphMark } from "./Glyph";
@@ -136,8 +137,8 @@ function FailureLine({ message, role }: { message: string; role?: "alert" }) {
 }
 
 /**
- * The Daemon gave an error or an answer this app cannot read, for longer than a short outage or since the window
- * opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
+ * The Daemon gave an error, an answer this app cannot read or no answer at all, for longer than a short outage or
+ * since the window opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
  * the release of the Daemon with the time of the last Status that answered.
  */
 function DaemonDidNotAnswer({
@@ -152,6 +153,15 @@ function DaemonDidNotAnswer({
   lastAnswer: number | null;
 }) {
   const version = daemonVersionOf(useDoctor(doctor, null));
+  const again = useRef<HTMLButtonElement>(null);
+  const retry = (): void => {
+    void store.refresh();
+  };
+  // Try Again is the default of the screen: it takes the focus, and an Enter nothing else takes.
+  useEffect(() => {
+    again.current?.focus();
+  }, []);
+  useEnterOnNothing(retry);
   return (
     <StateScreen title="The Daemon did not answer">
       <p className="muted">
@@ -164,13 +174,8 @@ function DaemonDidNotAnswer({
         </p>
       )}
       <p>
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            void store.refresh();
-          }}
-        >
+        <button ref={again} type="button" className="button" onClick={retry}>
+          <FactIcon icon="refresh" />
           Try Again
         </button>
       </p>
@@ -229,7 +234,7 @@ function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: Docto
         <button
           ref={button}
           type="button"
-          className="button brand enter-hint"
+          className={start.pending ? "button brand" : "button brand enter-hint"}
           disabled={start.pending}
           aria-busy={start.pending || undefined}
           onClick={start.start}
@@ -240,7 +245,10 @@ function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: Docto
               Starting…
             </>
           ) : (
-            "Start the Daemon"
+            <>
+              <FactIcon icon="play" />
+              Start the Daemon
+            </>
           )}
         </button>
       </p>
@@ -288,11 +296,13 @@ function DaemonOfAnotherVersion({ daemon, app, store }: { daemon: number; app: n
                 setConfirming(true);
               }}
             >
+              <FactIcon icon="restart" />
               Restart the Daemon…
             </button>
           </p>
           <p className="caption">Or stop it yourself from a terminal</p>
           <CopyBox text={STOP_DAEMON} />
+          <p className="caption">This window then offers Start the Daemon, on the new version.</p>
           {confirming ? (
             <RestartSheet
               store={store}

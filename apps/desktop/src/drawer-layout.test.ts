@@ -112,6 +112,12 @@ describe("the tabs in the bar of the drawer", () => {
     expect(valueOf(".drawer-tab-name", "max-width")).toBe("100%");
     // A name that another tab has too leaves half the label to what tells them apart.
     expect(valueOf(".drawer-tab-name.drawer-tab-twin", "max-width")).toBe("50%");
+    // A long name, such as a command, is what gives way: where it runs stays in sight.
+    expect(valueOf(".drawer-tab-name.drawer-tab-long", "flex")).toBe("0 1 auto");
+    expect(valueOf(".drawer-tab-name.drawer-tab-long", "min-width")).toBe("0");
+    expect(valueOf(".drawer-tab-long ~ .drawer-tab-head", "flex")).toBe("none");
+    expect(valueOf(".drawer-tab-long ~ .drawer-tab-head", "min-width")).toBe("6ch");
+    expect(valueOf(".drawer-tab-long ~ .drawer-tab-head", "max-width")).toBe("45%");
     expect(valueOf(".drawer-tab-dot", "flex")).toBe("none");
     expect(valueOf(".drawer-tab-label", "display")).toBe("flex");
     // The spaces of the separator are kept, which a flex item would otherwise lose.

@@ -11,6 +11,8 @@ import type { OutputTab } from "./tabs";
 const SLOT = 138;
 /** The room the "+N" button takes at the end of the strip. */
 const MORE = 46;
+/** A name longer than this, such as the command of a Job, leaves room in its label for where it runs. */
+const LONG_NAME = 15;
 
 interface TabActions {
   /** Picks the item of a tab, going to the screen that lists it when the one on show does not. */
@@ -136,7 +138,13 @@ function Label({ tab }: { tab: OutputTab }) {
     <>
       <StateGlyph tone={state.tone} glyph={state.glyph} />
       <span className="drawer-tab-label">
-        <span className={tab.tail === "" ? "mono drawer-tab-name" : "mono drawer-tab-name drawer-tab-twin"}>
+        <span
+          className={[
+            "mono drawer-tab-name",
+            ...(tab.tail === "" ? [] : ["drawer-tab-twin"]),
+            ...(tab.name.length > LONG_NAME ? ["drawer-tab-long"] : []),
+          ].join(" ")}
+        >
           {tab.name}
         </span>
         <span className="drawer-tab-where drawer-tab-dot">{" · "}</span>

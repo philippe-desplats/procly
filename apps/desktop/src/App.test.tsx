@@ -841,7 +841,7 @@ describe("Needs you", () => {
     expect(row).toHaveAttribute("aria-pressed", "true");
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
-    expect(within(panel).getByText("Foreign process in main")).toBeInTheDocument();
+    expect(within(panel).getByText("Foreign process in web")).toBeInTheDocument();
     expect(within(panel).getByText("kill 4242")).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
@@ -875,7 +875,7 @@ describe("Needs you", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = await screen.findByRole("region", { name: "Selection" });
-    expect(within(panel).getByText("Foreign container in main")).toBeInTheDocument();
+    expect(within(panel).getByText("Foreign container in web")).toBeInTheDocument();
   });
 
   it("draws an ended tile as a failure when Rust lists it, unseen or Seen, and as routine otherwise", async () => {
@@ -1203,7 +1203,8 @@ describe("the reason line of a Worktree in the sidebar", () => {
     // A Job outside every Repository belongs to no Worktree of the sidebar.
     expect(reasons().map((reason) => reason.textContent)).toEqual([
       "a process outside Procly",
-      "api exited 1",
+      // `web-login` has a 2nd line, which its count says.
+      "api exited 1+1",
     ]);
   });
 

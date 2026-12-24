@@ -3,15 +3,16 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
 import { useMaySend } from "./daemon-gate";
+import { FactIcon } from "./FactIcon";
 import { GlyphMark } from "./Glyph";
 import {
-  collectionEffects,
   COLLECT_COMMAND,
   deleteOrphans,
   deletionLabel,
   describeOrphan,
   groupByWorktree,
   lossSentence,
+  ORPHAN_ICONS,
   orphanKey,
   removedWorktreeLabel,
 } from "./orphans";
@@ -20,7 +21,6 @@ import { PrimaryAction, PrimaryActionHidden } from "./PrimaryAction";
 import type { GcReport } from "./protocol/GcReport";
 import type { Orphan } from "./protocol/Orphan";
 import { Sheet, useReturnFocus } from "./Sheet";
-import { StateGlyph } from "./StateMark";
 import { TitleBar } from "./TitleBar";
 
 /** Where keys write text, and where Enter already does something of its own. */
@@ -127,6 +127,7 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
         }}
       />
       <TitleBar
+        className="orphans-bar"
         title="Orphans"
         under="What removed Worktrees left behind, in every Repository."
         actions={
@@ -216,17 +217,21 @@ function ScanView({
   }
   const report = reportOfScan(scan);
   if (report === null) {
-    return <p className="caption">Looking for Orphans…</p>;
+    return <Looking />;
   }
   const { orphans, skipped, warnings } = report;
   return (
     <>
-      {orphans.length === 0 ? <p>No Orphan.</p> : null}
+      {orphans.length === 0 ? <NoOrphan /> : null}
       {groupByWorktree(orphans).map((group) => {
         const label = removedWorktreeLabel(group.worktree);
         return (
           <section key={`${group.repository}\n${group.worktree}`} aria-label={label} className="group">
-            <h3 className="subtitle">{label}</h3>
+            <div className="orphan-head">
+              <h3 className="subtitle">{label}</h3>
+              <span className="mark">Removed</span>
+              <span className="caption">{orphansCount(group.orphans.length)}</span>
+            </div>
             <p className="caption mono">{group.worktree}</p>
             <ul className="list">
               {group.orphans.map((orphan) => (
@@ -253,7 +258,46 @@ function ScanView({
           {warning}
         </p>
       ))}
+      {orphans.length === 0 ? null : (
+        <p className="foot-note">
+          Procly finds an Orphan when Git no longer lists its Worktree and no Pinned branch holds it. Nothing
+          is deleted until you confirm.
+        </p>
+      )}
     </>
+  );
+}
+
+/** The widths of the placeholder rows of the first look, in percent. */
+const SKELETON = [62, 48, 55];
+
+/** Holds the place of the list while the first look runs. The rows are hidden from a screen reader, the line says it. */
+function Looking() {
+  return (
+    <div className="orphan-card">
+      <p className="caption">Looking for Orphans…</p>
+      <div aria-hidden="true">
+        {SKELETON.map((width) => (
+          <div key={width} className="orphan-skeleton">
+            <span className="skel" style={{ width: `${width}%` }} />
+            <span className="skel" style={{ width: `${width - 20}%` }} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NoOrphan() {
+  return (
+    <div className="worktree-empty no-orphan">
+      <GlyphMark glyph="passed" />
+      <h3 className="title">No Orphan.</h3>
+      <p className="muted">
+        Every Lease, database, volume and Isolated container belongs to a Worktree Git still lists, or is held
+        by a Pinned branch.
+      </p>
+    </div>
   );
 }
 
@@ -279,7 +323,7 @@ function OrphanRow({
             onCheck(event.target.checked);
           }}
         />
-        <StateGlyph tone="ended" glyph="ended" />
+        <FactIcon icon={ORPHAN_ICONS[orphan.kind]} />
         <span className="item-name">{line.what}</span>
         <span className={line.loss ? "orphan-effect loss" : "orphan-effect muted"}>
           {line.drops}
@@ -345,7 +389,6 @@ function CollectSheet({
     return <ResultSheet report={state.report} kept={kept} onDone={onDone} />;
   }
   const pending = state.kind === "deleting";
-  const effects = collectionEffects(shown);
   const loss = lossSentence(shown);
   return (
     <Sheet
@@ -367,11 +410,22 @@ function CollectSheet({
         )}
         <p>Each one is deleted from the Daemon and from disk:</p>
         <ul aria-label="What it deletes" className="list">
-          {effects.map((effect) => (
-            <li key={effect.text} className={effect.loss ? "item loss" : "item"}>
-              {effect.text}
-            </li>
-          ))}
+          {shown.map((orphan) => {
+            const line = describeOrphan(orphan);
+            return (
+              <li
+                key={orphanKey(orphan)}
+                className={line.loss ? "item collect-line loss" : "item collect-line"}
+              >
+                <FactIcon icon={ORPHAN_ICONS[orphan.kind]} />
+                <span>
+                  <span className="item-name">{line.what}</span>
+                  <span className="muted">{` from ${removedWorktreeLabel(orphan.worktree)}`}</span>
+                </span>
+                <span className={line.loss ? "collect-drops" : "collect-drops muted"}>{line.drops}</span>
+              </li>
+            );
+          })}
         </ul>
         <p className={loss === null ? undefined : "loss"}>This cannot be undone.</p>
         <p className="caption">From a terminal, which deletes every Orphan it finds, not only these:</p>

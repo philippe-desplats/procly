@@ -204,7 +204,7 @@ describe("the Doctor screen", () => {
     expect(doctorCalls(calls)).toEqual([{ cwd: null }, { cwd: null }]);
   });
 
-  it("opens with one title line, the time of the answer and Refresh at its end, and a subtitle under it", async () => {
+  it("opens with one title line, the time of the answer and Check Again at its end, and a subtitle under it", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
 
@@ -212,11 +212,26 @@ describe("the Doctor screen", () => {
 
     const title = within(doctor).getByRole("heading", { name: "Doctor", level: 2 });
     const line = title.closest("header");
-    expect(line).toContainElement(within(doctor).getByRole("button", { name: "Refresh" }));
+    const again = within(doctor).getByRole("button", { name: "Check Again" });
+    expect(line).toContainElement(again);
+    expect(again.querySelector("svg")).toHaveAttribute("data-icon", "refresh");
+    expect(within(doctor).queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
     expect(line).toContainElement(within(doctor).getByText(/^Updated at /));
     expect(line).toHaveTextContent(/This Mac and the Daemon.*Doctor runs none of the fixes\./);
     // Nothing sits above the title line.
     expect(doctor.parentElement?.querySelector("header.toolbar")).toBeNull();
+  });
+
+  it("heads the commands of a fix with Fix, the word of the report", async () => {
+    rust(answered(), () => MACHINE);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    const fixes = doctor.querySelectorAll(".check-fixes");
+    expect(fixes.length).toBeGreaterThan(0);
+    for (const fix of fixes) {
+      expect(fix.querySelector(".fix-label")).toHaveTextContent("Fix");
+    }
   });
 
   it("draws each check with the glyph of its status: a cross, a triangle, a tick or a dash", async () => {
@@ -333,7 +348,7 @@ describe("the Doctor screen", () => {
     ).toBeInTheDocument();
 
     failing = false;
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
     expect(await within(doctor).findByText("orphans")).toBeInTheDocument();
     expect(doctorCalls(calls)).toHaveLength(3);
   });
@@ -663,7 +678,7 @@ describe("the actions that show where a problem is", () => {
 
       const drawer = await screen.findByRole("region", { name: "Output" });
       expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
-      expect(within(drawer).getByText("Foreign process in main")).toBeInTheDocument();
+      expect(within(drawer).getByText("Foreign process in web")).toBeInTheDocument();
       // The entry of the Worktree in the sidebar says the same command, so the tile is looked for in the center.
       const center = screen.getByRole("main");
       expect(within(center).getByRole("button", { name: /procly-test-server/ })).toHaveAttribute(
@@ -858,7 +873,7 @@ describe("when doctor runs", () => {
     render(<App store={createDaemonStore()} />);
     await openDoctor();
     await screen.findByText("orphans");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
     await settle();
     const before = doctorCalls(calls).length;
 
@@ -975,6 +990,8 @@ describe("Daemon not running", () => {
 
     expect(await within(checks).findByText("No problem found.")).toBeInTheDocument();
     expect(checks.querySelectorAll("li")).toHaveLength(0);
+    const card = checks.querySelector(".checks-none");
+    expect(card?.querySelector("svg")).toHaveAttribute("data-glyph", "passed");
   });
 
   it("heads the checks with the time they ran at, once they ran", async () => {

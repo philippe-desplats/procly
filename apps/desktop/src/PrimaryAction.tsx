@@ -1,6 +1,9 @@
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { worktreeNamer } from "./labels";
+import type { RepositoryStatus } from "./protocol/RepositoryStatus";
+
 /** The primary action as something other than the bar offers it: what it is called and what runs it. */
 export interface NamedAction {
   label: string;
@@ -25,7 +28,18 @@ export const PrimaryActionHidden = createContext(false);
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
 const PICKED = '[data-picker][aria-pressed="true"]';
 
-/** What a primary action acts on: the name of the item and where it runs, the folder of its Worktree. */
+/** The Repositories on show, which say how the bars and the drawer name a Worktree. */
+export const ShownRepositories = createContext<RepositoryStatus[]>([]);
+
+/** What names the directory at a path: the name of the Worktree there, or the path when it is none. */
+export function useWorktreeName(): (path: string) => string {
+  return worktreeNamer(useContext(ShownRepositories));
+}
+
+/**
+ * What a primary action acts on: the name of the item and the directory it runs in, which the bar writes as the name of
+ * the Worktree there, or whole when it is none.
+ */
 export interface ActionTarget {
   name: string;
   where: string;
@@ -63,6 +77,7 @@ export function PrimaryAction({
 }) {
   const { element: slot, name } = useContext(PrimaryActionSlot);
   const hidden = useContext(PrimaryActionHidden);
+  const nameOf = useWorktreeName();
   // The named action runs the newest `run`, which may be long after it was named.
   const latest = useRef(run);
   useEffect(() => {
@@ -143,12 +158,16 @@ export function PrimaryAction({
   if (slot === null || hidden) {
     return null;
   }
+  const place = target === undefined ? "" : nameOf(target.where);
   return createPortal(
     <>
       {target === undefined ? null : (
-        <span className="action-bar-target mono" title={`${target.name} · ${target.where}`}>
+        <span className="action-bar-target mono" title={`${target.name} · ${place}`}>
           <span>{target.name}</span>
-          <span>{` · ${target.where}`}</span>
+          {/* Cut from its start, where a path is the least telling, its slashes not following. */}
+          <span>
+            <bdi dir="ltr">{` · ${place}`}</bdi>
+          </span>
         </span>
       )}
       <button

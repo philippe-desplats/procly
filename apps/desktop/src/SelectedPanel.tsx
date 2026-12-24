@@ -10,7 +10,7 @@ import {
   serviceStatement,
   type Statement,
 } from "./inspect";
-import { basename, worktreeLabel, worktreeNames } from "./labels";
+import { worktreeNames } from "./labels";
 import { logsCommand, stopCommand } from "./menu";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
@@ -19,7 +19,7 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { useOutput, type OutputTarget } from "./output";
 import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
-import { PrimaryAction, type ActionTarget } from "./PrimaryAction";
+import { PrimaryAction, useWorktreeName, type ActionTarget } from "./PrimaryAction";
 import { foreignName } from "./Rows";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
@@ -109,13 +109,13 @@ interface Naming {
   where: string;
 }
 
-function namingOf(selected: Followed): Naming {
+function namingOf(selected: Followed, nameOf: (path: string) => string): Naming {
   switch (selected.kind) {
     case "service":
       return {
         name: selected.service.service,
         mono: false,
-        where: `Process service in ${selected.repository}`,
+        where: `Process service in ${nameOf(selected.worktree.path)}`,
       };
     case "job":
       return {
@@ -124,13 +124,13 @@ function namingOf(selected: Followed): Naming {
         where:
           selected.worktree === null
             ? "Job outside Repositories"
-            : `Job in ${worktreeLabel(selected.worktree)}`,
+            : `Job in ${nameOf(selected.worktree.path)}`,
       };
     case "compose":
       return {
         name: selected.container.service,
         mono: false,
-        where: `Isolated Compose service in ${worktreeLabel(selected.worktree)}`,
+        where: `Isolated Compose service in ${nameOf(selected.worktree.path)}`,
       };
     default: {
       const unhandled: never = selected;
@@ -140,15 +140,15 @@ function namingOf(selected: Followed): Naming {
 }
 
 /**
- * Where the selection runs, as the bottom bar and the Actions panel name it: the folder of its Worktree, else the
+ * The directory the selection runs in, which the bottom bar and the Actions panel name: its Worktree, else the
  * directory of the Job.
  */
 export function placeOf(selected: Selected): string {
   // Only a Job runs outside any Repository.
-  if (selected.kind === "job" && selected.worktree === null) {
-    return selected.job.cwd;
+  if (selected.kind === "job") {
+    return selected.worktree === null ? selected.job.cwd : selected.worktree.path;
   }
-  return basename(selected.worktree!.path);
+  return selected.worktree.path;
 }
 
 /**
@@ -248,7 +248,7 @@ function FollowedPanel({
   const statement = statementOf(selected, failed);
   const output = useOutput(targetOf(selected));
   const reading = useOutputReading(output.lines, drawer.show);
-  const naming = namingOf(selected);
+  const naming = namingOf(selected, useWorktreeName());
   const logs = logsCommand(selected);
   const markSeen =
     key !== null && failed && !isSeen(seen, key) ? (
@@ -448,12 +448,13 @@ function ForeignPanel({
   const stop = stopCommand(process);
   const name = foreignName(process);
   const copy = useCopy();
+  const nameOf = useWorktreeName();
   return (
     <DrawerContent drawer={drawer}>
       {stop === null ? null : (
         <PrimaryAction
           label={`Copy ${stop}`}
-          target={{ name, where: placeOf({ kind: "foreign", worktree, process }) }}
+          target={{ name, where: worktree.path }}
           run={() => {
             copy(stop, `Copied ${stop}`);
           }}
@@ -461,7 +462,7 @@ function ForeignPanel({
       )}
       <Header
         state={statement.state}
-        naming={{ name, mono: true, where: `Foreign ${process.kind} in ${worktreeLabel(worktree)}` }}
+        naming={{ name, mono: true, where: `Foreign ${process.kind} in ${nameOf(worktree.path)}` }}
         facts={
           <>
             {process.ports.length === 0 ? null : (
@@ -560,16 +561,13 @@ function OpenLocalhost({
 function Facts({ selected, at }: { selected: Followed; at: number }) {
   return (
     <>
-      {selected.worktree === null ? null : (
-        <>
-          <Fact name="Worktree">{worktreeLabel(selected.worktree)}</Fact>
-          {worktreeNames(selected.worktree).map(([name, value]) => (
+      {selected.worktree === null
+        ? null
+        : worktreeNames(selected.worktree).map(([name, value]) => (
             <Fact key={name} name={name} className={name === "Branch" ? undefined : "mono"}>
               {value}
             </Fact>
           ))}
-        </>
-      )}
       {selected.kind === "service" ? (
         <>
           {selected.service.port === null ? null : (

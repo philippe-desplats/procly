@@ -99,6 +99,17 @@ pub struct ClientFailure {
 }
 
 impl ClientError {
+    /// Whether nothing came before the read deadline of the connection, see [`Connection::with_read_deadline`]. The
+    /// stream that gave this error is still open and can be read again.
+    #[must_use]
+    pub fn is_deadline_passed(&self) -> bool {
+        matches!(
+            self,
+            Self::Connection { source, .. }
+                if matches!(source.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+        )
+    }
+
     /// The kind of this error, as a [`ClientFailure`] carries it.
     #[must_use]
     pub fn kind(&self) -> ClientFailureKind {
@@ -170,6 +181,24 @@ pub fn connect_or_start(state: &StateDir, exe: &Path) -> Result<Connection, Clie
 }
 
 impl Connection {
+    /// Stops waiting when nothing comes from the Daemon for `deadline`: the read fails with
+    /// [`ClientError::Connection`], and [`Responses`] stays open to be read again. A connection has no deadline unless
+    /// this sets one, so that a request which legitimately waits, on a health check, a Job or a followed Output, waits
+    /// as long as it takes.
+    ///
+    /// # Errors
+    ///
+    /// When the socket refuses the deadline, which a `deadline` of zero does.
+    pub fn with_read_deadline(self, deadline: Duration) -> Result<Self, ClientError> {
+        self.stream
+            .set_read_timeout(Some(deadline))
+            .map_err(|source| ClientError::Connection {
+                path: self.socket.clone(),
+                source,
+            })?;
+        Ok(self)
+    }
+
     /// Sends `request`, the one request of this connection, and returns the stream of responses to it.
     ///
     /// # Errors
@@ -186,17 +215,21 @@ impl Connection {
         Ok(Responses {
             reader: BufReader::new(self.stream),
             socket: self.socket,
+            line: Vec::new(),
             ended: false,
         })
     }
 }
 
 /// The responses of the Daemon to one request, one per line, in the order it sent them. The stream ends when the
-/// Daemon closes the connection, or after the first error. Dropping it closes the connection.
+/// Daemon closes the connection, or after the first error other than a read deadline that passed: the next read then
+/// goes on where that one stopped. Dropping it closes the connection.
 #[derive(Debug)]
 pub struct Responses {
     reader: BufReader<UnixStream>,
     socket: PathBuf,
+    /// The start of a line whose end has not come yet.
+    line: Vec<u8>,
     ended: bool,
 }
 
@@ -248,10 +281,14 @@ impl Responses {
     }
 
     fn read(&mut self) -> Option<Result<Response, ClientError>> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(0) => None,
-            Ok(_) => Some(protocol::decode(&line).map_err(ClientError::from)),
+        // Into bytes and not into a `String`: what was read before an error stays, even cut inside a character.
+        let line = self.reader.read_until(b'\n', &mut self.line).and_then(|_| {
+            String::from_utf8(std::mem::take(&mut self.line))
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        });
+        match line {
+            Ok(line) if line.is_empty() => None,
+            Ok(line) => Some(protocol::decode(&line).map_err(ClientError::from)),
             Err(source) => Some(Err(ClientError::Connection {
                 path: self.socket.clone(),
                 source,
@@ -268,7 +305,11 @@ impl Iterator for Responses {
             return None;
         }
         let next = self.read();
-        self.ended = !matches!(next, Some(Ok(_)));
+        self.ended = match &next {
+            Some(Ok(_)) => false,
+            Some(Err(error)) => !error.is_deadline_passed(),
+            None => true,
+        };
         next
     }
 }
@@ -321,4 +362,60 @@ fn start_daemon(state: &StateDir, exe: &Path) -> Result<(), ClientError> {
             source,
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_request_that_waits_is_read_with_no_deadline() {
+        let dir = tempfile::Builder::new()
+            .prefix("pcd")
+            .tempdir()
+            .expect("the temporary directory can be created");
+        let state = StateDir::at(dir.path());
+        let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let cwd = PathBuf::from("/p/work/acme/web");
+        // `up` waiting on health, `run` and `wait` on a Job, and a followed Output.
+        let waiting = [
+            Request::Up {
+                service: None,
+                cwd: cwd.clone(),
+                env: Vec::new(),
+                gitignore: false,
+            },
+            Request::Run {
+                command: "make build".to_owned(),
+                cwd: cwd.clone(),
+                env: Vec::new(),
+                timeout_ms: 600_000,
+            },
+            Request::Wait {
+                job: "3f9a1c2e".to_owned(),
+            },
+            Request::Logs {
+                name: "api".to_owned(),
+                cwd,
+                env: Vec::new(),
+                follow: true,
+            },
+        ];
+
+        for request in waiting {
+            let responses = connect(&state)
+                .expect("the socket takes the connection")
+                .send(&request)
+                .expect("the request is sent");
+
+            let deadline = responses
+                .reader
+                .get_ref()
+                .read_timeout()
+                .expect("the socket tells its deadline");
+            assert_eq!(deadline, None, "{request:?}");
+        }
+    }
 }

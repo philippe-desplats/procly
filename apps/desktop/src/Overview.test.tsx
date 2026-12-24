@@ -474,7 +474,8 @@ describe("the tiles of the Overview", () => {
     const header = (name: string): string => group(pane, name).querySelector("header")?.textContent ?? "";
     expect(header("web")).toBe("webmainMain worktree4 Services · 1 Job · 1 Foreign process");
     expect(header("web-login")).toBe("web-loginfeature/login1 Service · 1 Job");
-    expect(header("web-old")).toBe("web-oldweb-oldRemoved1 Service");
+    // The Daemon sends no branch for a Worktree git no longer lists.
+    expect(header("web-old")).toBe("web-oldRemoved1 Service");
   });
 
   it("mark a failure that is not Seen, and a Seen one with its word only", async () => {

@@ -223,6 +223,34 @@ describe("the primary action the bar names for the selection", () => {
     expect(within(bar()).getByTitle("api · web-login")).toBeVisible();
   });
 
+  it("names the Repository of a folder that 2 Worktrees share, in the bar as on its tab", async () => {
+    const answer = structuredClone(tiled);
+    const other = answer.repositories[1];
+    const [main] = other?.worktrees ?? [];
+    if (other === undefined || main === undefined) {
+      throw new Error("the answer holds 2 Repositories");
+    }
+    other.git_common_dir = "/p/work/globex/web/.git";
+    main.path = "/p/work/globex/web";
+    main.services = [
+      { service: "api", port: 18800, reattached: false, started_at: 1, state: "healthy", restartable: true },
+    ];
+    rust(answered(answer));
+    render(<App store={createDaemonStore()} />);
+
+    const overview = await screen.findByRole("region", { name: "Overview" });
+    const [, second] = within(overview).getAllByRole("heading", { name: "web", level: 3 }).slice(-2);
+    const group = within(second?.closest("section") as HTMLElement);
+    fireEvent.click(group.getByText("api", { selector: ".tile-name" }).closest("button") as HTMLElement);
+
+    // Both Repositories read `web`, so the path tells them apart.
+    expect(within(bar()).getByTitle("api · web (/p/work/globex/web)")).toBeVisible();
+    expect(screen.getByRole("tab", { selected: true })).toHaveAttribute(
+      "title",
+      expect.stringContaining("api · web (/p/work/globex/web)"),
+    );
+  });
+
   it("names the directory of a Job started outside any Repository", async () => {
     const answer = structuredClone(tiled);
     Object.assign(answer.jobs_outside_repositories[0] ?? {}, {
@@ -494,6 +522,7 @@ describe("Enter", () => {
 
     expect(written).toEqual([text]);
     expect(toast()).toHaveTextContent(said);
+    expect(toast().querySelector(".toast .fact-icon")).toHaveAttribute("data-icon", "check");
     expect(actions(sent)).toEqual([]);
   });
 

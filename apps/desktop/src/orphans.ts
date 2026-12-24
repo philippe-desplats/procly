@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import type { FactIconName } from "./FactIcon";
 import { basename } from "./labels";
 import type { GcReport } from "./protocol/GcReport";
 import type { Orphan } from "./protocol/Orphan";
@@ -74,34 +75,6 @@ export function removedWorktreeLabel(path: string): string {
   return basename(path);
 }
 
-/** What deleting `count` Orphans of a kind does, in one line that holds the count. The order is the one of the sheet. */
-const EFFECTS: Record<Orphan["kind"], (count: number) => string> = {
-  lease: (count) =>
-    count === 1
-      ? "1 Lease: its port goes back to the Range, with its Portless alias."
-      : `${count} Leases: their ports go back to the Range, with their Portless aliases.`,
-  logical_resource: (count) =>
-    count === 1
-      ? "1 Logical resource: dropped in its container, with the data in it."
-      : `${count} Logical resources: dropped in their containers, with the data in them.`,
-  output_directory: (count) =>
-    count === 1
-      ? "1 output directory: deleted, with the output files of its Services."
-      : `${count} output directories: deleted, with the output files of their Services.`,
-  setup_directory: (count) =>
-    count === 1
-      ? "1 setup directory: deleted, with the log of a setup command that failed."
-      : `${count} setup directories: deleted, with the logs of setup commands that failed.`,
-  isolated_container: (count) =>
-    count === 1
-      ? "1 Isolated container: removed, with its anonymous volumes."
-      : `${count} Isolated containers: removed, with their anonymous volumes.`,
-  isolated_volume: (count) =>
-    count === 1
-      ? "1 volume: removed, with the data in it."
-      : `${count} volumes: removed, with the data in them.`,
-};
-
 /**
  * Whether deleting an Orphan of a kind loses data that nothing regenerates: a database, a volume and the anonymous
  * volumes of a container. A Lease only gives a port back, and the output and setup directories hold logs and files a
@@ -116,23 +89,15 @@ const DROPS_DATA: Record<Orphan["kind"], boolean> = {
   isolated_volume: true,
 };
 
-/** One line of what a collection deletes, and whether the data it drops is lost for good. */
-export interface OrphanEffect {
-  text: string;
-  loss: boolean;
-}
-
-/** What a collection of `orphans` deletes: one line per kind it holds, with how many and the data they drop. */
-export function collectionEffects(orphans: Orphan[]): OrphanEffect[] {
-  const counts = new Map<Orphan["kind"], number>();
-  for (const orphan of orphans) {
-    counts.set(orphan.kind, (counts.get(orphan.kind) ?? 0) + 1);
-  }
-  return (Object.keys(EFFECTS) as Orphan["kind"][]).flatMap((kind) => {
-    const count = counts.get(kind) ?? 0;
-    return count === 0 ? [] : [{ text: EFFECTS[kind](count), loss: DROPS_DATA[kind] }];
-  });
-}
+/** The icon that tells the kind of an Orphan. */
+export const ORPHAN_ICONS: Record<Orphan["kind"], FactIconName> = {
+  lease: "lease",
+  logical_resource: "database",
+  output_directory: "folder",
+  setup_directory: "folder",
+  isolated_container: "container",
+  isolated_volume: "volume",
+};
 
 /** The nouns a deletion counts its Orphans by, singular and plural, in the order it names them. */
 const NOUNS = [

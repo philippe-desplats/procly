@@ -220,6 +220,7 @@ export function OutsideRepositoriesScreen({
     <section aria-label="Outside Repositories">
       <TitleBar
         title="Outside Repositories"
+        className="outside-bar"
         under="Jobs started from a directory in no git Repository"
         filterable
       >

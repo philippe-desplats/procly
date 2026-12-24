@@ -709,6 +709,33 @@ describe("the Actions panel over what is on screen", () => {
     expect(reads(within(panel()).getByRole("option", { selected: true }))).toBe("Restartapi · web-fix");
   });
 
+  it("tells apart 2 Worktrees of one folder name on the entries of an item, as the bar does", async () => {
+    const twinned = structuredClone(scene) as Extract<Response, { response: "status" }>;
+    twinned.repositories.push({
+      git_common_dir: "/p/work/globex/.git",
+      worktrees: [
+        {
+          path: "/p/work/globex/web-fix",
+          slug: "web_fix",
+          main: false,
+          branch: "web-fix",
+          listed: true,
+          services: [],
+          jobs: [],
+        },
+      ],
+    });
+    rust(twinned);
+    await open();
+    pick("web-fix", "api");
+    await choose("actions");
+
+    // The Repository of the picked one, named after the directory that holds its `.git`, tells them apart.
+    expect(Object.keys(sections())[0]).toBe("api in web-fix (web)");
+    type("restart");
+    expect(reads(within(panel()).getByRole("option", { selected: true }))).toBe("Restartapi · web-fix (web)");
+  });
+
   it("never highlights Release Worktree for letters it only holds apart", async () => {
     const calls = rust();
     await open();

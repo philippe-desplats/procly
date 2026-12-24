@@ -167,6 +167,10 @@ body {
   white-space: pre;
 }
 
+.action-bar-target > span + span {
+  direction: rtl;
+}
+
 /* Both classes, to weigh more than the rules of a button and of its keys, which come later. */
 .button.action-bar-run {
   flex: none;
@@ -540,6 +544,11 @@ body {
   max-width: 50%;
 }
 
+.drawer-tab-name.drawer-tab-long {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .drawer-tab-dot {
   flex: none;
 }
@@ -552,6 +561,14 @@ body {
 .drawer-tab-tail {
   flex: 0 1 auto;
   min-width: 0;
+}
+
+/* Beside a long name, where it runs keeps its words up to under half the label, and never goes below a few of them:
+   the name is what gives way. */
+.drawer-tab-long ~ .drawer-tab-head {
+  flex: none;
+  min-width: 6ch;
+  max-width: 45%;
 }
 
 .drawer-tab-where {
@@ -998,6 +1015,11 @@ body {
   height: 10px;
 }
 
+/* How many more lines of Needs you the Worktree has, which the cut of the reason never takes. */
+.row-reason-more {
+  flex: none;
+}
+
 /* One line, cut at its end with an ellipsis: a long reason is never wrapped. */
 .row-reason-text {
   min-width: 0;
@@ -1418,10 +1440,11 @@ body {
   margin-left: auto;
 }
 
-/* The facts stay on their line: the path alone is cut, down to its icon and a few characters. */
+/* The facts stay on their line: the slug gives way, and the path down to the folder it ends with, whose width the
+   header says. */
 .title-bar.filterable .worktree-facts {
   display: grid;
-  grid-template-columns: max-content minmax(40px, max-content) max-content;
+  grid-template-columns: max-content minmax(var(--path-floor, 40px), max-content) minmax(40px, max-content);
   width: auto;
   min-width: 0;
 }
@@ -2046,9 +2069,22 @@ body {
   white-space: nowrap;
 }
 
+.toast .fact-icon {
+  margin-right: 8px;
+  color: var(--ok);
+  vertical-align: -2px;
+}
+
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
+/* The empty Overview sits in the middle of what the pane leaves under the title line. */
+.center > section:has(> .overview-empty) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
 .state-column.overview-empty {
-  margin-top: 50px;
+  margin-block: auto;
 }
 
 /* What the drawer says when it has no output, in the middle of its body. */
@@ -2161,20 +2197,43 @@ body {
   flex-basis: 100%;
 }
 
-/* The line between 2 rows starts where their words do. */
+.settings-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--raise);
+  color: var(--muted);
+}
+
+.settings-icon .fact-icon {
+  width: 14px;
+  height: 14px;
+  color: currentColor;
+}
+
+.settings-foot {
+  margin: 18px 12px 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The line between 2 rows starts where their words do, after the icon. */
 .settings-row + .settings-row::before {
   content: "";
   position: absolute;
   top: 0;
   right: 0;
-  left: 12px;
+  left: 48px;
   height: 1px;
   background: var(--line);
 }
 
 /* The name of an app that is typed sits under the field it belongs to. */
 .settings-row-sub {
-  padding-left: 28px;
+  padding-left: 48px;
 }
 
 .settings-text {
@@ -2219,7 +2278,20 @@ body {
   border: 1px solid var(--switch-edge);
   border-radius: 10px;
   background: var(--raise);
-  transition: background-color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    scale 120ms ease;
+}
+
+/* The click lands around the track too, and the switch gives way under it. */
+.switch::after {
+  content: "";
+  position: absolute;
+  inset: -10px -8px;
+}
+
+.switch:active {
+  scale: 0.96;
 }
 
 .switch::before {
@@ -2429,11 +2501,58 @@ body {
   padding: 8px 0;
 }
 
+/* It wraps rather than be cut: the end of a skipped check's message says what to do. */
 .check-quiet .check-message {
+  min-width: 0;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.checks-none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.checks-none p {
+  margin: 0;
+}
+
+/* The checks of the Doctor screen and of the Daemon not running one, in a card. */
+.state-screen .checks,
+.doctor .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.fix-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.agent-head .subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A button that opens with its icon. */
+.button .fact-icon {
+  margin-right: 6px;
+  color: currentColor;
+  vertical-align: -2px;
+}
+
+.fold-toggle[aria-expanded="true"] .fact-icon {
+  transform: rotate(180deg);
 }
 
 /* The line the passed checks fold into, a button from one edge to the other. */
@@ -2698,12 +2817,17 @@ body {
   display: block;
 }
 
-.plan-lines li.plan-ended {
+.plan-lines li.plan-ended,
+.plan-lines li.plan-running {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 8px;
   color: var(--muted);
+}
+
+.plan-lines li.plan-running {
+  color: inherit;
 }
 
 .plan-soft,
@@ -2725,9 +2849,10 @@ body {
   animation: skeleton-pulse 1.2s ease-in-out infinite;
 }
 
+/* It pulses toward more contrast: at no point is a row fainter than at rest, where it is just in sight. */
 @keyframes skeleton-pulse {
   50% {
-    opacity: 0.45;
+    background: color-mix(in srgb, var(--muted) 55%, transparent);
   }
 }
 
@@ -2762,6 +2887,64 @@ body {
 
 .item-orphan input {
   margin: 2px 0 0;
+}
+
+.item-orphan .fact-icon {
+  margin-top: 3px;
+}
+
+/* The subtitle of the Orphans and of Outside Repositories is read whole: a long delete button goes down to a line of
+   its own rather than cut it, and a filter beside it leaves it wrapping. */
+.orphans-bar .title-under,
+.outside-bar .title-under {
+  width: auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+.orphan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.orphan-head .subtitle,
+.orphan-head .caption {
+  margin: 0;
+}
+
+.orphan-card {
+  margin-top: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.orphan-skeleton {
+  padding: 6px 0;
+}
+
+.no-orphan .glyph {
+  color: var(--ok);
+}
+
+/* One Orphan of the delete sheet: its icon, its name and Worktree, under them what deleting it does. */
+.collect-line {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  column-gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.collect-line .fact-icon {
+  margin-top: 3px;
+}
+
+.collect-drops {
+  grid-column: 2;
 }
 
 .orphan-effect {
@@ -3054,6 +3237,11 @@ body {
   gap: 8px;
   padding: 7px 16px;
   font-weight: 600;
+}
+
+/* The gap of the button already sets its icon apart. */
+.state-column > p > .button .fact-icon {
+  margin-right: 0;
 }
 
 /* "↵" beside the action Enter runs. The empty alternative text keeps it out of the accessible name. */

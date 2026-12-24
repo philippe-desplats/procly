@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { CopyBox } from "./CopyBox";
+import { FactIcon } from "./FactIcon";
 import { fixCommands, problemsFirst, type DoctorState } from "./doctor";
 import { GlyphMark } from "./Glyph";
 import type { Check } from "./protocol/Check";
@@ -95,11 +96,14 @@ function CheckItem({
       </div>
       {action === null ? null : (
         <button type="button" className="button check-action" onClick={action.onShow}>
+          <FactIcon icon="eye" />
           {action.label}
         </button>
       )}
       {check.fix === null ? null : (
         <div className="check-fixes">
+          {/* The word `procly doctor` writes before what to run. */}
+          <span className="fix-label">Fix</span>
           <Fix fix={check.fix} worktree={worktree} />
         </div>
       )}
@@ -137,6 +141,7 @@ function FoldRow({ folded, open, onToggle }: { folded: Check[]; open: boolean; o
         <StatusGlyph status={passed ? "passed" : "skipped"} />
         <span className="fold-text">{foldedText(folded)}</span>
         <span className="fold-word">{open ? "Hide" : "Show"}</span>
+        <FactIcon icon="chevron" />
       </button>
     </li>
   );
@@ -164,7 +169,12 @@ export function CheckList({
   const ordered = problemsFirst(checks);
   const upfront = fold || problemsOnly ? ordered.filter(isProblem) : ordered;
   if (problemsOnly && upfront.length === 0) {
-    return <p className="caption">No problem found.</p>;
+    return (
+      <div className="checks-none">
+        <StatusGlyph status="passed" />
+        <p>No problem found.</p>
+      </div>
+    );
   }
   const folded = fold ? ordered.filter((check) => !isProblem(check)) : [];
   return (
