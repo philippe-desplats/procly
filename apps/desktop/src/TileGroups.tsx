@@ -9,6 +9,7 @@ import type { JobStatus } from "./protocol/JobStatus";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
+import { counted } from "./overview-summary";
 import { foreignDetail, RemovedMark } from "./Rows";
 import { foreignId } from "./selection";
 import { foreignWord, jobWord, serviceWord } from "./state";
@@ -95,7 +96,7 @@ function groupCounts(worktree: WorktreeStatus): string {
   ];
   return counts
     .filter(([count]) => count > 0)
-    .map(([count, one, many]) => `${String(count)} ${count === 1 ? one : many}`)
+    .map(([count, one, many]) => counted(count, one, many))
     .join(" · ");
 }
 

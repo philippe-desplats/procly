@@ -1,6 +1,7 @@
 import type { StatusReport } from "./protocol/StatusReport";
 
-function counted(count: number, one: string, many: string): string {
+/** "1 Job", "2 Jobs": how the Overview words a count. */
+export function counted(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
