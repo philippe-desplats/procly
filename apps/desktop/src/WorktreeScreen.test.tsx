@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type Update } from "./daemon";
 import checkStates from "./fixtures/doctor-worktree-states.json";
+import recorded from "./fixtures/status-tiles.json";
 import { PortPill } from "./PortPill";
 import type { Response } from "./protocol/Response";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
@@ -828,6 +829,56 @@ describe("the Checks of a Worktree", () => {
 
     expect(await within(checks).findByRole("alert")).toHaveTextContent("procly crashed");
     expect(within(checks).getByRole("button", { name: "Check Again" })).toBeInTheDocument();
+  });
+});
+
+describe("the screens on the recorded answer", () => {
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+  });
+
+  /** Opens the first sidebar entry named `name` of the recorded answer. */
+  async function open(name: RegExp): Promise<HTMLElement> {
+    app({ doctor: () => checkStates }, recorded as Response);
+    render(<App store={createDaemonStore()} />);
+    const [entry] = await screen.findAllByRole("button", { name });
+    fireEvent.click(entry as HTMLElement);
+    return screen.getByRole("main");
+  }
+
+  const named = (center: HTMLElement, section: string): string[] =>
+    within(within(center).getByRole("region", { name: section }))
+      .getAllByRole("listitem")
+      .map((item) => tileParts(item).name);
+
+  it("draws the main Worktree as tiles in their sections, then its Checks", async () => {
+    const center = await open(/^main\s*Main worktree/);
+    await within(center).findByRole("heading", { level: 2, name: "web" });
+
+    expect(named(center, "Foreign processes")).toEqual(["node server.js"]);
+    expect(named(center, "Services")).toEqual(["api", "worker", "cron", "db"]);
+    expect(named(center, "Jobs")).toEqual(["bun test --watch"]);
+    expect(within(center).getByRole("region", { name: "Doctor checks" })).toBeInTheDocument();
+  });
+
+  it("marks the Worktree git no longer lists as Removed, with what it still holds as tiles", async () => {
+    const center = await open(/^web-old/);
+    const title = await within(center).findByRole("heading", { level: 2, name: "web-old" });
+    const header = within(title.closest("header") as HTMLElement);
+
+    expect(header.getByText("Removed")).toBeInTheDocument();
+    expect(header.getByRole("button", { name: "Show Orphans" })).toBeInTheDocument();
+    expect(named(center, "Services")).toEqual(["site"]);
+  });
+
+  it("draws the Job outside any Repository as a tile under its directory", async () => {
+    const center = await open(/^\d+ Jobs?$/);
+
+    const list = await within(center).findByRole("list", { name: "/p/tmp/scratch" });
+    expect(within(list).getAllByRole("listitem").map(tileParts)).toEqual([
+      tile("job", "make watch", "Job · running", "", "c0ffee01", []),
+    ]);
   });
 });
 
