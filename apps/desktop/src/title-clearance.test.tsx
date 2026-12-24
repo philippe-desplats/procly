@@ -6,6 +6,7 @@ import { App } from "./App";
 import { createDaemonStore, type Update } from "./daemon";
 import recorded from "./fixtures/status-tiles.json";
 import type { Response } from "./protocol/Response";
+import { TitleBar } from "./TitleBar";
 
 /**
  * The title line sticks over the top of its pane, so what the pane scrolls to has to stop under it, whatever height the
@@ -106,15 +107,18 @@ describe.each([
   });
 });
 
-describe("a screen that leaves", () => {
-  it("leaves no padding of its title line behind, nor a watch on it", async () => {
-    const center = await openWorktree();
+describe("a title line that leaves its pane", () => {
+  it("leaves no padding behind, nor a watch on it", () => {
+    const pane = (title: boolean) => (
+      <main className="pane">{title ? <TitleBar title="Screen" /> : null}</main>
+    );
+    const { rerender } = render(pane(true));
+    expect(screen.getByRole("main").style.scrollPaddingTop).toBe("96px");
 
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
-    await within(center).findByRole("heading", { name: "Settings" });
+    rerender(pane(false));
 
-    expect(center.style.scrollPaddingTop).not.toBe("96px");
-    expect(observers.filter(({ line }) => !line.isConnected)).toEqual([]);
+    expect(screen.getByRole("main").style.scrollPaddingTop).toBe("");
+    expect(observers).toEqual([]);
   });
 });
 
