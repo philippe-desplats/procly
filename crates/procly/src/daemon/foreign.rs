@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use nix::unistd::{Pid, getpgid};
+
 use super::listeners;
 use super::process_group;
 use crate::protocol::{ForeignProcess, Occupant};
@@ -269,6 +271,20 @@ pub(super) struct Owned {
 impl Owned {
     fn contains_group(&self, group: i32) -> bool {
         self.groups.contains(&group)
+    }
+
+    /// Whether the process `pid` belongs to a process group of Procly. A process that is gone belongs to none.
+    pub(super) fn contains_process(&self, pid: i32) -> bool {
+        getpgid(Some(Pid::from_raw(pid))).is_ok_and(|group| self.contains_group(group.as_raw()))
+    }
+
+    /// Whether `occupant` is a container Procly started or adopted.
+    pub(super) fn published_by(&self, occupant: &Occupant) -> bool {
+        matches!(
+            occupant,
+            Occupant::Container { project: Some(project), service: Some(service), .. }
+                if self.contains_container(project, service)
+        )
     }
 
     fn contains_container(&self, project: &str, service: &str) -> bool {

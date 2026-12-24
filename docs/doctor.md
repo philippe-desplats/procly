@@ -49,7 +49,7 @@ Doctor works without the Daemon. It runs the checks that need only the machine, 
 | `orphans` | No removed Worktree left anything behind, see [Collecting Orphans](gc.md). | `procly gc`, which lists them. `procly gc --apply` deletes them. |
 | `portless_aliases` | No [Portless alias](configuration.md#portless-aliases) Procly made outlived its Lease, which a removal that failed leaves behind. Aliases Procly did not make are not looked at. | `portless alias --remove <name>`, once for each alias. |
 
-The Leases of a Pinned branch have no Worktree, so `leased_ports` leaves them out.
+`leased_ports` checks the Leases of a [Pinned branch](configuration.md#pinnedbranch) too, and its message names the branch where it names a Worktree for the others. Such a Lease is no problem while its Service runs in a Worktree that has the branch checked out, the Main worktree aside, which never takes it. Nor is it one while what answers on its port is run by Procly, such as a Service started before its Worktree left the branch.
 
 ## When docker finds no compose plugin
 

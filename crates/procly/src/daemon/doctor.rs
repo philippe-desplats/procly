@@ -3,7 +3,7 @@
 //!
 //! Nothing here changes anything. A check names the command that fixes what it found and never runs it.
 
-use std::cell::RefCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use super::expected::ExpectedPids;
 use super::hook::{self, Standing};
 use super::index::IndexDocument;
 use super::isolated_record::IsolatedDocument;
-use super::lease::LeaseDocument;
+use super::lease::{LeaseDocument, LeaseKey, Scope};
 use super::managed::{ManagedBlocks, ManagedDocument};
 use super::off::{OffDocument, Offs};
 use super::portless::AliasDocument;
@@ -214,7 +214,7 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
     // What is fixed so far is fixed with the commands of Procly, which an agent may run.
     let mut commands = fixes.clone();
     let mut holders: Vec<Holder> = Vec::new();
-    let leases = match registry.leases.bound_to_worktrees() {
+    let leases = match registry.leases.all() {
         Ok(leases) => leases,
         Err(error) => {
             let why = format!("{:#}", anyhow::Error::from(error));
@@ -231,21 +231,26 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             .map(|(listener, _)| listener.pid)
             .collect()
     }));
-    for lease in leases {
-        if running.contains(&(lease.worktree.clone(), lease.service.clone())) {
-            continue;
-        }
-        let Some((occupant, stop)) =
-            foreign::unexpected_occupant(lease.port, |pid| expected.borrow_mut().contains(pid))
-        else {
+    // A Worktree that left a Pinned branch keeps running on the Leases of the branch until its Services stop, so what
+    // Procly runs is looked up too before the holder of such a Lease counts as something Procly did not start.
+    let owned = LazyCell::new(|| super::status::owned(registry));
+    for (lease, port) in leases {
+        let spared = matches!(lease.scope, Scope::Branch(_)).then_some(&owned);
+        let Some(bound_to) = bound_while_stopped(&lease, &running) else {
             continue;
         };
+        let Some((occupant, stop)) = foreign::unexpected_occupant(port, |pid| {
+            expected.borrow_mut().contains(pid) || spared.is_some_and(|owned| owned.contains_process(pid))
+        }) else {
+            continue;
+        };
+        if spared.is_some_and(|owned| owned.published_by(&occupant)) {
+            continue;
+        }
         problems.push(format!(
-            "lease {}.{} port {} of {} is held by {}, which Procly did not start",
+            "lease {}.{} port {port} of {bound_to} is held by {}, which Procly did not start",
             lease.service,
             lease.port_name,
-            lease.port,
-            lease.worktree.display(),
             occupant_text(&occupant),
         ));
         match (stop, &occupant) {
@@ -254,11 +259,11 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             (None, _) => {}
         }
         match holders.iter_mut().find(|holder| holder.occupant == occupant) {
-            Some(holder) => holder.ports.push(lease.port),
+            Some(holder) => holder.ports.push(port),
             None => holders.push(Holder {
-                look: look_command(lease.port, &occupant),
+                look: look_command(port, &occupant),
                 occupant,
-                ports: vec![lease.port],
+                ports: vec![port],
             }),
         }
     }
@@ -278,6 +283,34 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
         (!fixes.is_empty()).then(|| fixes.join("\n")),
     );
     (failed, prompt_lines(&commands, &holders))
+}
+
+/// What `lease` is bound to, as the message of `leased_ports` names it: its Worktree, or its Pinned branch. `None`
+/// while its Service is one of the `running` ones there, so that the Lease is in use.
+fn bound_while_stopped(lease: &LeaseKey, running: &BTreeSet<(PathBuf, String)>) -> Option<String> {
+    match &lease.scope {
+        Scope::Worktree(worktree) => {
+            let runs = running.contains(&(worktree.clone(), lease.service.clone()));
+            (!runs).then(|| worktree.display().to_string())
+        }
+        Scope::Branch(branch) => {
+            let runs = runs_on_branch(running, &lease.repository, branch, &lease.service);
+            (!runs).then(|| format!("the Pinned branch {branch}"))
+        }
+    }
+}
+
+/// Whether `service` is one of the `running` Services of a Worktree that takes the Leases of the Pinned branch `branch`
+/// of `repository`: one that has the branch checked out, the Main worktree aside (ADR 0006).
+fn runs_on_branch(running: &BTreeSet<(PathBuf, String)>, repository: &Path, branch: &str, service: &str) -> bool {
+    topology::worktrees_on_branches(repository)
+        .unwrap_or_default()
+        .iter()
+        .any(|(worktree, on)| {
+            !worktree.main
+                && on.as_deref() == Some(branch)
+                && running.contains(&(worktree.path.clone(), service.to_owned()))
+        })
 }
 
 /// Leaves each command of `commands` once, where it first stands.

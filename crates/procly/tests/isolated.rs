@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
-    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_succeeded, listens, require_docker,
-    stderr, stdout, wait_until_host_port_closes,
+    Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_document, json_succeeded, listens,
+    require_docker, stderr, stdout, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine` whose port comes from `DB_PORT`, with its data in a named volume.
@@ -657,6 +657,29 @@ fn docker_gc_lists_the_container_and_volume_of_a_removed_worktree_and_gc_apply_r
     // The container of the Main worktree is not an Orphan.
     assert!(fixture.main_project.is_running() && fixture.main_project.volume_exists());
     assert_eq!(stdout(&fixture.procly.procly(&["gc"])), "no Orphans\n");
+}
+
+#[test]
+fn docker_doctor_takes_the_container_of_a_worktree_that_left_its_pinned_branch_for_no_foreign_one() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let pinned = format!("{}[pinned.app-feature]\n", config(fixture.port));
+    std::fs::write(fixture.other.join("procly.toml"), pinned).expect("write the config");
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    assert!(listens(printed_port(&up)));
+    git(&fixture.other, &["switch", "--quiet", "--create", "elsewhere"]);
+
+    let doctor = fixture.procly.procly_in(&fixture.other, &["doctor", "--json"]);
+
+    let document = json_document(&doctor);
+    let leased_ports = document["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|check| check["name"] == "leased_ports"))
+        .unwrap_or_else(|| panic!("no leased_ports check in {document}"));
+    assert_eq!(leased_ports["status"], "passed", "{leased_ports}");
 }
 
 #[test]
