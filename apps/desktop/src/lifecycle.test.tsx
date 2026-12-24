@@ -190,6 +190,19 @@ describe("a Daemon that stops answering", () => {
     expect(screen.queryByRole("heading", { name: "The Daemon did not answer" })).not.toBeInTheDocument();
   });
 
+  it("says so as well of a Status that was given up on a silent Daemon", async () => {
+    await answering();
+
+    await tick({
+      ...failed({ kind: "connection", message: "lost the connection to the daemon on /p/procly.sock" }),
+      at_ms: AT + 8000,
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The Daemon did not answer");
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "The Daemon is not running" })).not.toBeInTheDocument();
+  });
+
   it("takes the whole window once the outage has lasted 30 s, and not before", async () => {
     await answering();
     await tick(failed(UNANSWERED));

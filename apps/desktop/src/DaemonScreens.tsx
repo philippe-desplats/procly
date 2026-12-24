@@ -136,8 +136,8 @@ function FailureLine({ message, role }: { message: string; role?: "alert" }) {
 }
 
 /**
- * The Daemon gave an error or an answer this app cannot read, for longer than a short outage or since the window
- * opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
+ * The Daemon gave an error, an answer this app cannot read or no answer at all, for longer than a short outage or
+ * since the window opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
  * the release of the Daemon with the time of the last Status that answered.
  */
 function DaemonDidNotAnswer({
