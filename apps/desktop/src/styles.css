@@ -208,6 +208,9 @@ body {
 
 /* The overlay title bar leaves the top of the sidebar to the traffic lights. The strip clears them and moves the window. */
 .drag-strip {
+  /* Above the rows under it, which are positioned to hold the bar of their selection. */
+  position: relative;
+  z-index: 1;
   flex: none;
   height: 52px;
   margin: 0 -8px;

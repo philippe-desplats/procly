@@ -183,8 +183,13 @@ function SidebarWorktrees({
   return (
     <>
       {repositories.map((repository) => {
-        // The compact sidebar folds the Removed Worktrees of each Repository under their count.
-        const folded = compact ? repository.worktrees.filter((worktree) => !worktree.listed) : [];
+        // The compact sidebar folds the Removed Worktrees of each Repository under their count, but never one that needs
+        // the developer.
+        const folded = compact
+          ? repository.worktrees.filter(
+              (worktree) => !worktree.listed && reasonOf(needsYou, worktree.path) === null,
+            )
+          : [];
         // The one open in the center stays on show.
         const open =
           unfolded.has(repository.git_common_dir) ||
@@ -197,6 +202,8 @@ function SidebarWorktrees({
               <button
                 type="button"
                 className="row row-fold"
+                // Each Repository has its own fold, which the count alone would not tell apart.
+                aria-label={`${String(folded.length)} Removed in ${repositoryLabel(repository.git_common_dir)}`}
                 aria-expanded={open}
                 onClick={() => {
                   toggle(repository.git_common_dir);
@@ -275,7 +282,12 @@ function WorktreeEntry({
     <button
       type="button"
       className="row row-worktree"
-      title={worktreeTooltip(worktree)}
+      // The line of the reason is cut where the row ends, so the tooltip holds the whole of it.
+      title={
+        reason === null
+          ? worktreeTooltip(worktree)
+          : `${worktreeTooltip(worktree)}\nNeeds you: ${reason.text}`
+      }
       aria-label={spokenName(worktree, items, reason)}
       aria-current={current ? "true" : undefined}
       onClick={() => {

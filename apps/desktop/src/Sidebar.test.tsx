@@ -129,21 +129,28 @@ describe("a sidebar of 7 Worktrees or more", () => {
     expect(within(nav).queryByText("Main worktree")).toBeNull();
     expect(within(nav).queryByTitle(/Folder: web-old /)).toBeNull();
     expect(within(nav).queryByTitle(/Folder: api-gone /)).toBeNull();
-    const folds = within(nav).getAllByRole("button", { name: "1 Removed" });
+    const folds = within(nav).getAllByRole("button", { name: /^\d+ Removed in / });
     expect(folds.map((fold) => fold.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+  });
+
+  it("names the Repository of each fold, after the count it shows", async () => {
+    const nav = await sidebar();
+
+    expect(within(nav).getByRole("button", { name: "1 Removed in web" })).toHaveTextContent(/^1 Removed$/);
+    expect(within(nav).getByRole("button", { name: "1 Removed in api" })).toHaveTextContent(/^1 Removed$/);
   });
 
   it("opens the fold of one Repository on a press, and closes it on the next", async () => {
     const nav = await sidebar();
-    const [fold] = within(nav).getAllByRole("button", { name: "1 Removed" });
+    const fold = within(nav).getByRole("button", { name: "1 Removed in web" });
 
-    fireEvent.click(fold as HTMLElement);
+    fireEvent.click(fold);
 
     expect(fold).toHaveAttribute("aria-expanded", "true");
     expect(entry(nav, "web-old")).toHaveAccessibleName("web-old, Removed, site stopped");
     expect(within(nav).queryByTitle(/Folder: api-gone /)).toBeNull();
 
-    fireEvent.click(fold as HTMLElement);
+    fireEvent.click(fold);
 
     expect(within(nav).queryByTitle(/Folder: web-old /)).toBeNull();
   });
@@ -156,16 +163,41 @@ describe("a sidebar of 7 Worktrees or more", () => {
     });
 
     expect(entry(nav, "web-old")).toHaveAttribute("aria-current", "true");
-    const [web, api] = within(nav).getAllByRole("button", { name: "1 Removed" });
-    expect(web).toHaveAttribute("aria-expanded", "true");
-    expect(api).toHaveAttribute("aria-expanded", "false");
+    expect(within(nav).getByRole("button", { name: "1 Removed in web" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(nav).getByRole("button", { name: "1 Removed in api" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("never folds away a Removed Worktree that needs the developer, after a failure or a Foreign process", async () => {
+    const failed: NeedsYou = { ...WEB_FAILURE, worktree: "/p/work/acme/web-old", service: "site" };
+    const foreign: NeedsYou = {
+      kind: "foreign",
+      worktree: "/p/work/acme/api-gone",
+      process: { kind: "process", pid: 4343, command: "node worker.js", ports: [3001] },
+    };
+
+    const nav = await sidebar(many, [failed, foreign]);
+
+    expect(entry(nav, "web-old")).toHaveAccessibleName(
+      "web-old, Removed, site stopped. Needs you: site exited 1",
+    );
+    expect(entry(nav, "api-gone")).toHaveAccessibleName(
+      "api-gone, Removed. Needs you: a process outside Procly",
+    );
+    // Nothing is left to fold.
+    expect(within(nav).queryByRole("button", { name: /^\d+ Removed in / })).toBeNull();
   });
 
   it("starts at 7, the Removed ones counted", async () => {
     const nav = await sidebar(first(7));
 
     expect(within(nav).queryByText("feat/checkout")).toBeNull();
-    expect(within(nav).getByRole("button", { name: "1 Removed" })).toBeVisible();
+    expect(within(nav).getByRole("button", { name: "1 Removed in web" })).toBeVisible();
   });
 
   it("is not compact at 6, which draws the branches and the Removed ones in place", async () => {
@@ -173,11 +205,32 @@ describe("a sidebar of 7 Worktrees or more", () => {
 
     expect(within(nav).getByText("feat/checkout")).toBeVisible();
     expect(entry(nav, "web-old")).toBeVisible();
-    expect(within(nav).queryByRole("button", { name: /Removed$/ })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: /^\d+ Removed in / })).toBeNull();
   });
 });
 
 describe("a Worktree of the sidebar", () => {
+  it("gives its whole reason in its tooltip, after its names, since the line of the reason is cut", async () => {
+    const long: NeedsYou = {
+      kind: "job",
+      worktree: "/p/work/acme/web-checkout",
+      id: "a1b2c3d4",
+      command: "cargo test --workspace --locked -- --test-threads 1 --nocapture some_very_long_test_name",
+      end: { kind: "exited", code: 101 },
+    };
+
+    const nav = await sidebar(many, [long]);
+
+    expect(entry(nav, "web-checkout")).toHaveAttribute(
+      "title",
+      `Branch: feat/checkout\nFolder: web-checkout\nSlug: web_checkout\nNeeds you: ${long.command} exited 101`,
+    );
+    expect(entry(nav, "web-login")).toHaveAttribute(
+      "title",
+      "Branch: feat/login\nFolder: web-login\nSlug: web_login",
+    );
+  });
+
   it("shows one glyph per Service, Compose service and Job, each with a tooltip saying its state", async () => {
     const checkout = entry(await sidebar(), "web-checkout");
 
