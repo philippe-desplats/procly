@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
@@ -625,15 +625,17 @@ describe("the keyboard in the Actions panel", () => {
 
   it("scrolls the highlighted entry into view", async () => {
     const scrolled: string[] = [];
-    Element.prototype.scrollIntoView = function into(this: Element) {
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function into(
+      this: Element,
+    ) {
       scrolled.push(this.textContent ?? "");
-    };
+    });
     await openFrom("web");
 
     await press("ArrowDown");
 
     expect(scrolled.at(-1)).toContain("Restart");
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    spy.mockRestore();
   });
 
   it("stays shut while a sheet is open", async () => {

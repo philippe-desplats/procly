@@ -1072,7 +1072,8 @@ describe("Needs you", () => {
     fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
 
     expect(marked).toEqual([{ kind: "job", id: "j-7" }]);
-    const row = (await screen.findByText("make test")).closest("li");
+    // The failure pinned a tab of the same name in the drawer, the row is the one of the center.
+    const row = (await within(screen.getByRole("main")).findByText("make test")).closest("li");
     expect(row).toHaveAttribute("data-seen", "true");
   });
 });

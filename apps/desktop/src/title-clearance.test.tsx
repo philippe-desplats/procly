@@ -99,7 +99,10 @@ describe.each([
     const center = await show();
 
     expect(center.style.scrollPaddingTop).toBe("96px");
-    expect(observers.map(({ line }) => line)).toEqual([center.querySelector(".title-bar")]);
+    // The strip of Output tabs watches its own width, in the drawer, outside the pane.
+    expect(observers.map(({ line }) => line).filter((line) => center.contains(line))).toEqual([
+      center.querySelector(".title-bar"),
+    ]);
 
     resize(124);
 

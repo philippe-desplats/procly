@@ -1,4 +1,18 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+
+import { ToolButton } from "./ToolButton";
 
 /** The height of a collapsed drawer, which is its bar alone, as the stylesheet draws it. */
 const BAR = 38;
@@ -12,6 +26,10 @@ const BOTTOM_BAR = 36;
 const COLLAPSES = 100;
 /** How far one press of an arrow key moves the edge. */
 const STEP = 24;
+/** How far the handle of the drawer reaches over the center, above its top edge. */
+const HANDLE = 4;
+/** How long the drawer waits before it covers the row just clicked: the time left for a 2nd click, that of macOS. */
+const SECOND_CLICK = 500;
 /**
  * The part of the window an open drawer takes until the developer sizes it: about a third for its header and its
  * output, and the rest for its bar. Measured so that the output keeps the height the right inspector gave it.
@@ -51,6 +69,13 @@ export interface DrawerControl {
   hide: () => void;
   toggle: () => void;
   resize: (height: number) => void;
+  /**
+   * Told of the row the developer picks, before the pick. Once the drawer opens, the list scrolls so that the row stays
+   * in view above it. A row `clicked` that the drawer would cover stays where it is until a 2nd click can no longer come.
+   */
+  keep: (row: Element, clicked: boolean) => void;
+  /** Stops waiting for a 2nd click, which has come. */
+  release: () => void;
 }
 
 /**
@@ -71,7 +96,44 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
   if (next !== openedOn) {
     setOpenedOn(next);
   }
-  const open = chosen ?? next !== null;
+  // A click that waits for its 2nd one holds back the drawer that would open by itself over the row.
+  const [waiting, setWaiting] = useState<{ row: Element } | null>(null);
+  const open = chosen ?? (waiting === null && next !== null);
+  // The row just picked, until the drawer has opened over the list or stayed as it was.
+  const picked = useRef<Element | null>(null);
+
+  const release = useCallback(() => {
+    setWaiting(null);
+  }, []);
+  useEffect(() => {
+    if (waiting === null) {
+      return undefined;
+    }
+    const timer = setTimeout(release, SECOND_CLICK);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [waiting, release]);
+  useLayoutEffect(() => {
+    if (waiting === null && picked.current !== null) {
+      if (open) {
+        // The whole tile holds its port pills under its button.
+        (picked.current.closest("li") ?? picked.current).scrollIntoView({ block: "nearest" });
+      }
+      picked.current = null;
+    }
+  });
+  const keep = useCallback(
+    (row: Element, clicked: boolean) => {
+      if (!open) {
+        picked.current = row;
+        const top = window.innerHeight - BOTTOM_BAR - height;
+        const covered = row.getBoundingClientRect().bottom > top - HANDLE;
+        setWaiting(clicked && covered ? { row } : null);
+      }
+    },
+    [open, height],
+  );
 
   const show = useCallback(() => {
     setChosen(true);
@@ -91,13 +153,31 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
       hide,
       toggle: open ? hide : show,
       resize,
+      keep,
+      release,
     }),
-    [open, height, within, show, hide, resize],
+    [open, height, within, show, hide, resize, keep, release],
   );
 }
 
-/** The Output drawer, docked under the center: its handle, then what `children` puts in its bar and under it. */
-export function Drawer({ drawer, children }: { drawer: DrawerControl; children: ReactNode }) {
+/** Where the content of the drawer puts its tools, in the bar, which stays as it is when another item is picked. */
+const ToolsSlot = createContext<HTMLElement | null>(null);
+
+/**
+ * The Output drawer, docked under the center: its handle, its bar, which holds `tabs`, the tools of the content and the
+ * button that shows or hides the rest, then what `children` puts under the bar.
+ */
+export function Drawer({
+  drawer,
+  tabs,
+  children,
+}: {
+  drawer: DrawerControl;
+  tabs: ReactNode;
+  children: ReactNode;
+}) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const action = drawer.open ? "Hide Output" : "Show Output";
   return (
     <section
       aria-label="Output"
@@ -105,7 +185,19 @@ export function Drawer({ drawer, children }: { drawer: DrawerControl; children: 
       style={drawer.open ? { height: drawer.height } : undefined}
     >
       <ResizeHandle drawer={drawer} />
-      {children}
+      <div className="drawer-bar">
+        {tabs}
+        <div className="drawer-tools">
+          <div className="drawer-slot" ref={setSlot} />
+          <ToolButton
+            icon={drawer.open ? "hide" : "show"}
+            label={action}
+            title={`${action} ⌘J`}
+            onClick={drawer.toggle}
+          />
+        </div>
+      </div>
+      <ToolsSlot.Provider value={slot}>{children}</ToolsSlot.Provider>
     </section>
   );
 }
@@ -164,33 +256,22 @@ function ResizeHandle({ drawer }: { drawer: DrawerControl }) {
 }
 
 /**
- * What the drawer holds for one item: its bar, with the name of the item, the tools of its output and the button that
- * shows or hides the rest, then its body. A collapsed drawer hides the body and keeps it mounted: Restart, Stop and
- * Find in Output of the menu bar are carried out by what it holds.
+ * What the drawer holds for one item: the tools of its output, in the bar, then its body. A collapsed drawer hides the
+ * body and keeps it mounted: Restart, Stop and Find in Output of the menu bar are carried out by what it holds.
  */
 export function DrawerContent({
   drawer,
-  label,
   tools,
   children,
 }: {
   drawer: DrawerControl;
-  label: ReactNode;
   tools?: ReactNode;
   children: ReactNode;
 }) {
-  const action = drawer.open ? "Hide Output" : "Show Output";
+  const slot = useContext(ToolsSlot);
   return (
     <>
-      <div className="drawer-bar">
-        <div className="drawer-label">{label}</div>
-        <div className="drawer-tools">
-          {tools}
-          <button type="button" className="button" title={`${action} ⌘J`} onClick={drawer.toggle}>
-            {action}
-          </button>
-        </div>
-      </div>
+      {slot === null || tools === undefined ? null : createPortal(tools, slot)}
       <div className="drawer-body" hidden={!drawer.open}>
         {children}
       </div>
