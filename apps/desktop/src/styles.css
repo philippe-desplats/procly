@@ -858,6 +858,79 @@ body {
   white-space: nowrap;
 }
 
+/* The filter of the screen, among the controls of its title line. The field gives way before the buttons do. */
+.filter-field {
+  position: relative;
+  display: flex;
+  flex: 0 1 220px;
+  min-width: 150px;
+}
+
+.filter-field input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 28px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--tile);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--size-small);
+}
+
+.filter-field input::placeholder {
+  color: var(--faint);
+}
+
+.filter-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  cursor: default;
+}
+
+/* How many items the filter keeps, above the groups. */
+.filter-count {
+  margin: 12px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What stands for the lists when the filter keeps nothing, with the button that clears it. */
+.no-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.no-match p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.matched {
+  font-variant-numeric: tabular-nums;
+}
+
 /* "Needs you", pinned on top: a list of one line per item in a card, its count beside its title. */
 .needs-you .list {
   overflow: hidden;

@@ -3,16 +3,29 @@ import type { ReactNode } from "react";
 import type { FailureKey } from "./daemon";
 import type { DoctorStore } from "./doctor";
 import { WorktreeChecks } from "./DoctorScreen";
+import { matchedCount, matchesFilter, matchingItems, useFilter } from "./filter";
+import { NoMatch } from "./FilterField";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { JobStatus } from "./protocol/JobStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { ItemRow } from "./ItemRow";
-import { ContainerRow, foreignDetail, JobRow, ServiceRow } from "./Rows";
+import { ContainerRow, foreignDetail, foreignName, JobRow, ServiceRow } from "./Rows";
 import { TitleBar } from "./TitleBar";
 import { foreignId } from "./selection";
 import { foreignWord, jobWord } from "./state";
 import { WorktreeHeader } from "./WorktreeHeader";
+
+/** The title over a list, which says how many of the list match while a filter is on. */
+function ListTitle({ shown, total, children }: { shown: number; total: number; children: string }) {
+  const { query } = useFilter();
+  return (
+    <h3 className="caption">
+      {children}
+      {query === "" ? null : <span className="matched"> {matchedCount(shown, total)}</span>}
+    </h3>
+  );
+}
 
 /** A Foreign process of the Worktree. A row picks it for the drawer, which gives the command to stop it by hand. */
 function ForeignRow({ process, worktreePath }: { process: ForeignProcess; worktreePath: string }) {
@@ -21,7 +34,7 @@ function ForeignRow({ process, worktreePath }: { process: ForeignProcess; worktr
       target={{ kind: "foreign", worktree: worktreePath, process: foreignId(process) }}
       seen={false}
       state={foreignWord()}
-      name={process.kind === "process" ? process.command : process.name}
+      name={foreignName(process)}
       mono
       detail={foreignDetail(process)}
       detailWhole={process.kind === "process"}
@@ -42,8 +55,8 @@ export function worktreeIsEmpty(worktree: WorktreeStatus): boolean {
 
 /**
  * One Worktree in detail: what runs in it that Procly did not start, then its Services, its Isolated Compose services
- * and its Jobs. It draws what the status returns and nothing else. A row picks the item for the drawer, which holds
- * the Stop and the Restart.
+ * and its Jobs. It draws what the status returns and nothing else, or what the filter keeps of it. A row picks the item
+ * for the drawer, which holds the Stop and the Restart.
  */
 export function WorktreeScreen({
   worktree,
@@ -71,8 +84,10 @@ export function WorktreeScreen({
   /** Open in Editor found no editor set: the app sends the developer to the field that names one. */
   onNeedEditor: () => void;
 }) {
-  const foreign = worktree.foreign ?? [];
-  const containers = worktree.containers ?? [];
+  const { query } = useFilter();
+  const kept = matchingItems(worktree, query);
+  const { foreign, services, containers, jobs } = kept;
+  const nothingMatches = query !== "" && kept.shown === 0 && !worktreeIsEmpty(worktree);
   return (
     <section>
       <WorktreeHeader
@@ -94,9 +109,12 @@ export function WorktreeScreen({
         </button>
       </div>
       {worktreeIsEmpty(worktree) ? <p className="muted">Nothing runs in this Worktree.</p> : null}
+      {nothingMatches ? <NoMatch /> : null}
       {foreign.length > 0 ? (
         <>
-          <h3 className="caption">Foreign processes</h3>
+          <ListTitle shown={foreign.length} total={(worktree.foreign ?? []).length}>
+            Foreign processes
+          </ListTitle>
           <ul className="list">
             {foreign.map((process) => (
               <ForeignRow key={foreignId(process)} process={process} worktreePath={worktree.path} />
@@ -104,11 +122,16 @@ export function WorktreeScreen({
           </ul>
         </>
       ) : null}
-      {worktree.services.length + containers.length > 0 ? (
+      {services.length + containers.length > 0 ? (
         <>
-          <h3 className="caption">Services</h3>
+          <ListTitle
+            shown={services.length + containers.length}
+            total={worktree.services.length + (worktree.containers ?? []).length}
+          >
+            Services
+          </ListTitle>
           <ul className="list">
-            {worktree.services.map((service) => (
+            {services.map((service) => (
               <ServiceRow
                 key={service.service}
                 service={service}
@@ -123,11 +146,13 @@ export function WorktreeScreen({
           </ul>
         </>
       ) : null}
-      {worktree.jobs.length > 0 ? (
+      {jobs.length > 0 ? (
         <>
-          <h3 className="caption">Jobs</h3>
+          <ListTitle shown={jobs.length} total={worktree.jobs.length}>
+            Jobs
+          </ListTitle>
           <ul className="list">
-            {worktree.jobs.map((job) => (
+            {jobs.map((job) => (
               <JobRow key={job.id} job={job} seen={seen} />
             ))}
           </ul>
@@ -174,15 +199,25 @@ export function OutsideRepositoriesScreen({
   /** The time of the last answer and the button that asks for another, which every screen carries on its title line. */
   controls: ReactNode;
 }) {
+  const { query } = useFilter();
+  const kept = jobs.filter((job) => matchesFilter(query, job.command, null, []));
   return (
     <section aria-label="Outside Repositories">
       <TitleBar title="Outside Repositories">{controls}</TitleBar>
-      <h3 className="caption">Jobs started from a directory in no git Repository</h3>
-      <ul className="list">
-        {jobs.map((job) => (
-          <OutsideJobRow key={job.id} job={job} seen={seen} />
-        ))}
-      </ul>
+      {kept.length === 0 ? (
+        <NoMatch />
+      ) : (
+        <>
+          <ListTitle shown={kept.length} total={jobs.length}>
+            Jobs started from a directory in no git Repository
+          </ListTitle>
+          <ul className="list">
+            {kept.map((job) => (
+              <OutsideJobRow key={job.id} job={job} seen={seen} />
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

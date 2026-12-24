@@ -1,0 +1,716 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { App } from "./App";
+import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
+import recorded from "./fixtures/status-tiles.json";
+import type { Response } from "./protocol/Response";
+import { tileParts } from "./test-rows";
+
+const tiles = recorded as Response;
+
+/** When the poller read the answer. */
+const AT = Date.UTC(2026, 10, 5, 19, 35, 0);
+
+function answered(response: Response, needsYou: NeedsYou[] = []): Update {
+  return { at_ms: AT, response, needs_you: needsYou, seen: [] };
+}
+
+/** Plays the Rust side of a window that follows one answer. */
+function rust(update: Update): void {
+  mockIPC(
+    (command) => {
+      switch (command) {
+        case "last_update":
+          return update;
+        case "follow_logs":
+        case "preview_release":
+          return new Promise<void>(() => undefined);
+        case "refresh":
+        case "stop_follow":
+        case "set_menu_context":
+          return undefined;
+        default:
+          return Promise.reject(new Error(`unexpected command ${command}`));
+      }
+    },
+    { shouldMockEvents: true },
+  );
+}
+
+async function overview(update: Update = answered(tiles)): Promise<HTMLElement> {
+  rust(update);
+  render(<App store={createDaemonStore()} />);
+  return screen.findByRole("region", { name: "Overview" });
+}
+
+/** Presses a key where the focus is, `true` when the window left its default action to the webview. */
+function press(key: string): boolean {
+  return fireEvent.keyDown(document.activeElement ?? document.body, { key });
+}
+
+/**
+ * Types as a keyboard does: each key goes where the focus is, and a key the window did not take writes its character in
+ * the field that has the focus, which jsdom does not do by itself.
+ */
+function type(text: string): void {
+  for (const key of text) {
+    const notTaken = press(key);
+    // A webview writes in the field that has the focus once the key is handled, wherever it was pressed.
+    const target = document.activeElement;
+    if (notTaken && target instanceof HTMLInputElement) {
+      fireEvent.change(target, { target: { value: target.value + key } });
+    }
+  }
+}
+
+function field(): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("textbox", { name: "Filter this screen" });
+}
+
+/** The names on the tiles of the screen, in order. */
+function names(pane: HTMLElement): (string | undefined)[] {
+  return [...pane.querySelectorAll<HTMLElement>(".tile")].map((tile) => tileParts(tile).name);
+}
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+describe("typing on a list", () => {
+  it("starts the filter in the field of the title bar and keeps only the matching tiles", async () => {
+    const pane = await overview();
+    expect(field().value).toBe("");
+
+    type("api");
+
+    expect(field().value).toBe("api");
+    expect(document.activeElement).toBe(field());
+    expect(names(pane)).toEqual(["api", "api"]);
+  });
+
+  it("starts it from a button of the list that has the focus", async () => {
+    const pane = await overview();
+    pane.querySelector<HTMLElement>(".tile-select")?.focus();
+
+    type("cron");
+
+    expect(field().value).toBe("cron");
+    expect(names(pane)).toEqual(["cron"]);
+  });
+
+  it("leaves a space, and a letter with a modifier, to what has the focus", async () => {
+    const pane = await overview();
+
+    expect(press(" ")).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "r", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "r", ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "r", altKey: true })).toBe(true);
+    expect(press("Enter")).toBe(true);
+
+    expect(field().value).toBe("");
+    expect(names(pane).length).toBeGreaterThan(2);
+  });
+
+  it("leaves the letters of the sidebar and of the drawer alone", async () => {
+    await overview();
+    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+    const drawer = screen.getByRole("region", { name: "Output" });
+
+    within(sidebar)
+      .getByRole("button", { name: /^Overview/ })
+      .focus();
+    expect(press("a")).toBe(true);
+    within(drawer).getByRole("button", { name: "Show Output" }).focus();
+    expect(press("a")).toBe(true);
+    // WebKit gives a clicked drawer no focus, so the press is what tells that the keys are for it.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.mouseDown(drawer);
+    expect(press("a")).toBe(true);
+    expect(field().value).toBe("");
+
+    fireEvent.mouseDown(screen.getByRole("main"));
+    type("a");
+    expect(field().value).toBe("a");
+  });
+
+  it("leaves the letters typed in the field to the field", async () => {
+    await overview();
+    field().focus();
+
+    expect(press("a")).toBe(true);
+    // And those of any other field of the center, which the window must not take.
+    const other = screen.getByRole("main").appendChild(document.createElement("input"));
+    other.focus();
+    expect(press("a")).toBe(true);
+    other.remove();
+  });
+
+  it("has no filter on a screen that lists nothing", async () => {
+    await overview();
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+
+    expect(press("a")).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Filter this screen" })).toBeNull();
+  });
+
+  it("has no filter on the Overview of a Daemon that knows nothing", async () => {
+    await overview(answered({ response: "status", repositories: [], jobs_outside_repositories: [] }));
+
+    expect(press("a")).toBe(true);
+    expect(screen.queryByRole("textbox", { name: "Filter this screen" })).toBeNull();
+  });
+
+  it("starts from nothing on another screen", async () => {
+    await overview();
+    type("api");
+
+    openWorktree("web-login");
+
+    expect(field().value).toBe("");
+  });
+
+  it("is over when the sidebar is asked for the screen it is on", async () => {
+    await overview();
+    type("api");
+    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /^Overview/ }));
+
+    expect(field().value).toBe("");
+  });
+
+  it("is over when its Worktree is no longer reported", async () => {
+    await overview();
+    openWorktree("web-login");
+    type("api");
+    const without = structuredClone(tiles);
+    if (without.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    for (const repository of without.repositories) {
+      repository.worktrees = repository.worktrees.filter((one) => one.path !== "/p/work/acme/web-login");
+    }
+
+    await act(async () => {
+      await emit("daemon-update", answered(without));
+    });
+
+    expect(screen.getByRole("region", { name: "Overview" })).not.toBeNull();
+    expect(field().value).toBe("");
+  });
+});
+
+describe("what the filter matches", () => {
+  it("finds a name written in capitals from small letters", async () => {
+    const shouted = structuredClone(tiles);
+    if (shouted.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    shouted.jobs_outside_repositories[0]!.command = "make README";
+    const pane = await overview(answered(shouted));
+
+    type("readme");
+
+    expect(names(pane)).toEqual(["make README"]);
+  });
+
+  it.each([
+    ["the name, in either case", "CRO", ["cron"]],
+    ["the folder of the Worktree", "login", ["api", "bun run build"]],
+    ["a port", "18760", ["site"]],
+    ["a port written with its colon", ":3000", ["node server.js"]],
+    ["the command of a Job outside any Repository", "make", ["make watch"]],
+  ])("%s", async (_, typed, kept) => {
+    const pane = await overview();
+
+    type(typed);
+
+    expect(names(pane)).toEqual(kept);
+  });
+
+  it.each([
+    ["the kind Compose", "compose"],
+    ["the kind Foreign process", "foreign"],
+    ["a state word", "healthy"],
+    ["a Job id", "a1b2c3d4"],
+    ["the branch of a Worktree", "feature"],
+    ["the path above a Worktree", "acme"],
+  ])("never %s", async (_, typed) => {
+    const pane = await overview();
+
+    type(typed);
+
+    expect(names(pane)).toEqual([]);
+  });
+});
+
+/** `api` of `web-login` ended with code 1. */
+const API_FAILURE: NeedsYou = {
+  kind: "service",
+  worktree: "/p/work/acme/web-login",
+  service: "api",
+  started_at: 1793820682000,
+  end: { kind: "exited", code: 1 },
+};
+
+const FOREIGN: NeedsYou = {
+  kind: "foreign",
+  worktree: "/p/work/acme/web",
+  process: { kind: "process", pid: 4242, command: "node server.js", ports: [3000] },
+};
+
+/** The `bun run build` Job of `web-login`, ended in a failure. */
+const BUILD_FAILURE: NeedsYou = {
+  kind: "job",
+  worktree: "/p/work/acme/web-login",
+  id: "e5f6a7b8",
+  command: "bun run build",
+  end: { kind: "exited", code: 2 },
+};
+
+/** The names of the lines of Needs you, Seen ones included, in order. */
+function lines(pane: HTMLElement): (string | null)[] {
+  const needs = within(pane).queryByRole("region", { name: "Needs you" });
+  return [...(needs?.querySelectorAll(".item-name") ?? [])].map((name) => name.textContent);
+}
+
+describe("the lines of Needs you while a filter is on", () => {
+  const needing = (): Promise<HTMLElement> =>
+    overview(answered(tiles, [API_FAILURE, BUILD_FAILURE, FOREIGN]));
+
+  it.each([
+    ["by name", "server", ["node server.js"]],
+    ["by the folder of the Worktree", "login", ["api", "bun run build"]],
+    ["by the port of its Service", "18742", ["api"]],
+    ["by the port of its Foreign process", "3000", ["node server.js"]],
+  ])("are kept %s, and counted as the lines shown", async (_, typed, kept) => {
+    const pane = await needing();
+
+    type(typed);
+
+    expect(lines(pane)).toEqual(kept);
+    const needs = within(pane).getByRole("region", { name: "Needs you" });
+    expect(needs.querySelector(".needs-count")?.textContent).toBe(String(kept.length));
+    expect(needs.querySelector(".needs-count")?.getAttribute("title")).toBe(
+      `${String(kept.length)} of 3 items that need you`,
+    );
+  });
+
+  it("leave the whole section out when none matches", async () => {
+    const pane = await needing();
+
+    type("cron");
+
+    expect(within(pane).queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(names(pane)).toEqual(["cron"]);
+  });
+
+  it("keep the Seen ones that match, under their separator and out of the count", async () => {
+    const seen = [
+      {
+        kind: "service" as const,
+        worktree: "/p/work/acme/web-login",
+        service: "api",
+        started_at: 1793820682000,
+      },
+    ];
+    const pane = await overview({ ...answered(tiles, [FOREIGN]), seen });
+    expect(lines(pane)).toEqual(["node server.js", "api"]);
+
+    type("api");
+
+    expect(lines(pane)).toEqual(["api"]);
+    const needs = within(pane).getByRole("region", { name: "Needs you" });
+    // The counted list is left out rather than drawn empty.
+    expect(within(needs).getAllByRole("list")).toEqual([within(needs).getByRole("list", { name: "Seen" })]);
+    expect(needs.querySelector(".needs-count")).toBeNull();
+    expect(needs.textContent).not.toContain("Nothing needs you");
+  });
+
+  it("leave the Seen ones that do not match out, with their separator", async () => {
+    const seen = [
+      {
+        kind: "service" as const,
+        worktree: "/p/work/acme/web-login",
+        service: "api",
+        started_at: 1793820682000,
+      },
+    ];
+    const pane = await overview({ ...answered(tiles, [FOREIGN]), seen });
+
+    type("server");
+
+    expect(lines(pane)).toEqual(["node server.js"]);
+    expect(within(pane).queryByRole("list", { name: "Seen" })).toBeNull();
+  });
+
+  it("keep the count and the words of the sidebar, which lists the Worktrees and not the screen", async () => {
+    await needing();
+    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+    const before = sidebar.textContent;
+
+    type("zzz");
+
+    expect(sidebar.textContent).toBe(before);
+  });
+});
+
+/** Opens the screen of the Worktree in the folder `folder` from the sidebar. */
+function openWorktree(folder: string): HTMLElement {
+  const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+  // The tooltip holds one name by line, which Testing Library reads as one line.
+  fireEvent.click(within(sidebar).getByTitle(new RegExp(`Folder: ${folder} Slug`)));
+  return screen.getByRole("main");
+}
+
+/** The names of the rows of a screen that lists rows, in order. */
+function rows(pane: HTMLElement): (string | null)[] {
+  return [...pane.querySelectorAll(".item-name")].map((name) => name.textContent);
+}
+
+/** The titles over the lists of a screen, with the count they say. The checks of a Worktree are no list of items. */
+function headings(pane: HTMLElement): (string | null)[] {
+  return [...pane.querySelectorAll("h3.caption")]
+    .map((heading) => heading.textContent)
+    .filter((title) => title !== "Doctor checks");
+}
+
+describe("the screen of a Worktree while a filter is on", () => {
+  it("keeps the matching rows, and each title says how many of its list match", async () => {
+    await overview();
+    const center = openWorktree("web");
+    expect(headings(center)).toEqual(["Foreign processes", "Services", "Jobs"]);
+
+    type("er");
+
+    expect(rows(center)).toEqual(["node server.js", "worker"]);
+    expect(headings(center)).toEqual(["Foreign processes 1 of 1", "Services 1 of 4"]);
+  });
+
+  it("keeps a Compose service by its port, among the Services", async () => {
+    await overview();
+    const center = openWorktree("web");
+
+    type("24050");
+
+    expect(rows(center)).toEqual(["db"]);
+    expect(headings(center)).toEqual(["Services 1 of 4"]);
+  });
+
+  it("keeps a Job by its command", async () => {
+    await overview();
+    const center = openWorktree("web");
+
+    type("watch");
+
+    expect(rows(center)).toEqual(["bun test --watch"]);
+    expect(headings(center)).toEqual(["Jobs 1 of 1"]);
+  });
+
+  it("says when nothing matches", async () => {
+    await overview();
+    const center = openWorktree("web");
+
+    type("zzz");
+
+    expect(rows(center)).toEqual([]);
+    expect(headings(center)).toEqual([]);
+    expect(center.textContent).toContain('Nothing on this screen matches "zzz".');
+    expect(center.textContent).not.toContain("Nothing runs in this Worktree.");
+  });
+});
+
+describe("a Worktree where everything ended and left while a filter was on", () => {
+  it("says that nothing runs, not that nothing matches", async () => {
+    await overview();
+    const center = openWorktree("web-login");
+    type("api");
+    const emptied = structuredClone(tiles);
+    if (emptied.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const worktree = emptied.repositories[0]!.worktrees[1]!;
+    worktree.services = [];
+    worktree.jobs = [];
+
+    await act(async () => {
+      await emit("daemon-update", answered(emptied));
+    });
+
+    expect(center.textContent).toContain("Nothing runs in this Worktree.");
+    expect(center.textContent).not.toContain("Nothing on this screen matches");
+  });
+});
+
+describe("the screen of the Jobs outside any Repository while a filter is on", () => {
+  async function outside(): Promise<HTMLElement> {
+    await overview();
+    fireEvent.click(screen.getByRole("button", { name: "1 Job" }));
+    return screen.getByRole("main");
+  }
+
+  it("keeps the matching Jobs, and its title says how many match", async () => {
+    const center = await outside();
+
+    type("make");
+
+    expect(rows(center)).toEqual(["make watch"]);
+    expect(headings(center)).toEqual(["Jobs started from a directory in no git Repository 1 of 1"]);
+  });
+
+  it("says when nothing matches", async () => {
+    const center = await outside();
+
+    type("zzz");
+
+    expect(rows(center)).toEqual([]);
+    expect(center.textContent).toContain('Nothing on this screen matches "zzz".');
+  });
+});
+
+/** The picked tile or row of the screen. */
+function picked(): HTMLElement | null {
+  return screen.getByRole("main").querySelector('[aria-pressed="true"]');
+}
+
+describe("Escape while a filter is on", () => {
+  it("clears it and gives the focus back to where the typing started", async () => {
+    const pane = await overview();
+    const all = names(pane);
+    const tile = pane.querySelector<HTMLElement>(".tile-select")!;
+    tile.focus();
+    type("api");
+
+    expect(press("Escape")).toBe(false);
+
+    expect(field().value).toBe("");
+    expect(names(pane)).toEqual(all);
+    expect(document.activeElement?.textContent).toBe(tile.textContent);
+  });
+
+  it("gives the focus to the picked tile when nothing had it, the filter having hidden it or not", async () => {
+    const pane = await overview();
+    const tile = pane.querySelector<HTMLElement>(".tile-select")!;
+    fireEvent.click(tile);
+    type("zzz");
+
+    press("Escape");
+
+    expect(document.activeElement).toBe(picked());
+  });
+
+  it("leaves the field when nothing had the focus and nothing is picked", async () => {
+    await overview();
+    type("api");
+
+    press("Escape");
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("clears it when nothing has the focus, and leaves it so", async () => {
+    const pane = await overview();
+    fireEvent.click(pane.querySelector<HTMLElement>(".tile-select")!);
+    type("api");
+    field().blur();
+
+    expect(press("Escape")).toBe(false);
+
+    expect(field().value).toBe("");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("then leaves the empty field, and is nobody's once the filter is off", async () => {
+    const pane = await overview();
+    const tile = pane.querySelector<HTMLElement>(".tile-select")!;
+    tile.focus();
+    field().focus();
+
+    press("Escape");
+
+    expect(document.activeElement).toBe(tile);
+    expect(press("Escape")).toBe(true);
+  });
+
+  it("clears it from the sidebar and from the drawer, whose focus it leaves where it is", async () => {
+    await overview();
+    type("api");
+    const drawer = screen.getByRole("region", { name: "Output" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Show Output" }));
+    const hide = within(drawer).getByRole("button", { name: "Hide Output" });
+    hide.focus();
+
+    expect(press("Escape")).toBe(false);
+
+    expect(field().value).toBe("");
+    expect(document.activeElement).toBe(hide);
+    // Escape clears the filter before anything else on the screen: the drawer stays open.
+    expect(within(drawer).queryByRole("button", { name: "Hide Output" })).not.toBeNull();
+  });
+
+  it("clears it before the field of Find does anything, which keeps the focus", async () => {
+    const pane = await overview();
+    type("api");
+    fireEvent.click(pane.querySelector<HTMLElement>(".tile-select")!);
+    const drawer = screen.getByRole("region", { name: "Output" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Show Output" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Find" }));
+    const find = within(drawer).getByRole("searchbox", { name: "Find in output" });
+    find.focus();
+
+    expect(press("Escape")).toBe(false);
+
+    expect(field().value).toBe("");
+    expect(document.activeElement).toBe(find);
+  });
+
+  it("is the sheet's while one is open over the screen, and the filter stays", async () => {
+    await overview();
+    const center = openWorktree("web-login");
+    type("api");
+    fireEvent.click(within(center).getByRole("button", { name: "Release…" }));
+    const sheet = await screen.findByRole("dialog");
+    within(sheet).getByRole("button", { name: "Cancel" }).focus();
+
+    expect(press("a")).toBe(true);
+    press("Escape");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(field().value).toBe("api");
+    press("Escape");
+    expect(field().value).toBe("");
+  });
+
+  it("stays the sheet's when the webview has drawn the screen without it before the key bubbles", async () => {
+    await overview();
+    const center = openWorktree("web-login");
+    type("api");
+    fireEvent.click(within(center).getByRole("button", { name: "Release…" }));
+    const sheet = await screen.findByRole("dialog");
+    // What a webview does between 2 listeners of a key: the sheet is no longer a dialog of the page.
+    sheet.addEventListener("keydown", () => {
+      sheet.removeAttribute("role");
+    });
+
+    fireEvent.keyDown(sheet, { key: "Escape" });
+
+    expect(field().value).toBe("api");
+  });
+});
+
+describe("the filter field", () => {
+  it("clears with its button, and keeps the focus", async () => {
+    const pane = await overview();
+    const all = names(pane);
+    expect(screen.queryByRole("button", { name: "Clear the filter" })).toBeNull();
+    type("api");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear the filter" }));
+
+    expect(field().value).toBe("");
+    expect(names(pane)).toEqual(all);
+    expect(document.activeElement).toBe(field());
+  });
+
+  it("goes back to where the typing started even after its button was clicked", async () => {
+    const pane = await overview();
+    const tile = pane.querySelector<HTMLElement>(".tile-select")!;
+    tile.focus();
+    type("api");
+    const clear = screen.getByRole("button", { name: "Clear the filter" });
+    // A webview that focuses a clicked button.
+    clear.focus();
+    fireEvent.click(clear);
+    type("api");
+
+    press("Escape");
+
+    expect(document.activeElement?.textContent).toBe(tile.textContent);
+  });
+
+  it("is not on while it holds spaces only", async () => {
+    const pane = await overview();
+    const all = names(pane);
+
+    fireEvent.change(field(), { target: { value: "  " } });
+
+    expect(names(pane)).toEqual(all);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("goes down to the list with the down arrow, on the first item shown", async () => {
+    await overview();
+    type("cron");
+
+    expect(press("ArrowDown")).toBe(false);
+
+    expect(document.activeElement).toBe(picked());
+    expect(picked()?.textContent).toContain("cron");
+  });
+
+  it("goes down to the picked item while it is shown", async () => {
+    const pane = await overview();
+    const second = pane.querySelectorAll<HTMLElement>(".tile-select")[1]!;
+    fireEvent.click(second);
+    field().focus();
+
+    press("ArrowDown");
+
+    expect(document.activeElement).toBe(second);
+  });
+});
+
+/** The header of the group of tiles of a Worktree, as its texts. */
+function header(pane: HTMLElement, name: string): (string | null)[] | undefined {
+  const heading = [...pane.querySelectorAll(".tile-group-name")].find((one) => one.textContent === name);
+  return heading === undefined
+    ? undefined
+    : [...(heading.parentElement?.children ?? [])].map((child) => child.textContent);
+}
+
+describe("the group headers while a filter is on", () => {
+  it("say how many of the group match, and go back to what it holds once it is off", async () => {
+    const pane = await overview();
+    const before = header(pane, "web");
+
+    type("work");
+
+    expect(header(pane, "web")).toContain("1 of 6");
+    expect(header(pane, "web-login")).toBeUndefined();
+    fireEvent.change(field(), { target: { value: "" } });
+    expect(header(pane, "web")).toEqual(before);
+  });
+
+  it("count the Jobs outside any Repository too", async () => {
+    const pane = await overview();
+
+    type("make");
+
+    expect(header(pane, "Outside Repositories")).toEqual(["Outside Repositories", "1 of 1"]);
+  });
+
+  it("are preceded by how many items match on the screen", async () => {
+    await overview();
+
+    type("api");
+
+    expect(screen.getByRole("status").textContent).toBe('2 matching "api"');
+  });
+
+  it("give way to a line that says nothing matches, with a button that clears the filter", async () => {
+    const pane = await overview();
+    const all = names(pane);
+
+    type("zzz");
+
+    expect(screen.getByRole("status").textContent).toContain('Nothing on this screen matches "zzz".');
+    expect(within(pane).queryByRole("region", { name: "Needs you" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Clear filter/ }));
+    expect(field().value).toBe("");
+    expect(names(pane)).toEqual(all);
+  });
+});

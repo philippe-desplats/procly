@@ -1,6 +1,8 @@
 import { useRef } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
+import { matchedCount, matchesFilter, matchingItems, useFilter } from "./filter";
+import { NoMatch } from "./FilterField";
 import { basename, worktreeTooltip } from "./labels";
 import { isSeen, useFailed } from "./needs-you";
 import type { ContainerStatus } from "./protocol/ContainerStatus";
@@ -10,7 +12,7 @@ import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { counted } from "./overview-summary";
-import { foreignDetail, RemovedMark } from "./Rows";
+import { foreignDetail, foreignName, RemovedMark } from "./Rows";
 import { foreignId } from "./selection";
 import { foreignWord, jobWord, serviceWord } from "./state";
 import { Tile } from "./Tile";
@@ -19,7 +21,8 @@ import { useTileArrows } from "./useTileArrows";
 
 /**
  * Every item of the answer as tiles, grouped by Worktree, the Worktrees that need the developer first, in the order the
- * report lists them otherwise, then the Jobs outside any Repository. A group is left out when it holds nothing.
+ * report lists them otherwise, then the Jobs outside any Repository. While a filter is on, each group draws the items
+ * it keeps and says how many that is. A group is left out when it has nothing to draw.
  */
 export function TileGroups({
   report,
@@ -35,38 +38,48 @@ export function TileGroups({
 }) {
   const groups = useRef<HTMLDivElement>(null);
   useTileArrows(groups);
+  const { query } = useFilter();
   const needy = new Set(needsYou.map((line) => line.worktree));
   const worktrees = report.repositories
     .flatMap((repository) => repository.worktrees)
-    .filter((worktree) => itemsIn(worktree) > 0)
-    .sort((a, b) => Number(needy.has(b.path)) - Number(needy.has(a.path)));
+    .map((worktree) => ({ worktree, kept: matchingItems(worktree, query) }))
+    .filter(({ kept }) => kept.shown > 0)
+    .sort((a, b) => Number(needy.has(b.worktree.path)) - Number(needy.has(a.worktree.path)));
+  const outside = report.jobs_outside_repositories.filter((job) =>
+    matchesFilter(query, job.command, null, []),
+  );
+  const matched = worktrees.reduce((total, { kept }) => total + kept.shown, outside.length);
+  if (query !== "" && matched === 0) {
+    return <NoMatch />;
+  }
   return (
     <div className="tile-groups" ref={groups}>
-      {worktrees.map((worktree) => (
-        <WorktreeGroup key={worktree.path} worktree={worktree} seen={seen} at={at} />
+      {query === "" ? null : (
+        <p role="status" className="filter-count">
+          {`${String(matched)} matching "${query}"`}
+        </p>
+      )}
+      {worktrees.map(({ worktree, kept }) => (
+        <WorktreeGroup key={worktree.path} worktree={worktree} kept={kept} seen={seen} at={at} />
       ))}
-      {report.jobs_outside_repositories.length === 0 ? null : (
+      {outside.length === 0 ? null : (
         <section className="tile-group">
           <header className="tile-group-head">
             <h3 className="tile-group-name">Outside Repositories</h3>
+            {query === "" ? null : (
+              <span className="tile-group-counts">
+                {matchedCount(outside.length, report.jobs_outside_repositories.length)}
+              </span>
+            )}
           </header>
           <ul className="list tiles">
-            {report.jobs_outside_repositories.map((job) => (
+            {outside.map((job) => (
               <JobTile key={job.id} job={job} seen={seen} meta={job.cwd} />
             ))}
           </ul>
         </section>
       )}
     </div>
-  );
-}
-
-function itemsIn(worktree: WorktreeStatus): number {
-  return (
-    worktree.services.length +
-    (worktree.containers ?? []).length +
-    worktree.jobs.length +
-    (worktree.foreign ?? []).length
   );
 }
 
@@ -83,7 +96,19 @@ function groupCounts(worktree: WorktreeStatus): string {
     .join(" · ");
 }
 
-function WorktreeGroup({ worktree, seen, at }: { worktree: WorktreeStatus; seen: FailureKey[]; at: number }) {
+function WorktreeGroup({
+  worktree,
+  kept,
+  seen,
+  at,
+}: {
+  worktree: WorktreeStatus;
+  /** The items the group draws, those the filter keeps. */
+  kept: ReturnType<typeof matchingItems>;
+  seen: FailureKey[];
+  at: number;
+}) {
+  const { query } = useFilter();
   return (
     <section className="tile-group">
       <header className="tile-group-head" title={worktreeTooltip(worktree)}>
@@ -91,19 +116,21 @@ function WorktreeGroup({ worktree, seen, at }: { worktree: WorktreeStatus; seen:
         {worktree.branch ? <span className="tile-group-branch mono">{worktree.branch}</span> : null}
         <RemovedMark worktree={worktree} />
         {worktree.main ? <span className="title-legend">Main worktree</span> : null}
-        <span className="tile-group-counts">{groupCounts(worktree)}</span>
+        <span className="tile-group-counts">
+          {query === "" ? groupCounts(worktree) : matchedCount(kept.shown, kept.total)}
+        </span>
       </header>
       <ul className="list tiles">
-        {worktree.services.map((service) => (
+        {kept.services.map((service) => (
           <ServiceTile key={service.service} service={service} worktree={worktree.path} seen={seen} at={at} />
         ))}
-        {(worktree.containers ?? []).map((container) => (
+        {kept.containers.map((container) => (
           <ComposeTile key={container.service} container={container} worktree={worktree.path} />
         ))}
-        {worktree.jobs.map((job) => (
+        {kept.jobs.map((job) => (
           <JobTile key={job.id} job={job} seen={seen} meta="" />
         ))}
-        {(worktree.foreign ?? []).map((process) => (
+        {kept.foreign.map((process) => (
           <ForeignTile key={foreignId(process)} process={process} worktree={worktree.path} />
         ))}
       </ul>
@@ -182,7 +209,7 @@ function ForeignTile({ process, worktree }: { process: ForeignProcess; worktree:
       target={{ kind: "foreign", worktree, process: foreignId(process) }}
       state={foreignWord()}
       word={false}
-      name={process.kind === "process" ? process.command : process.name}
+      name={foreignName(process)}
       kind="Foreign process"
       facts={{ meta: "", fact: foreignDetail(process) }}
       ports={process.ports}
