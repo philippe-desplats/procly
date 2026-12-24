@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { APP_VERSION } from "./app-version";
+import { FactIcon, type FactIconName } from "./FactIcon";
 import {
   type DetectedApps,
   detectedApps,
@@ -22,9 +24,16 @@ const NONE = "";
 
 /**
  * The Settings screen. Every change applies at once, there is no Save button. The "General", "Notifications" and
- * "Open with" sections live here, the others come with the behaviour they set.
+ * "Open with" sections live here, the others come with the behaviour they set. Under them, the release of the app and
+ * the one of the Daemon, `null` while doctor named none.
  */
-export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
+export function SettingsScreen({
+  focusEditor,
+  daemonVersion,
+}: {
+  focusEditor: boolean;
+  daemonVersion: string | null;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [apps, setApps] = useState<DetectedApps | null>(null);
   const [openAtLogin, setOpenAtLogin] = useState<boolean | null>(null);
@@ -116,6 +125,7 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
             </h3>
             <div className="settings-group">
               <SwitchRow
+                icon="dock"
                 label="Show in Dock while the window is open"
                 help="Procly stays in the menu bar when the window is closed."
                 checked={settings.show_in_dock}
@@ -123,7 +133,12 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
                   apply({ ...settings, show_in_dock });
                 }}
               />
-              <SwitchRow label="Open at login" checked={openAtLogin} onChange={switchOpenAtLogin} />
+              <SwitchRow
+                icon="power"
+                label="Open at login"
+                checked={openAtLogin}
+                onChange={switchOpenAtLogin}
+              />
             </div>
           </section>
         )}
@@ -134,6 +149,7 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
             </h3>
             <div className="settings-group">
               <SwitchRow
+                icon="bell"
                 label="Notify on failure"
                 help="A banner tells you when a failure enters Needs you while Procly is in the background. macOS decides whether the banner shows: allow Procly in System Settings > Notifications."
                 checked={settings.notify_on_failure}
@@ -168,6 +184,7 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
             ) : null}
             <div className="settings-group">
               <AppField
+                icon="code"
                 label="Editor"
                 help="Open in Editor ⌘E opens the Worktree with it."
                 value={settings.editor}
@@ -179,6 +196,7 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
                 }}
               />
               <AppField
+                icon="terminal"
                 label="Terminal"
                 help="Open in Terminal ⌘T opens a window in the Worktree."
                 value={settings.terminal}
@@ -195,6 +213,9 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
             </div>
           </section>
         )}
+        <p className="settings-foot">
+          {`Procly ${APP_VERSION}${daemonVersion === null ? "" : ` · Daemon ${daemonVersion}`}`}
+        </p>
       </div>
     </section>
   );
@@ -205,6 +226,7 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
  * control is described by the text of the row, which `controlId` ties to it.
  */
 function Row({
+  icon,
   controlId,
   label,
   help,
@@ -212,6 +234,8 @@ function Row({
   sub = false,
   children,
 }: {
+  /** What the setting is about, drawn before its words. A row that belongs to the one above has none. */
+  icon?: FactIconName;
   controlId: string;
   label: string;
   help?: string | undefined;
@@ -223,6 +247,11 @@ function Row({
 }) {
   return (
     <div className={sub ? "settings-row settings-row-sub" : "settings-row"}>
+      {icon === undefined ? null : (
+        <span className="settings-icon">
+          <FactIcon icon={icon} />
+        </span>
+      )}
       <div className="settings-text">
         <label className="settings-label" htmlFor={controlId}>
           {label}
@@ -246,12 +275,14 @@ function helpId(controlId: string): string {
 
 /** A setting that is on or off, drawn as a checkbox that reads as a switch to a screen reader. */
 function SwitchRow({
+  icon,
   label,
   help,
   extra,
   checked,
   onChange,
 }: {
+  icon: FactIconName;
   label: string;
   help?: string;
   extra?: ReactNode;
@@ -260,7 +291,7 @@ function SwitchRow({
 }) {
   const id = useId();
   return (
-    <Row controlId={id} label={label} help={help} extra={extra}>
+    <Row icon={icon} controlId={id} label={label} help={help} extra={extra}>
       <input
         id={id}
         type="checkbox"
@@ -281,6 +312,7 @@ function SwitchRow({
  * detected, as on Linux, it is the free text alone.
  */
 function AppField({
+  icon,
   label,
   help,
   value,
@@ -289,6 +321,7 @@ function AppField({
   focus,
   onChange,
 }: {
+  icon: FactIconName;
   label: string;
   help: string;
   value: string | null;
@@ -341,14 +374,14 @@ function AppField({
 
   if (detected.length === 0) {
     return (
-      <Row controlId={id} label={label} help={help}>
+      <Row icon={icon} controlId={id} label={label} help={help}>
         {nameField}
       </Row>
     );
   }
   return (
     <>
-      <Row controlId={id} label={label} help={help}>
+      <Row icon={icon} controlId={id} label={label} help={help}>
         <select
           id={id}
           ref={popup}

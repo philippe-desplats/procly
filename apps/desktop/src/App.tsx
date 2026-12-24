@@ -649,7 +649,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                       </p>
                     )}
                     {view.kind === "settings" ? (
-                      <SettingsScreen focusEditor={view.focusEditor} />
+                      <SettingsScreen
+                        focusEditor={view.focusEditor}
+                        daemonVersion={daemonVersionOf(doctorRun)}
+                      />
                     ) : view.kind === "orphans" && snapshot.kind === "status" ? (
                       <OrphansScreen store={orphanScan} />
                     ) : view.kind === "outside" && snapshot.kind === "status" ? (
