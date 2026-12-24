@@ -8,7 +8,7 @@ import { failureKey, isSeen } from "./needs-you";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { foreignDetail, worktreeWhere } from "./Rows";
-import { foreignId, type Selection } from "./selection";
+import { foreignId, targetOfLine, type Selection } from "./selection";
 import { useServiceAction } from "./ServiceActions";
 import { restartService } from "./services";
 import { foreignWord, jobEndWord, serviceEndWord } from "./state";
@@ -127,22 +127,6 @@ function lineKey(line: NeedsYou): string {
       return `job:${line.id}`;
     case "foreign":
       return `foreign:${line.worktree}:${foreignId(line.process)}`;
-    default: {
-      const unhandled: never = line;
-      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
-/** The item a line of Needs you picks for the drawer. */
-function targetOfLine(line: NeedsYou): Selection {
-  switch (line.kind) {
-    case "service":
-      return { kind: "service", worktree: line.worktree, service: line.service };
-    case "job":
-      return { kind: "job", id: line.id };
-    case "foreign":
-      return { kind: "foreign", worktree: line.worktree, process: foreignId(line.process) };
     default: {
       const unhandled: never = line;
       throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);

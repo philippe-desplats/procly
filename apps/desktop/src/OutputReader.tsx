@@ -5,6 +5,7 @@ import { MENU_CHOICE } from "./menu";
 import type { OutputView } from "./output";
 import type { MenuChoice } from "./protocol/MenuChoice";
 import { formatMoment } from "./time";
+import { ToolButton } from "./ToolButton";
 import type { Line } from "./transcript";
 
 const WORDS: Record<Exclude<OutputView["status"], "snapshot">, string> = {
@@ -144,32 +145,25 @@ export function OutputTools({
             : WORDS[output.status === "snapshot" ? "connecting" : output.status]}
         </p>
       )}
-      {snapshot ? (
-        <button type="button" className="button" onClick={output.refresh}>
-          Refresh
-        </button>
-      ) : null}
-      <button type="button" className="button" aria-expanded={reading.finding} onClick={reading.toggleFind}>
-        Find
-      </button>
-      <button type="button" className="button" onClick={reading.toggleWrap}>
-        {reading.wrap ? "No Wrap" : "Wrap"}
-      </button>
+      {snapshot ? <ToolButton icon="refresh" label="Refresh" onClick={output.refresh} /> : null}
+      <ToolButton icon="find" label="Find" aria-expanded={reading.finding} onClick={reading.toggleFind} />
+      <ToolButton
+        icon="wrap"
+        label={reading.wrap ? "No Wrap" : "Wrap"}
+        data-on={reading.wrap}
+        onClick={reading.toggleWrap}
+      />
       {snapshot ? null : (
-        <button
-          type="button"
-          className="button"
+        <ToolButton
+          icon="follow"
+          label="Follow"
           aria-pressed={reading.following}
           onClick={() => {
             reading.setFollowing(!reading.following);
           }}
-        >
-          Follow
-        </button>
+        />
       )}
-      <button type="button" className="button" onClick={onCopyLogs}>
-        Copy Logs Command
-      </button>
+      <ToolButton icon="copy" label="Copy Logs Command" onClick={onCopyLogs} />
     </>
   );
 }

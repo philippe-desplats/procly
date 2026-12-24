@@ -28,10 +28,12 @@ import { MENU_CHOICE, menuContext, useMenuContext, useTextSelected } from "./men
 import { failureKey, FailuresContext, failuresOf, isSeen, sameFailure } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
+import { OutputTabs } from "./OutputTabs";
+import { useOutputTabs, type OutputTab } from "./tabs";
 import { PrimaryActionSlot } from "./PrimaryAction";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
-import { SelectionContext } from "./selectable";
+import { SelectionContext, useRowDoubleClick } from "./selectable";
 import { foreignToShow, resolve, selectedKey, type Selection } from "./selection";
 import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
@@ -123,16 +125,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   }
   // The context menu of a row reads the newest answer, which a callback made once would not see.
   const rowMenuOf = useRef<(target: Selection) => void>(() => undefined);
-  const control = useMemo(
-    () => ({
-      selection,
-      select: setSelection,
-      showMenu: (target: Selection) => {
-        rowMenuOf.current(target);
-      },
-    }),
-    [selection],
-  );
+  const tabs = useOutputTabs(snapshot.kind === "status" ? snapshot : null);
   // Which ends are failures is Rust's to say, the rows, the tiles and the drawer draw them from this.
   const failures = useMemo(
     () => (snapshot.kind === "status" ? failuresOf(snapshot.needsYou, snapshot.seen) : []),
@@ -251,6 +244,30 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const failure = selected === null ? null : failureKeyOf(selected);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
+  const { keep, release: stopWaiting } = drawer;
+  const { pin } = tabs;
+  const control = useMemo(
+    () => ({
+      selection,
+      select: setSelection,
+      // A double click has had its 2 clicks, so the drawer has nothing left to wait for.
+      pin: (target: Selection) => {
+        stopWaiting();
+        pin(target);
+      },
+      keep,
+      showMenu: (target: Selection) => {
+        rowMenuOf.current(target);
+      },
+    }),
+    [selection, pin, keep, stopWaiting],
+  );
+  const pinPicked = useCallback((): void => {
+    if (selection !== null) {
+      pin(selection);
+    }
+  }, [selection, pin]);
+  useRowDoubleClick(pinPicked);
   const settings = view.kind === "settings";
   const checking = view.kind === "doctor";
   const orphans = view.kind === "orphans";
@@ -280,6 +297,18 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   };
   const onMarkUnseen = (key: FailureKey): void => {
     store.markUnseen(key).catch(() => undefined);
+  };
+
+  // A tab of an item the screen on show does not list takes the developer to the one that does, its Worktree or the
+  // Jobs outside Repositories. The Overview lists every item.
+  const openTab = ({ selection: target, item }: OutputTab): void => {
+    const listed = outside
+      ? item.worktree === null
+      : current === null || item.worktree?.path === current.path;
+    if (!listed) {
+      setView(item.worktree === null ? { kind: "outside" } : { kind: "worktree", path: item.worktree.path });
+    }
+    setSelection(target);
   };
 
   const showMenu = useContextMenu();
@@ -587,9 +616,20 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                 )}
               </main>
               {drawn ? (
-                <Drawer drawer={drawer}>
+                <Drawer
+                  drawer={drawer}
+                  tabs={
+                    <OutputTabs
+                      tabs={tabs.shown(snapshot.report, selection)}
+                      selection={selection}
+                      onOpen={openTab}
+                      onPin={tabs.pin}
+                      onClose={tabs.close}
+                    />
+                  }
+                >
                   {selected === null ? (
-                    <DrawerContent drawer={drawer} label="Output">
+                    <DrawerContent drawer={drawer}>
                       <p className="hint">
                         {outside ? "Select a Job." : "Select a Service or a Job to see its output."}
                       </p>

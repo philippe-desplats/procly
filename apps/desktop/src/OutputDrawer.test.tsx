@@ -587,9 +587,11 @@ describe("the drawer of a Service", () => {
       "sh -c 'exit 3'",
     );
     expect(header.getByText("Job in web-fix")).toHaveAttribute("title", "Job in web-fix");
-    const bar = drawer().querySelector<HTMLElement>(".drawer-label");
-    expect(within(bar as HTMLElement).getByText("sh -c 'exit 3'")).toHaveAttribute("title", "sh -c 'exit 3'");
-    expect(within(bar as HTMLElement).getByText("web-fix")).toHaveAttribute("title", "web-fix");
+    // The bar holds it in a tab, whose tooltip says the name and the Worktree whole.
+    expect(within(drawer()).getByRole("tab")).toHaveAttribute(
+      "title",
+      "sh -c 'exit 3' · web-fix, preview, double click to keep it open",
+    );
   });
 
   it("opens Find on a line of its own above the output, so that the bar keeps the name of the item", async () => {
