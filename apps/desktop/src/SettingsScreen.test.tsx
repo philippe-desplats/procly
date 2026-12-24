@@ -537,7 +537,9 @@ describe("the Notifications section of Settings", () => {
     render(<App store={createDaemonStore()} />);
     await openSettings();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open notification settings" }));
+    const open = await screen.findByRole("button", { name: "Open notification settings" });
+    expect(open.querySelector(".fact-icon")).toHaveAttribute("data-icon", "external");
+    fireEvent.click(open);
 
     await waitFor(() => {
       expect(calls.filter((call) => call.command === "open_notification_settings")).toHaveLength(1);

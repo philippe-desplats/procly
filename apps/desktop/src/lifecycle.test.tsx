@@ -89,6 +89,11 @@ function rust(last: Update | null, handlers: Record<string, () => unknown> = {})
   return commands;
 }
 
+/** The icon of the button named `name`, `null` when it draws none. */
+function iconOf(name: string): string | null {
+  return screen.getByRole("button", { name }).querySelector(".fact-icon")?.getAttribute("data-icon") ?? null;
+}
+
 async function tick(update: Update): Promise<void> {
   await act(async () => {
     await emit("daemon-update", update);
@@ -281,6 +286,7 @@ describe("a Daemon that stops answering", () => {
     const again = screen.getByRole("button", { name: "Try Again" });
 
     expect(again).toHaveFocus();
+    expect(iconOf("Try Again")).toBe("refresh");
 
     again.blur();
     fireEvent.keyDown(document.body, { key: "Enter" });
@@ -299,6 +305,7 @@ describe("a Daemon that stops answering", () => {
       expect(words).toHaveAttribute("data-tauri-drag-region");
     }
     expect(within(banner).getByRole("button")).not.toHaveAttribute("data-tauri-drag-region");
+    expect(iconOf("Try Again")).toBe("refresh");
   });
 
   it("asks for a tick from the blocking screen, and says that Services may still run", async () => {
@@ -326,6 +333,7 @@ describe("a Daemon that does not run", () => {
 
     expect(await screen.findByRole("heading", { name: "The Daemon is not running" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start the Daemon" })).toBeEnabled();
+    expect(iconOf("Start the Daemon")).toBe("play");
     expect(screen.getByText("procly unit install")).toBeInTheDocument();
     // Doctor ran on entering the state, which starts nothing.
     expect(commands).toEqual(["last_update", "doctor"]);
@@ -492,6 +500,7 @@ describe("a Daemon of another protocol version", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/^It speaks protocol 21, this app is /)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart the Daemon…" })).toBeEnabled();
+    expect(iconOf("Restart the Daemon…")).toBe("restart");
   });
 
   it("explains an older Daemon, what a restart costs and what comes back, as the mockup words it", async () => {

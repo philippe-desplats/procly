@@ -81,6 +81,20 @@ const ICONS = {
     </>
   ),
   chevron: <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />,
+  check: <path d="m3.25 8.5 3 3 6.5-7" />,
+  external: (
+    <>
+      <path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5" />
+      <path d="M11.75 9.5v2.25a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5H6.5" />
+    </>
+  ),
+  play: <path d="M5.25 3.4v9.2a.6.6 0 0 0 .9.5l7-4.6a.6.6 0 0 0 0-1L6.15 2.9a.6.6 0 0 0-.9.5z" />,
+  restart: (
+    <>
+      <path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.7" />
+      <path d="M3.75 1.75v3h3" />
+    </>
+  ),
 };
 
 export type FactIconName = keyof typeof ICONS;

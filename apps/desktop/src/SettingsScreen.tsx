@@ -163,6 +163,7 @@ export function SettingsScreen({
                       </p>
                     ) : null}
                     <button type="button" className="button" onClick={showNotificationSettings}>
+                      <FactIcon icon="external" />
                       Open notification settings
                     </button>
                   </>

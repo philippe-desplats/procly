@@ -1295,5 +1295,6 @@ describe("the header of the Worktree screen", () => {
 
     const title = await within(center).findByRole("heading", { level: 2, name: "Outside Repositories" });
     expect(title.closest("header")).toHaveTextContent("Jobs started from a directory in no git Repository");
+    expect(title.closest("header")).toHaveClass("outside-bar");
   });
 });

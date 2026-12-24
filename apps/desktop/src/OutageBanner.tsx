@@ -1,3 +1,4 @@
+import { FactIcon } from "./FactIcon";
 import { GlyphMark } from "./Glyph";
 import { formatMoment } from "./time";
 import type { Outage } from "./useOutage";
@@ -20,6 +21,7 @@ export function OutageBanner({ outage, onRetry }: { outage: Outage; onRetry: () 
         {` for ${outage.seconds} s: ${outage.message}. Last Status at ${formatMoment(outage.lastStatusAt, outage.lastStatusAt)}.`}
       </p>
       <button type="button" className="button" onClick={onRetry}>
+        <FactIcon icon="refresh" />
         Try Again
       </button>
     </div>

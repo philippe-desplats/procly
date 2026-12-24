@@ -251,7 +251,8 @@ function ScanView({
       ))}
       {orphans.length === 0 ? null : (
         <p className="foot-note">
-          Procly finds an Orphan when Git no longer lists its Worktree. Nothing is deleted until you confirm.
+          Procly finds an Orphan when Git no longer lists its Worktree and no Pinned branch holds it. Nothing
+          is deleted until you confirm.
         </p>
       )}
     </>
@@ -283,7 +284,10 @@ function NoOrphan() {
     <div className="worktree-empty no-orphan">
       <GlyphMark glyph="passed" />
       <h3 className="title">No Orphan.</h3>
-      <p className="muted">Every Lease, database and volume belongs to a Worktree Git still lists.</p>
+      <p className="muted">
+        Every Lease, database, volume and Isolated container belongs to a Worktree Git still lists, or is held
+        by a Pinned branch.
+      </p>
     </div>
   );
 }

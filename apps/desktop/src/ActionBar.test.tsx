@@ -489,6 +489,7 @@ describe("Enter", () => {
 
     expect(written).toEqual([text]);
     expect(toast()).toHaveTextContent(said);
+    expect(toast().querySelector(".toast .fact-icon")).toHaveAttribute("data-icon", "check");
     expect(actions(sent)).toEqual([]);
   });
 

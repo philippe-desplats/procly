@@ -276,7 +276,9 @@ describe("the Orphans screen", () => {
 
     expect(await screen.findByText("No Orphan.")).toBeInTheDocument();
     expect(
-      screen.getByText("Every Lease, database and volume belongs to a Worktree Git still lists."),
+      screen.getByText(
+        "Every Lease, database, volume and Isolated container belongs to a Worktree Git still lists, or is held by a Pinned branch.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/finds an Orphan when/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
@@ -461,7 +463,7 @@ describe("the Orphans screen", () => {
     ).toBe("web-searchRemoved1 Orphan");
     expect(
       screen.getByText(
-        "Procly finds an Orphan when Git no longer lists its Worktree. Nothing is deleted until you confirm.",
+        "Procly finds an Orphan when Git no longer lists its Worktree and no Pinned branch holds it. Nothing is deleted until you confirm.",
       ),
     ).toBeInTheDocument();
   });

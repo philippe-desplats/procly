@@ -4,6 +4,7 @@ import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
 import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
+import { FactIcon } from "./FactIcon";
 import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
 import { GlyphMark } from "./Glyph";
@@ -173,6 +174,7 @@ function DaemonDidNotAnswer({
       )}
       <p>
         <button ref={again} type="button" className="button" onClick={retry}>
+          <FactIcon icon="refresh" />
           Try Again
         </button>
       </p>
@@ -242,7 +244,10 @@ function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: Docto
               Starting…
             </>
           ) : (
-            "Start the Daemon"
+            <>
+              <FactIcon icon="play" />
+              Start the Daemon
+            </>
           )}
         </button>
       </p>
@@ -290,6 +295,7 @@ function DaemonOfAnotherVersion({ daemon, app, store }: { daemon: number; app: n
                 setConfirming(true);
               }}
             >
+              <FactIcon icon="restart" />
               Restart the Daemon…
             </button>
           </p>

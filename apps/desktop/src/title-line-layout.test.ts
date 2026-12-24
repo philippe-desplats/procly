@@ -20,6 +20,14 @@ describe("the title line of a screen", () => {
   });
 });
 
+describe("the subtitle of the Orphans and of Outside Repositories", () => {
+  it("wraps rather than be cut", () => {
+    const under = declarations(".orphans-bar .title-under,\n.outside-bar .title-under");
+    expect(under).toMatch(/width:\s*auto\s*;/);
+    expect(under).toMatch(/white-space:\s*normal\s*;/);
+  });
+});
+
 describe("the hint of an empty drawer", () => {
   it("sits in the middle of the pane, in the faint colour", () => {
     const hint = declarations(".hint");

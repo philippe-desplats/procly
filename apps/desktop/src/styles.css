@@ -2040,6 +2040,12 @@ body {
   white-space: nowrap;
 }
 
+.toast .fact-icon {
+  margin-right: 8px;
+  color: var(--ok);
+  vertical-align: -2px;
+}
+
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
 /* The empty Overview sits in the middle of what the pane leaves under the title line. */
 .center > section:has(> .overview-empty) {
@@ -2851,8 +2857,10 @@ body {
   margin-top: 3px;
 }
 
-/* The subtitle of the Orphans is read whole: a long delete button goes down to a line of its own rather than cut it. */
-.orphans-bar .title-under {
+/* The subtitle of the Orphans and of Outside Repositories is read whole: a long delete button goes down to a line of
+   its own rather than cut it, and a filter beside it leaves it wrapping. */
+.orphans-bar .title-under,
+.outside-bar .title-under {
   width: auto;
   min-width: 0;
   white-space: normal;
@@ -3193,6 +3201,11 @@ body {
   gap: 8px;
   padding: 7px 16px;
   font-weight: 600;
+}
+
+/* The gap of the button already sets its icon apart. */
+.state-column > p > .button .fact-icon {
+  margin-right: 0;
 }
 
 /* "↵" beside the action Enter runs. The empty alternative text keeps it out of the accessible name. */
