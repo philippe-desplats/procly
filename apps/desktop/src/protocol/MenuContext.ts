@@ -10,7 +10,7 @@ export type MenuContext = {
  */
 logs_command: string | null, 
 /**
- * Whether the inspector offers Restart for the selection.
+ * Whether the Output drawer offers Restart for the selection.
  */
 restart: boolean, 
 /**
@@ -22,7 +22,8 @@ stop: boolean,
  */
 mark_seen: boolean, 
 /**
- * The path of the Worktree the inspector acts on, which the Worktree menu acts on too.
+ * The path of the Worktree of the selection, or of the one on screen while nothing is selected, which the
+ * Worktree menu acts on.
  */
 worktree: string | null, 
 /**

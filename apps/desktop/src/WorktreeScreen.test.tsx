@@ -105,7 +105,7 @@ function app(answers: Record<string, () => unknown> = {}, response: Response = s
       if (command === "refresh" || command === "stop_follow") {
         return undefined;
       }
-      // The inspector follows what is picked: it waits for output that never comes, and reads a Compose service once.
+      // The drawer follows what is picked: it waits for output that never comes, and reads a Compose service once.
       if (command === "follow_logs") {
         return new Promise<void>(() => undefined);
       }
@@ -125,17 +125,18 @@ async function openWorktree(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
   const center = screen.getByRole("main");
   await within(center).findByRole("heading", { name: "Services" });
+  fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
   return center;
 }
 
-function inspector(): HTMLElement {
-  return screen.getByRole("complementary", { name: "Inspector" });
+function drawer(): HTMLElement {
+  return screen.getByRole("region", { name: "Output" });
 }
 
-/** Picks the row of `center` that starts with `name`, which puts it in the inspector with its actions. */
+/** Picks the row of `center` that starts with `name`, which puts it in the drawer with its actions. */
 function pick(center: HTMLElement, name: string): HTMLElement {
   fireEvent.click(within(center).getByRole("button", { name: new RegExp(`^${name}`) }));
-  return inspector();
+  return drawer();
 }
 
 function written(): string[] {
@@ -268,7 +269,7 @@ describe("the Worktree screen", () => {
     expect(within(center).queryByText(/^:\d+$/)).not.toBeInTheDocument();
   });
 
-  it("picks a Foreign process for the inspector, which gives the kill command to copy and no Stop", async () => {
+  it("picks a Foreign process for the drawer, which gives the kill command to copy and no Stop", async () => {
     app();
     const texts = written();
 
@@ -279,7 +280,7 @@ describe("the Worktree screen", () => {
     fireEvent.click(row as HTMLElement);
 
     expect(row).toHaveAttribute("aria-pressed", "true");
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(panel.getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
     expect(panel.getByText("Foreign process in web-fix")).toBeInTheDocument();
     expect(panel.getByText("started outside Procly")).toBeInTheDocument();
@@ -296,13 +297,13 @@ describe("the Worktree screen", () => {
     expect(texts).toEqual(["kill 4812"]);
   });
 
-  it("lays the Foreign process inspector out as the mockup does: facts, then the sentence, then the copy box", async () => {
+  it("explains a Foreign process with the sentence, then its facts, then the copy box", async () => {
     app();
 
     const center = await openWorktree();
     fireEvent.click(within(center).getByText("node server.js").closest("button") as HTMLElement);
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     const port = panel.getByText("Port");
     const process = panel.getByText("Process");
     const sentence = panel.getByText(/Procly never stops a process it did not start/);
@@ -311,9 +312,9 @@ describe("the Worktree screen", () => {
     const before = (first: HTMLElement, second: HTMLElement): boolean =>
       (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(before(port, process)).toBe(true);
-    expect(before(process, sentence)).toBe(true);
-    expect(before(sentence, label)).toBe(true);
-    // The mockup has no Next line, and none of the facts and buttons every Worktree inspector carries.
+    expect(before(sentence, port)).toBe(true);
+    expect(before(process, label)).toBe(true);
+    // The mockup has no Next line, and none of the facts of the Worktree.
     expect(panel.queryByText("Next")).not.toBeInTheDocument();
     for (const fact of ["Worktree", "Branch", "Folder", "Slug"]) {
       expect(panel.queryByText(fact)).not.toBeInTheDocument();
@@ -330,24 +331,22 @@ describe("the Worktree screen", () => {
     fireEvent.click(within(center).getByText("node server.js").closest("button") as HTMLElement);
 
     expect(
-      within(inspector()).getByText(
+      within(drawer()).getByText(
         "Started outside Procly in this Worktree, often an agent the Guard did not steer. Procly never stops a process it did not start.",
       ),
     ).toBeInTheDocument();
   });
 
-  it("draws a separator under the title block of a Foreign process, which holds the title and where it is", async () => {
+  it("titles a Foreign process with its command line and where it is, apart from its facts", async () => {
     app();
 
     const center = await openWorktree();
     fireEvent.click(within(center).getByText("node server.js").closest("button") as HTMLElement);
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     const block = panel.getByRole("heading", { name: "node server.js" }).closest("header");
     expect(block).not.toBeNull();
-    expect(block).toHaveClass("inspector-head");
     expect(within(block as HTMLElement).getByText("Foreign process in web-fix")).toBeInTheDocument();
-    // The facts come after the separator, not inside the block.
     expect(within(block as HTMLElement).queryByText("Process")).not.toBeInTheDocument();
   });
 
@@ -357,19 +356,19 @@ describe("the Worktree screen", () => {
     const center = await openWorktree();
     fireEvent.click(within(center).getByText("node server.js").closest("button") as HTMLElement);
 
-    const value = within(inspector()).getByText("Process").nextElementSibling;
+    const value = within(drawer()).getByText("Process").nextElementSibling;
     expect(value).toHaveTextContent("node server.js, pid 4812");
     expect(value).toHaveClass("facts-line");
     expect(value).toHaveAttribute("title", "node server.js, pid 4812");
   });
 
-  it("draws no Lease in the inspector of a Foreign process, the protocol returns none", async () => {
+  it("draws no Lease in the drawer of a Foreign process, the protocol returns none", async () => {
     app();
 
     const center = await openWorktree();
     fireEvent.click(within(center).getByText("node server.js").closest("button") as HTMLElement);
 
-    expect(within(inspector()).queryByText(/\blease/i)).not.toBeInTheDocument();
+    expect(within(drawer()).queryByText(/\blease/i)).not.toBeInTheDocument();
   });
 
   it("picks a Foreign container too, which has no pid and so no kill command", async () => {
@@ -378,7 +377,7 @@ describe("the Worktree screen", () => {
     const center = await openWorktree();
     fireEvent.click(within(center).getByText("legacy-db").closest("button") as HTMLElement);
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(panel.getByRole("heading", { name: "legacy-db" })).toBeInTheDocument();
     expect(panel.getByText("started outside Procly")).toBeInTheDocument();
     expect(panel.getByText("Foreign container in web-fix")).toBeInTheDocument();
@@ -476,7 +475,7 @@ describe("the Worktree screen", () => {
 
     const center = await openWorktree();
 
-    // The center only picks, the inspector holds the actions of what is picked.
+    // The center only picks, the drawer holds the actions of what is picked.
     expect(within(center).queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument();
     const stop = within(pick(center, "web")).getByRole("button", { name: "Stop web" });
     expect(stop.className).not.toMatch(/danger|destructive|fail|red/);
@@ -491,7 +490,7 @@ describe("the Worktree screen", () => {
     // `old` ended, so it has nothing to stop, and a Job has no Stop at all.
     expect(stopsOf("old")).toEqual([]);
     fireEvent.click(within(center).getByRole("button", { name: /sleep 61/ }));
-    expect(within(inspector()).queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument();
+    expect(within(drawer()).queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument();
   });
 
   it("restarts a Service whose environment the Daemon holds", async () => {
@@ -630,6 +629,7 @@ describe("the Worktree screen", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "Services" });
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
     const shown = `(cd '/p/work/acme/web fix' && procly restart api)`;
     const box = (await within(pick(center, "api")).findByText(shown)).closest(".copybox");
     fireEvent.click(within(box as HTMLElement).getByRole("button", { name: /^Copy/ }));
@@ -712,13 +712,14 @@ describe("the Outside Repositories screen", () => {
     expect(within(center).getByText("/p/tmp/scratch").closest(".item-where")).not.toBeNull();
   });
 
-  it("picks a Job for the inspector, which follows its output from the directory it started in", async () => {
+  it("picks a Job for the drawer, which follows its output from the directory it started in", async () => {
     const calls = app();
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^\d+ Jobs?$/ }));
     const center = screen.getByRole("main");
     await within(center).findByText("make watch");
-    expect(within(inspector()).getByText("Select a Job.")).toBeInTheDocument();
+    expect(within(drawer()).getByText("Select a Job.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = within(pick(center, "make watch"));
 
@@ -865,7 +866,7 @@ describe("the header of the Worktree screen", () => {
     ).not.toHaveTextContent("Main worktree");
   });
 
-  it("holds Open in Editor and Open in Terminal, which open the Worktree by its path as the inspector did", async () => {
+  it("holds Open in Editor and Open in Terminal, which open the Worktree by its path as the drawer did", async () => {
     const calls = app({ open_worktree: () => undefined }, onBranch("feature/login"));
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
@@ -885,26 +886,18 @@ describe("the header of the Worktree screen", () => {
     });
   });
 
-  it("no longer holds them in the inspector, which keeps Reveal in Finder", async () => {
-    const calls = app(
-      { open_worktree: () => undefined, reveal_worktree: () => undefined },
-      onBranch("feature/login"),
-    );
+  it("holds them alone: the drawer repeats none, and the menus reveal the Worktree in the Finder", async () => {
+    app({}, onBranch("feature/login"));
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "Services" });
 
-    const bare = within(inspector());
+    const bare = within(drawer());
     expect(bare.queryByRole("button", { name: /^Open in/ })).not.toBeInTheDocument();
-    fireEvent.click(bare.getByRole("button", { name: "Reveal in Finder" }));
-    await waitFor(() => {
-      expect(openings(calls)).toEqual([{ command: "reveal_worktree", args: { path: PATH } }]);
-    });
 
     const picked = within(pick(center, "web"));
     expect(picked.queryByRole("button", { name: /^Open in/ })).not.toBeInTheDocument();
-    expect(picked.getByRole("button", { name: "Reveal in Finder" })).toBeInTheDocument();
   });
 
   it("shows a failure to open under the header, once", async () => {
@@ -922,7 +915,7 @@ describe("the header of the Worktree screen", () => {
 
     fireEvent.click(within(header as HTMLElement).getByRole("button", { name: "Open in Terminal" }));
 
-    // Found once: the inspector, which also opens a Worktree from the menu bar, does not repeat it.
+    // Found once: the window, which also opens a Worktree from the menu bar, does not repeat it.
     const alert = await screen.findByText("cannot open /p/work/acme/web-fix");
     expect(alert).toHaveAttribute("role", "alert");
     expect(alert.previousElementSibling).toBe(header);

@@ -14,7 +14,7 @@ export function worktreeLabel(worktree: Named): string {
   return branch === "" ? basename(worktree.path) : branch;
 }
 
-/** The 3 names a Worktree goes by, each with what it is, as the tooltip and the inspector list them. */
+/** The 3 names a Worktree goes by, each with what it is, as the tooltip and the Output drawer list them. */
 export function worktreeNames(worktree: Named): [name: string, value: string][] {
   const branch = worktree.branch ?? "";
   return [

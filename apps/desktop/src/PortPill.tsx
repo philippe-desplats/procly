@@ -1,5 +1,5 @@
 /**
- * A port as a pill, the one drawing every screen uses, so that a port looks the same on a row and in the inspector.
+ * A port as a pill, the one drawing every screen uses, so that a port looks the same on a row and in the Output drawer.
  * Clicking it copies the port, as the shape of the app states. On a row the pill sits beside the button that picks the
  * row, never inside it, since a button holds no button.
  */

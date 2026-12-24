@@ -63,7 +63,7 @@ describe("the Orphans screen", () => {
     clearMocks();
   });
 
-  it("is an entry of the sidebar above Settings, and replaces the inspector", async () => {
+  it("is an entry of the sidebar above Settings, and replaces the drawer", async () => {
     app();
     render(<App store={createDaemonStore()} />);
 
@@ -75,7 +75,7 @@ describe("the Orphans screen", () => {
     fireEvent.click(entries.at(-2)!);
 
     expect(await screen.findByRole("heading", { name: "Orphans" })).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   });
 
   it("runs a dry run at launch and again when it opens, never an apply", async () => {

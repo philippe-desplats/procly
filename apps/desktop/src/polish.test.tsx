@@ -184,7 +184,7 @@ describe("the Overview", () => {
     expect(within(needs).getByRole("heading")).toHaveTextContent(/^Needs you$/);
   });
 
-  it("holds no inspector while it has nothing to list, and has one again as soon as something runs", async () => {
+  it("holds no drawer while it has nothing to list, and has one again as soon as something runs", async () => {
     const empty = status({
       repositories: [
         {
@@ -209,7 +209,7 @@ describe("the Overview", () => {
     const { unmount } = render(<App store={createDaemonStore()} />);
 
     expect(await screen.findByText("Nothing is running yet")).toBeInTheDocument();
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
     unmount();
     cleanup();
     clearMocks();
@@ -217,7 +217,7 @@ describe("the Overview", () => {
     rust({ at_ms: AT, response: status(), needs_you: [], seen: [] });
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("region", { name: "Overview" });
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
   });
 
   it("is empty when no line of Needs you, no Service and no Isolated Compose service is anywhere", () => {
@@ -234,32 +234,5 @@ describe("the Overview", () => {
     expect(overviewIsEmpty([], worktrees)).toBe(false);
     expect(overviewIsEmpty([FOREIGN], [{ ...first, services: [] }])).toBe(false);
     expect(overviewIsEmpty([], [{ ...first, services: [] }])).toBe(true);
-  });
-});
-
-describe("the inspector of a Service, a Job and a Compose service", () => {
-  it("sets its title block apart with a rule, as the inspector of a Foreign process does", async () => {
-    rust({ at_ms: AT, response: status(), needs_you: [], seen: [] });
-    render(<App store={createDaemonStore()} />);
-    const overview = await screen.findByRole("region", { name: "Overview" });
-
-    fireEvent.click(within(overview).getByRole("button", { name: /^web/ }));
-
-    const panel = await screen.findByRole("region", { name: "Selection" });
-    const title = within(panel).getByRole("heading", { name: "web" });
-    expect(title.closest("header")).toHaveClass("inspector-head");
-  });
-
-  it("lists its facts as a grid of a label and its value, so that the output keeps the room", async () => {
-    rust({ at_ms: AT, response: status(), needs_you: [], seen: [] });
-    render(<App store={createDaemonStore()} />);
-    const overview = await screen.findByRole("region", { name: "Overview" });
-
-    fireEvent.click(within(overview).getByRole("button", { name: /^web/ }));
-
-    const panel = await screen.findByRole("region", { name: "Selection" });
-    const facts = panel.querySelector("dl.facts");
-    expect(facts).toHaveClass("facts-grid");
-    expect(within(panel).getByText("Started").className).not.toContain("caption");
   });
 });

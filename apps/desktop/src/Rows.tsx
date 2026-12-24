@@ -39,7 +39,7 @@ export function worktreeWhere(worktree: WorktreeStatus) {
 }
 
 /**
- * A Service with its state, port and start time, which one that never ran has not. The inspector explains it and holds
+ * A Service with its state, port and start time, which one that never ran has not. The drawer explains it and holds
  * its Stop and Restart. `worktree` is given where the row names the Worktree it runs in, the Overview.
  */
 export function ServiceRow({
@@ -95,7 +95,7 @@ export function JobRow({ job, seen }: { job: JobStatus; seen: FailureKey[] }) {
 
 /**
  * An Isolated Compose service of a Worktree, listed with the Services and said to be Isolated beside its name, since
- * the kind is said in text. The inspector holds its Stop.
+ * the kind is said in text. The drawer holds its Stop.
  */
 export function ContainerRow({
   container,

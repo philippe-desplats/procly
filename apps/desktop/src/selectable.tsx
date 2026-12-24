@@ -16,7 +16,7 @@ export const SelectionContext = createContext<SelectionControl>({
   showMenu: () => undefined,
 });
 
-/** A row of the center that the developer can pick, to have the inspector explain it and follow its output. */
+/** A row of the center that the developer can pick, to have the Output drawer explain it and follow its output. */
 export function SelectableRow({
   target,
   seen,

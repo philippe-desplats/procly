@@ -144,8 +144,25 @@ export async function showingButton(label: string, within = 60_000): Promise<voi
   await until(`the button "${label}"`, () => hasButton(label), within);
 }
 
-/** The output pane of the inspector. */
-export const OUTPUT = 'pre[aria-label="Output"]';
+/** What the Output drawer shows once it is open. A collapsed drawer hides it and keeps it in the page. */
+export const DRAWER = 'section[aria-label="Output"] .drawer-body:not([hidden])';
+
+/** The output in the open drawer. */
+export const OUTPUT = `${DRAWER} pre[aria-label="Output"]`;
+
+/** Opens the Output drawer, which is collapsed while nothing fails, and waits until it is open. */
+export async function openingDrawer(within = 60_000): Promise<void> {
+  await until(
+    "the open Output drawer",
+    async () => {
+      if ((await textOf(DRAWER)) === null) {
+        await press("Show Output");
+      }
+      return (await textOf(DRAWER)) !== null;
+    },
+    within,
+  );
+}
 
 /** Presses the first element `selector` matches whose text holds `text`, and tells whether there was one. */
 export async function pick(selector: string, text = ""): Promise<boolean> {

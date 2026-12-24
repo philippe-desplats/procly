@@ -201,7 +201,7 @@ pub(crate) async fn follow_logs(
     .map_err(CommandError::Task)?
 }
 
-/// Cancels the follow that runs. The window calls it when the item shown in the inspector changes.
+/// Cancels the follow that runs. The window calls it when the item the Output drawer holds changes.
 #[tauri::command]
 #[expect(
     clippy::needless_pass_by_value,

@@ -496,9 +496,9 @@ describe("the actions that show where a problem is", () => {
 
     fireEvent.click(within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }));
 
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
-    expect(within(inspector).getByText("Foreign process in web-fix")).toBeInTheDocument();
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(within(drawer).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Foreign process in web-fix")).toBeInTheDocument();
     // The Worktree screen of the process is on show, with the row of the process pressed.
     expect(screen.getByRole("button", { name: /node server\.js/ })).toHaveAttribute("aria-pressed", "true");
   });
@@ -563,15 +563,15 @@ describe("the foot of the Doctor screen", () => {
   });
 });
 
-describe("the inspector on the Doctor screen", () => {
+describe("the drawer on the Doctor screen", () => {
   it("shows none, and gives the width to the checks, where the Overview has one", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
-    expect(await screen.findByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Output" })).toBeInTheDocument();
 
     await openDoctor();
 
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   });
 });
 

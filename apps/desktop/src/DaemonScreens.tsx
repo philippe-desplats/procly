@@ -35,7 +35,7 @@ function useAction(run: () => Promise<void>): { start: () => void; pending: bool
   return { start, pending, error };
 }
 
-/** The snapshots with nothing to show in a sidebar or an inspector, which take the whole window instead. */
+/** The snapshots with nothing to show in a sidebar or a drawer, which take the whole window instead. */
 export type BlockingSnapshot = Extract<
   DaemonSnapshot,
   { kind: "no-daemon" | "protocol-mismatch" | "failure" }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
@@ -9,7 +9,8 @@ import { commandIn, restartService, stopService } from "./services";
 
 /**
  * Stop and Restart of one Service, or a command to copy when the app cannot restart it. A failure stays under the
- * buttons, and every action ends in a refresh, since the Daemon may have changed whatever the answer says.
+ * buttons, and every action ends in a refresh, since the Daemon may have changed whatever the answer says. `children`
+ * are the other buttons of the item, drawn before these.
  */
 export function ServiceActions({
   name,
@@ -18,6 +19,8 @@ export function ServiceActions({
   restartable,
   neverStarted = false,
   onChanged,
+  onRefused,
+  children,
 }: {
   name: string;
   cwd: string;
@@ -28,6 +31,9 @@ export function ServiceActions({
   /** Whether the Service is declared and has no row of its own, so that the command to copy starts it with `up`. */
   neverStarted?: boolean;
   onChanged: () => void;
+  /** Told when an action failed, so that what holds these buttons shows why: the menu bar acts while it is hidden. */
+  onRefused: () => void;
+  children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +44,7 @@ export function ServiceActions({
     action
       .catch((reason: unknown) => {
         setError(failureMessage(reason));
+        onRefused();
       })
       .finally(() => {
         setBusy(false);
@@ -60,6 +67,7 @@ export function ServiceActions({
   return (
     <div className="controls">
       <div className="controls-buttons">
+        {children}
         {running ? (
           <button
             type="button"

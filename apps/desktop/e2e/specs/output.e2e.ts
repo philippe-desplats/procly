@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { expect } from "@wdio/globals";
 
 import { procly, stopDaemon, writeScene, type Scene } from "../environment";
-import { OUTPUT, openingWorktree, picking, showingText } from "../window";
+import { OUTPUT, openingDrawer, openingWorktree, picking, showingText } from "../window";
 
 /** The Job waits for a file to exist before it prints its second line, so the test decides when it is written. */
 const COMMAND = "sh -c 'echo before; while [ ! -f go ]; do sleep 0.2; done; echo after-open; sleep 120'";
 
-describe("the output of a Job followed in the inspector", () => {
+describe("the output of a Job followed in the drawer", () => {
   let scene: Scene;
 
   before(async () => {
@@ -29,6 +29,7 @@ describe("the output of a Job followed in the inspector", () => {
     // before, whose Daemon is gone, and opening that one would show no Job.
     await openingWorktree(scene.folder);
     await picking("main li.item button.item-select", "while [ ! -f go ]");
+    await openingDrawer();
 
     await showingText(OUTPUT, ["before"]);
     // Nothing has printed the second line yet, it is written only now that the window follows the Job.

@@ -360,13 +360,13 @@ describe("the context menu of a Worktree in the sidebar", () => {
     });
   });
 
-  it("says why the Finder did not reveal the Worktree, also on a screen that hides the inspector", async () => {
+  it("says why the Finder did not reveal the Worktree, also on a screen that hides the drawer", async () => {
     const calls = rust(unseen, true);
     render(<App store={createDaemonStore()} />);
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
     fireEvent.click(await within(sidebar).findByRole("button", { name: /^Orphans/ }));
     await screen.findByRole("heading", { name: "Orphans" });
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
 
     fireEvent.contextMenu(within(sidebar).getByRole("button", { name: /^web-fix/ }));
     await choose(await shownMenu(calls), "Reveal in Finder");

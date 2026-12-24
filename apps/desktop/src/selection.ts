@@ -7,8 +7,8 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { repositoryLabel } from "./labels";
 
 /**
- * What the developer picked in the center: the item the inspector explains and follows. It names the item and holds
- * nothing of its state, so that each answer of the poller gives the inspector the item as it is now, and the follow does
+ * What the developer picked in the center: the item the Output drawer explains and follows. It names the item and holds
+ * nothing of its state, so that each answer of the poller gives the drawer the item as it is now, and the follow does
  * not start again at every tick.
  */
 export type Selection =
@@ -24,7 +24,7 @@ export type Selected =
   | { kind: "compose"; worktree: WorktreeStatus; container: ContainerStatus }
   | { kind: "foreign"; worktree: WorktreeStatus; process: ForeignProcess };
 
-/** A selection whose item Procly supervises, so that the inspector follows its output. A Foreign process has none. */
+/** A selection whose item Procly supervises, so that the drawer follows its output. A Foreign process has none. */
 export type Followed = Exclude<Selected, { kind: "foreign" }>;
 
 /**

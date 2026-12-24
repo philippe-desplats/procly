@@ -124,7 +124,7 @@ export function worktreeMenu(worktree: WorktreeStatus, acts: WorktreeActs): Menu
 
 /**
  * Shows a context menu through Rust, natively at the pointer, and runs the action line Rust says was chosen. A menu
- * that cannot be shown leaves the same actions in the menu bar and the inspector.
+ * that cannot be shown leaves the same actions in the menu bar and the Output drawer.
  */
 export function useContextMenu(): (lines: MenuLine[]) => void {
   const shown = useRef<MenuLine[]>([]);

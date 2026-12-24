@@ -30,13 +30,15 @@ pub(crate) enum Choice {
     Doctor,
     /// Shows the Orphans.
     Orphans,
+    /// Shows the Output drawer, or collapses it when it is open.
+    ShowOutput,
     /// Asks the poller for an answer at once. It never restarts anything.
     Refresh,
     /// Copies the `procly logs` command of the selection.
     CopyLogsCommand,
-    /// Restarts the selection, as the inspector does.
+    /// Restarts the selection, as the Output drawer does.
     Restart,
-    /// Stops the selection, as the inspector does.
+    /// Stops the selection, as the Output drawer does.
     Stop,
     /// Marks the selected ended failure as Seen.
     MarkSeen,
@@ -66,11 +68,12 @@ pub(crate) enum Choice {
 pub(crate) const HELP_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#readme");
 
 /// Every [`Choice`], so that an id is read back and every item is drawn.
-const CHOICES: [Choice; 18] = [
+const CHOICES: [Choice; 19] = [
     Choice::Settings,
     Choice::Overview,
     Choice::Doctor,
     Choice::Orphans,
+    Choice::ShowOutput,
     Choice::Refresh,
     Choice::CopyLogsCommand,
     Choice::Restart,
@@ -101,6 +104,7 @@ impl Choice {
             Self::Overview => "overview",
             Self::Doctor => "doctor",
             Self::Orphans => "orphans",
+            Self::ShowOutput => "show-output",
             Self::Refresh => "refresh",
             Self::CopyLogsCommand => "copy-logs-command",
             Self::Restart => "restart",
@@ -133,6 +137,7 @@ impl Choice {
             Self::Overview => "Overview",
             Self::Doctor => "Doctor",
             Self::Orphans => "Orphans",
+            Self::ShowOutput => "Show Output",
             Self::Refresh => "Refresh",
             Self::CopyLogsCommand => "Copy Logs Command",
             Self::Restart => "Restart",
@@ -157,6 +162,7 @@ impl Choice {
             Self::Settings => Some("CmdOrCtrl+,"),
             Self::Overview => Some("CmdOrCtrl+0"),
             Self::Doctor => Some("CmdOrCtrl+Shift+D"),
+            Self::ShowOutput => Some("CmdOrCtrl+J"),
             Self::Refresh => Some("CmdOrCtrl+R"),
             Self::Stop => Some("CmdOrCtrl+."),
             Self::OpenInEditor => Some("CmdOrCtrl+E"),
@@ -188,7 +194,13 @@ impl Choice {
     /// can.
     fn enabled(self, context: &MenuContext) -> bool {
         match self {
-            Self::Settings | Self::Overview | Self::Doctor | Self::Orphans | Self::Refresh | Self::Help => true,
+            Self::Settings
+            | Self::Overview
+            | Self::Doctor
+            | Self::Orphans
+            | Self::ShowOutput
+            | Self::Refresh
+            | Self::Help => true,
             Self::CopyLogsCommand => context.logs_command.is_some(),
             Self::Restart => context.restart,
             Self::Stop => context.stop,
@@ -309,6 +321,8 @@ const BAR: [Submenu; 8] = [
             Entry::Item(Choice::Doctor),
             Entry::Item(Choice::Orphans),
             Entry::Separator,
+            Entry::Item(Choice::ShowOutput),
+            Entry::Separator,
             Entry::Item(Choice::Refresh),
         ],
     },
@@ -365,13 +379,14 @@ const BAR: [Submenu; 8] = [
 pub(crate) struct MenuContext {
     /// The `procly logs` command of the selection, which Copy Logs Command copies.
     pub(crate) logs_command: Option<String>,
-    /// Whether the inspector offers Restart for the selection.
+    /// Whether the Output drawer offers Restart for the selection.
     pub(crate) restart: bool,
     /// Whether the selection is a Service or an Isolated Compose service that runs.
     pub(crate) stop: bool,
     /// Whether the selection is an ended failure that is not Seen.
     pub(crate) mark_seen: bool,
-    /// The path of the Worktree the inspector acts on, which the Worktree menu acts on too.
+    /// The path of the Worktree of the selection, or of the one on screen while nothing is selected, which the
+    /// Worktree menu acts on.
     pub(crate) worktree: Option<String>,
     /// The slug of that Worktree, which Copy Slug copies.
     pub(crate) slug: Option<String>,
@@ -754,13 +769,15 @@ mod tests {
     }
 
     #[test]
-    fn view_goes_to_the_overview_doctor_and_the_orphans_and_refreshes() {
+    fn view_goes_to_the_overview_doctor_and_the_orphans_shows_the_output_and_refreshes() {
         assert_eq!(
             lines("View"),
             [
                 "Overview CmdOrCtrl+0",
                 "Doctor CmdOrCtrl+Shift+D",
                 "Orphans",
+                "---",
+                "Show Output CmdOrCtrl+J",
                 "---",
                 "Refresh CmdOrCtrl+R"
             ]
@@ -860,7 +877,15 @@ mod tests {
 
         assert_eq!(
             enabled,
-            ["Settings…", "Overview", "Doctor", "Orphans", "Refresh", "Procly Help"]
+            [
+                "Settings…",
+                "Overview",
+                "Doctor",
+                "Orphans",
+                "Show Output",
+                "Refresh",
+                "Procly Help"
+            ]
         );
     }
 
