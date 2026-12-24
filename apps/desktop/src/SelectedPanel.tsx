@@ -359,9 +359,6 @@ function Actions({
   switch (selected.kind) {
     case "service": {
       const { service } = selected;
-      // Enter opens a healthy Service that listens. What it does on another one is the Restart or the command of
-      // ServiceActions, when it names any.
-      const opens = service.state === "healthy" && service.port !== null;
       return (
         <ServiceActions
           name={service.service}
@@ -369,16 +366,19 @@ function Actions({
           running={runs(service)}
           restartable={service.restartable}
           neverStarted={service.state === "stopped"}
+          failed={failed}
           onChanged={onChanged}
           onRefused={onRefused}
-          failed={failed}
         >
           {children}
           {service.port !== null && runs(service) ? (
             <OpenLocalhost
               port={service.port}
               url={leaseUrl(service, service.port)}
-              primaryOf={opens ? { name: service.service, where: placeOf(selected) } : null}
+              // Enter opens a healthy Service that listens.
+              primaryOf={
+                service.state === "healthy" ? { name: service.service, where: placeOf(selected) } : null
+              }
               onRefused={onRefused}
             />
           ) : null}
