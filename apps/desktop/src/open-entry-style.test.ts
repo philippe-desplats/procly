@@ -23,14 +23,14 @@ function openEntryRules(): { selectors: string[]; body: string }[] {
 
 describe("the open entry of the sidebar", () => {
   // jsdom loads no stylesheet, so the look of the entry is read from the CSS text.
-  it("is tinted with the selection tint of the lists, as the mockup draws it", () => {
+  it("is tinted with the selection tint of the sidebar, as the mockup draws it", () => {
     const entry = rules().find((rule) => rule.selectors.includes('.row[aria-current="true"]'));
-    expect(entry?.body).toMatch(/background:\s*var\(--selected\)\s*;/);
+    expect(entry?.body).toMatch(/background:\s*var\(--side-selected\)\s*;/);
   });
 
-  it("is never filled with the solid accent", () => {
+  it("is never filled with the lime", () => {
     for (const rule of openEntryRules()) {
-      expect(rule.body, rule.selectors.join(", ")).not.toMatch(/background:\s*var\(--accent\)/);
+      expect(rule.body, rule.selectors.join(", ")).not.toMatch(/background:\s*var\(--(brand-lime|focus)/);
     }
   });
 

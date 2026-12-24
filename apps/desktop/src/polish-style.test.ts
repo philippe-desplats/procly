@@ -61,6 +61,7 @@ describe("an Orphan row", () => {
 describe("a port pill", () => {
   it("answers the pointer and the keyboard, being a button", () => {
     expect(declarations(".port:hover")).toMatch(/border-color:\s*var\(--faint\)\s*;/);
-    expect(declarations(".port:focus-visible")).toMatch(/outline:\s*2px solid var\(--accent\)\s*;/);
+    // The keyboard is answered by the one ring of the app.
+    expect(declarations(":focus-visible")).toMatch(/outline:\s*2px solid var\(--focus\)\s*;/);
   });
 });

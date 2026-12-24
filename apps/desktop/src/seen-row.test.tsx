@@ -19,9 +19,9 @@ function palette(): Record<Theme, Map<string, string>> {
         (match[2] ?? "").toLowerCase(),
       ]),
     );
-  const [lightBlock = "", afterDark = ""] = css.split("@media (prefers-color-scheme: dark)");
-  const light = tokens(lightBlock);
-  const dark = new Map([...light, ...tokens(afterDark.slice(0, afterDark.indexOf("@supports")))]);
+  const light = tokens(/:root\s*\{[^}]*\}/.exec(css)?.[0] ?? "");
+  const darkBlock = /@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? "";
+  const dark = new Map([...light, ...tokens(darkBlock)]);
   return { light, dark };
 }
 
@@ -129,8 +129,8 @@ describe("a Seen row", () => {
       install(theme);
       const colours = palette()[theme];
       const panel = channels(colours.get("--panel") ?? "");
-      const accent = channels(colours.get("--accent") ?? "");
-      const picked = blend(accent, panel, theme === "light" ? 0.14 : 0.22);
+      const lime = channels(colours.get("--brand-lime") ?? "");
+      const picked = blend(lime, panel, theme === "light" ? 0.14 : 0.06);
       for (const state of WORDS) {
         cleanup();
         const word = row(state, true, true).querySelector(".word");
