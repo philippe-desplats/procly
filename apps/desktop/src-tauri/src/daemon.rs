@@ -200,6 +200,7 @@ mod tests {
                     jobs: Vec::new(),
                     foreign: Vec::new(),
                     containers: Vec::new(),
+                    leases: None,
                 }],
             }],
             jobs_outside_repositories: Vec::new(),
