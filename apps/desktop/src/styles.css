@@ -164,6 +164,8 @@ body {
 .button.action-bar-run {
   flex: none;
   padding: 1px 8px;
+  border-color: transparent;
+  font-weight: 500;
 }
 
 .button.action-bar-run kbd {
