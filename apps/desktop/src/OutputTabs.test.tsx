@@ -51,10 +51,15 @@ const API: ServiceStatus = {
   state: "healthy",
 };
 
+/** What the window asked of Rust since `open`, by the name of each command. */
+let asked: string[] = [];
+
 /** Plays the Rust side, which keeps the window following whatever it asks. */
 function rust(last: Update): void {
+  asked = [];
   mockIPC(
     (command) => {
+      asked.push(command);
       switch (command) {
         case "last_update":
           return last;
@@ -676,5 +681,204 @@ describe("a pinned tab whose item the Daemon no longer reports", () => {
 
     await tick(answered());
     expect(labels()).toEqual(["api · main"]);
+  });
+});
+
+describe("a double click on a row the drawer would cover", () => {
+  /** The smallest window, 960 by 480, where the drawer that opens is 200 px high. */
+  const WINDOW = 480;
+  /** The middle of each row of the recorded Overview, as WebKit lays it out in that window. A row is 32 px high. */
+  const RECORDED = [102, 182, 214, 246, 278];
+  const HALF_ROW = 16;
+  let middles = RECORDED;
+  /** How far the list has scrolled up. */
+  let scrolled = 0;
+
+  const rows = (): Element[] => [...screen.getByRole("main").querySelectorAll(".item-select")];
+  /** The top edge of the drawer, from the height the app gives it, else that of its bar alone. */
+  const drawerTop = (): number => WINDOW - (Number.parseFloat(drawer().style.height) || 38);
+
+  beforeEach(() => {
+    middles = RECORDED;
+    scrolled = 0;
+    vi.stubGlobal("innerHeight", WINDOW);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function box(this: Element) {
+      const middle = (middles[rows().indexOf(this)] ?? 0) - scrolled;
+      return { top: middle - HALF_ROW, bottom: middle + HALF_ROW } as DOMRect;
+    });
+    // As the window does for the nearest edge: the list scrolls until the row is just above the drawer.
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function scroll(this: Element) {
+      scrolled += Math.max(0, this.getBoundingClientRect().bottom - drawerTop());
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function openFailing(): Promise<void> {
+    await open(answered(overview, [LOGIN_FAILURE]));
+    vi.useFakeTimers();
+  }
+
+  function wait(milliseconds: number): void {
+    act(() => {
+      vi.advanceTimersByTime(milliseconds);
+    });
+  }
+
+  /**
+   * What the window shows at `y`: the drawer covers the list from its top edge, which its handle reaches 4 px over.
+   * Anywhere in the drawer counts as the Stop of its header, the worst thing a stray click can hit.
+   */
+  function under(y: number): HTMLElement {
+    const top = drawerTop();
+    if (y >= top - 4 && y < top + 3) {
+      return within(drawer()).getByRole("separator", { name: "Resize Output" });
+    }
+    if (y >= top) {
+      return within(drawer()).getByRole("button", { name: /^Stop / });
+    }
+    const found = rows().find((_, index) => Math.abs((middles[index] ?? 0) - scrolled - y) <= HALF_ROW);
+    expect(found).toBeDefined();
+    return found as HTMLElement;
+  }
+
+  /** The `detail`th click of a sequence, on whatever is drawn at `y` when it comes. */
+  function press(y: number, detail: number): HTMLElement {
+    const target = under(y);
+    fireEvent.mouseDown(target, { detail });
+    fireEvent.mouseUp(target, { detail });
+    fireEvent.click(target, { detail });
+    return target;
+  }
+
+  /** 2 clicks at the same place, `between` ms apart, as the webview sends them: it answers what each one reached. */
+  function doubleClickAt(y: number, between: number): [HTMLElement, HTMLElement] {
+    const first = press(y, 1);
+    wait(between);
+    const second = press(y, 2);
+    fireEvent.doubleClick(second, { detail: 2 });
+    return [first, second];
+  }
+
+  const PREVIEW = "preview, double click to keep it open";
+  const titles = (): (string | null)[] => tabs().map((tab) => tab.getAttribute("title"));
+
+  it("reaches the same row twice and pins it, then opens the drawer with the row above it", async () => {
+    await openFailing();
+
+    const first = press(278, 1);
+    expect(first).toBe(rows()[4]);
+    wait(400);
+    // Nothing moved: the drawer waits for the 2nd click.
+    expect(drawerTop()).toBe(WINDOW - 38);
+    const second = press(278, 2);
+    fireEvent.doubleClick(second, { detail: 2 });
+
+    expect(second).toBe(first);
+    expect(titles()).toContain("site · docs-old");
+    expect(titles()).not.toContain(`site · docs-old, ${PREVIEW}`);
+    // The 2 clicks are done, so the drawer opens without waiting further and the list scrolls to show the row.
+    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+    expect(asked).toContain("last_update");
+    expect(asked.filter((command) => command === "stop_service" || command === "restart_service")).toEqual(
+      [],
+    );
+  });
+
+  it("opens after 500 ms on a single click, and keeps the row in view", async () => {
+    await openFailing();
+
+    press(278, 1);
+    wait(499);
+    expect(drawerTop()).toBe(WINDOW - 38);
+    expect(scrolled).toBe(0);
+    wait(1);
+
+    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+  });
+
+  it("opens at once on a row it does not cover", async () => {
+    await openFailing();
+
+    press(246, 1);
+
+    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(scrolled).toBe(0);
+  });
+
+  it("opens at once on a row picked from the keyboard, which has no 2nd click to wait for", async () => {
+    await openFailing();
+
+    fireEvent.click(rows()[4] as Element);
+
+    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+  });
+
+  it("opens at once on a right-clicked row, and keeps it in view", async () => {
+    await openFailing();
+
+    fireEvent.contextMenu(rows()[4] as Element);
+
+    expect(drawerTop()).toBe(WINDOW - 200);
+    expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+  });
+
+  it("leaves the list where the developer scrolled it when the drawer is hidden and shown again", async () => {
+    await openFailing();
+    press(278, 1);
+    wait(500);
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Hide Output" }));
+    scrolled = 0;
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Show Output" }));
+
+    expect(scrolled).toBe(0);
+  });
+
+  it("never reaches Stop when the system allows longer between the 2 clicks than the drawer waits", async () => {
+    // `worker`, a Service that runs, drawn low in the list, where the Stop of the drawer lands on it.
+    middles = [102, 182, 330, 362, 394];
+    await openFailing();
+
+    const [first, second] = doubleClickAt(330, 700);
+
+    expect(first).toBe(rows()[2]);
+    expect(second).toHaveAccessibleName("Stop worker");
+    expect(asked).toContain("last_update");
+    expect(asked).not.toContain("stop_service");
+    expect(titles()).toContain("worker · main");
+
+    // The same button answers a click of its own.
+    fireEvent.mouseDown(second, { detail: 1 });
+    fireEvent.click(second, { detail: 1 });
+    expect(asked).toContain("stop_service");
+  });
+
+  it("never reaches the handle, which would close the drawer", async () => {
+    // A row under the place where the handle is drawn once the drawer is open.
+    middles = [102, 182, 214, 246, 280];
+    await openFailing();
+
+    const [first, second] = doubleClickAt(280, 700);
+
+    expect(first).toBe(rows()[4]);
+    expect(second).toHaveAccessibleName("Resize Output");
+    expect(drawerTop()).toBe(WINDOW - 200);
+  });
+
+  it("leaves a double click on the handle itself to close the drawer", async () => {
+    await openFailing();
+    press(246, 1);
+
+    doubleClickAt(drawerTop(), 100);
+
+    expect(drawerTop()).toBe(WINDOW - 38);
   });
 });

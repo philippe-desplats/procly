@@ -2,6 +2,8 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,6 +22,10 @@ const CENTER = 200;
 const COLLAPSES = 100;
 /** How far one press of an arrow key moves the edge. */
 const STEP = 24;
+/** How far the handle of the drawer reaches over the center, above its top edge. */
+const HANDLE = 4;
+/** How long the drawer waits before it covers the row just clicked: the time left for a 2nd click, that of macOS. */
+const SECOND_CLICK = 500;
 /**
  * The part of the window an open drawer takes until the developer sizes it: about a third for its header and its
  * output, and the rest for its bar. Measured so that the output keeps the height the right inspector gave it.
@@ -59,6 +65,13 @@ export interface DrawerControl {
   hide: () => void;
   toggle: () => void;
   resize: (height: number) => void;
+  /**
+   * Told of the row the developer picks, before the pick. Once the drawer opens, the list scrolls so that the row stays
+   * in view above it. A row `clicked` that the drawer would cover stays where it is until a 2nd click can no longer come.
+   */
+  keep: (row: Element, clicked: boolean) => void;
+  /** Stops waiting for a 2nd click, which has come. */
+  release: () => void;
 }
 
 /**
@@ -79,7 +92,42 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
   if (next !== openedOn) {
     setOpenedOn(next);
   }
-  const open = chosen ?? next !== null;
+  // A click that waits for its 2nd one holds back the drawer that would open by itself over the row.
+  const [waiting, setWaiting] = useState<{ row: Element } | null>(null);
+  const open = chosen ?? (waiting === null && next !== null);
+  // The row just picked, until the drawer has opened over the list or stayed as it was.
+  const picked = useRef<Element | null>(null);
+
+  const release = useCallback(() => {
+    setWaiting(null);
+  }, []);
+  useEffect(() => {
+    if (waiting === null) {
+      return undefined;
+    }
+    const timer = setTimeout(release, SECOND_CLICK);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [waiting, release]);
+  useLayoutEffect(() => {
+    if (waiting === null && picked.current !== null) {
+      if (open) {
+        picked.current.scrollIntoView({ block: "nearest" });
+      }
+      picked.current = null;
+    }
+  });
+  const keep = useCallback(
+    (row: Element, clicked: boolean) => {
+      if (!open) {
+        picked.current = row;
+        const covered = row.getBoundingClientRect().bottom > window.innerHeight - height - HANDLE;
+        setWaiting(clicked && covered ? { row } : null);
+      }
+    },
+    [open, height],
+  );
 
   const show = useCallback(() => {
     setChosen(true);
@@ -99,8 +147,10 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
       hide,
       toggle: open ? hide : show,
       resize,
+      keep,
+      release,
     }),
-    [open, height, within, show, hide, resize],
+    [open, height, within, show, hide, resize, keep, release],
   );
 }
 

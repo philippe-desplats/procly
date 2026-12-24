@@ -120,6 +120,7 @@ describe("the port pill", () => {
           selection: null,
           select: (target) => picked.push(target),
           pin: () => undefined,
+          keep: () => undefined,
           showMenu: () => undefined,
         }}
       >

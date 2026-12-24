@@ -49,7 +49,7 @@ import { OutputTabs } from "./OutputTabs";
 import { useOutputTabs, type OutputTab } from "./tabs";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
-import { SelectionContext } from "./selectable";
+import { SelectionContext, useRowDoubleClick } from "./selectable";
 import {
   foreignId,
   foreignToShow,
@@ -141,17 +141,6 @@ export function App({
   // The context menu of a row reads the newest answer, which a callback made once would not see.
   const rowMenuOf = useRef<(target: Selection) => void>(() => undefined);
   const tabs = useOutputTabs(snapshot.kind === "status" ? snapshot : null);
-  const control = useMemo(
-    () => ({
-      selection,
-      select: setSelection,
-      pin: tabs.pin,
-      showMenu: (target: Selection) => {
-        rowMenuOf.current(target);
-      },
-    }),
-    [selection, tabs.pin],
-  );
   // Which ends are failures is Rust's to say, the rows and the drawer draw them from this.
   const failures = useMemo(
     () => (snapshot.kind === "status" ? failuresOf(snapshot.needsYou, snapshot.seen) : []),
@@ -267,6 +256,30 @@ export function App({
   const failure = selected === null ? null : failureKeyOf(selected);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
+  const { keep, release: stopWaiting } = drawer;
+  const { pin } = tabs;
+  const control = useMemo(
+    () => ({
+      selection,
+      select: setSelection,
+      // A double click has had its 2 clicks, so the drawer has nothing left to wait for.
+      pin: (target: Selection) => {
+        stopWaiting();
+        pin(target);
+      },
+      keep,
+      showMenu: (target: Selection) => {
+        rowMenuOf.current(target);
+      },
+    }),
+    [selection, pin, keep, stopWaiting],
+  );
+  const pinPicked = useCallback((): void => {
+    if (selection !== null) {
+      pin(selection);
+    }
+  }, [selection, pin]);
+  useRowDoubleClick(pinPicked);
   const settings = view.kind === "settings";
   const checking = view.kind === "doctor";
   const orphans = view.kind === "orphans";
