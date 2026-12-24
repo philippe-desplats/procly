@@ -676,6 +676,30 @@ describe("the Daemon status of the bottom bar", () => {
     expect(bar().querySelector('[data-glyph="healthy"]')).not.toBeNull();
   });
 
+  it("drops the glyph on a failed tick, as on one a stopping Daemon leaves unanswered, until the next Status", async () => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    await within(bar()).findByText("Daemon 0.5.0");
+    const glyph = (): Element | null => bar().querySelector('[data-glyph="healthy"]');
+
+    await tick({
+      at_ms: AT + 2_000,
+      failure: { kind: "no_response", message: "the daemon closed the connection without answering" },
+      needs_you: [],
+      seen: [],
+    });
+
+    // The version and the time of the last Status stay, so their words alone do not say that the Daemon answers.
+    expect(glyph()).toBeNull();
+    expect(within(bar()).getByText("Daemon 0.5.0")).toBeVisible();
+    expect(within(bar()).getByText("Status read at 19:35:00")).toBeVisible();
+
+    await tick({ ...answered(), at_ms: AT + 4_000 });
+
+    expect(glyph()).not.toBeNull();
+    expect(within(bar()).getByText("Status read at 19:35:04")).toBeVisible();
+  });
+
   it("follows the poller: a later Status moves the time it was read", async () => {
     rust(answered());
     render(<App store={createDaemonStore()} />);
