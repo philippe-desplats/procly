@@ -192,7 +192,7 @@ fn a_response_of_another_protocol_version_ends_the_stream_with_its_version() {
 }
 
 #[test]
-fn a_read_deadline_ends_the_stream_of_a_daemon_that_never_answers() {
+fn a_read_deadline_fails_the_read_of_a_daemon_that_never_answers() {
     let (_dir, state) = state();
     // Bound and never accepting: the system takes the connection and the request, nobody reads them.
     let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
@@ -209,6 +209,7 @@ fn a_read_deadline_ends_the_stream_of_a_daemon_that_never_answers() {
     let result = received.recv_timeout(DEADLINE).expect("the client gives up");
 
     let error = result.expect_err("a silent Daemon gives no answer");
+    assert!(error.is_deadline_passed());
     assert!(
         matches!(
             &error,
@@ -218,6 +219,49 @@ fn a_read_deadline_ends_the_stream_of_a_daemon_that_never_answers() {
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_read_that_passed_the_deadline_goes_on_where_it_stopped() {
+    let (_dir, state) = state();
+    let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+    let answer = line(logs("café\n")).into_bytes();
+    // Cut inside the 2 bytes of the accented letter, which a read into a `String` would lose.
+    let cut = answer
+        .iter()
+        .position(|byte| !byte.is_ascii())
+        .expect("the answer holds a character of 2 bytes")
+        + 1;
+    let (go, gone) = mpsc::channel::<()>();
+    let daemon = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("the client connects");
+        BufReader::new(&stream)
+            .read_line(&mut String::new())
+            .expect("the client sends its request");
+        (&stream).write_all(&answer[..cut]).expect("the first half is written");
+        gone.recv().expect("the client has given up once");
+        (&stream).write_all(&answer[cut..]).expect("the second half is written");
+    });
+    let mut responses = connect(&state)
+        .unwrap()
+        .with_read_deadline(Duration::from_millis(100))
+        .unwrap()
+        .send(&wait())
+        .unwrap();
+
+    let first = responses
+        .next()
+        .expect("a silence is told, it is not the end of the stream");
+    go.send(()).expect("the stand-in Daemon waits");
+    daemon.join().unwrap();
+    let second = responses.next().expect("the rest of the answer is read");
+
+    assert!(first.is_err_and(|error| error.is_deadline_passed()));
+    assert!(
+        matches!(&second, Ok(Response::Logs { output, .. }) if output == "café\n"),
+        "{second:?}"
+    );
+    assert!(responses.next().is_none());
 }
 
 #[test]

@@ -3,11 +3,12 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use procly_client::protocol::{DecodeError, PROTOCOL_VERSION, Request, Response};
 use procly_client::state_dir::{StateDir, StateDirError};
-use procly_client::{ClientError, connect};
+use procly_client::{ClientError, Responses, connect};
 use serde::{Serialize, Serializer};
 
 use crate::failure::{self, AppFailureKind, PROTOCOL_MISMATCH, ProtocolMismatch};
@@ -65,6 +66,11 @@ impl CommandError {
     pub(crate) fn is_unreachable(&self) -> bool {
         matches!(self, Self::Client(ClientError::Unreachable { .. }))
     }
+
+    /// Whether the Daemon took the request and had not answered it at the read deadline.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        matches!(self, Self::Client(error) if error.is_deadline_passed())
+    }
 }
 
 impl Serialize for CommandError {
@@ -97,6 +103,8 @@ pub(crate) struct DaemonClient {
     procly: PathBuf,
     /// The read deadline of a `Status`, the one request of the app that has one.
     status_deadline: Duration,
+    /// The `Status` the Daemon has not answered yet, which the next one waits on instead of asking again.
+    unanswered: Arc<Mutex<Option<Responses>>>,
 }
 
 impl DaemonClient {
@@ -106,6 +114,7 @@ impl DaemonClient {
             state,
             procly,
             status_deadline: STATUS_DEADLINE,
+            unanswered: Arc::default(),
         }
     }
 
@@ -145,38 +154,64 @@ impl DaemonClient {
     ///
     /// [`ClientError::Unreachable`] when no Daemon runs, which this never changes by starting one.
     pub(crate) async fn send(&self, request: Request) -> Result<Response, CommandError> {
-        self.exchange(request, None).await
+        let state = self.state.clone();
+        tauri::async_runtime::spawn_blocking(move || connect(&state)?.send(&request)?.answer(|_| {}))
+            .await
+            .map_err(CommandError::Task)?
+            .map_err(CommandError::from)
     }
 
     /// Asks for the status of every Worktree the Daemon knows.
+    ///
+    /// A Daemon that has not answered at the deadline keeps the request, and the next call waits for its answer
+    /// without asking again: each connection given up would stay in the queue of a frozen Daemon, which refuses the
+    /// next one once the queue is full and then reads like a Daemon that does not run.
     ///
     /// # Errors
     ///
     /// As [`DaemonClient::send`], and [`ClientError::Connection`] when the Daemon accepts the connection and says
     /// nothing for [`STATUS_DEADLINE`]: it runs, and does not answer.
     pub(crate) async fn status(&self) -> Result<Response, CommandError> {
-        // With `all` the directory only has to exist, the answer does not depend on it.
-        let request = Request::Status {
-            cwd: PathBuf::from("/"),
-            all: true,
-        };
-        self.exchange(request, Some(self.status_deadline)).await
-    }
-
-    /// One request and its answer. The client is blocking, so it runs on a thread that may block.
-    async fn exchange(&self, request: Request, deadline: Option<Duration>) -> Result<Response, CommandError> {
-        let state = self.state.clone();
+        let (state, deadline) = (self.state.clone(), self.status_deadline);
+        let unanswered = Arc::clone(&self.unanswered);
         tauri::async_runtime::spawn_blocking(move || {
-            let mut connection = connect(&state)?;
-            if let Some(deadline) = deadline {
-                connection = connection.with_read_deadline(deadline)?;
+            let held = unanswered_status(&unanswered).take();
+            if let Some(held) = held {
+                match read_status(held, &unanswered) {
+                    // The Daemon that held the request is gone without answering, another may serve the socket now.
+                    Err(error @ (ClientError::NoResponse | ClientError::Connection { .. }))
+                        if !error.is_deadline_passed() => {}
+                    answer => return answer,
+                }
             }
-            connection.send(&request)?.answer(|_| {})
+            // With `all` the directory only has to exist, the answer does not depend on it.
+            let request = Request::Status {
+                cwd: PathBuf::from("/"),
+                all: true,
+            };
+            let asked = connect(&state)?.with_read_deadline(deadline)?.send(&request)?;
+            read_status(asked, &unanswered)
         })
         .await
         .map_err(CommandError::Task)?
         .map_err(CommandError::from)
     }
+}
+
+/// The slot of the `Status` the Daemon has not answered yet.
+fn unanswered_status(slot: &Mutex<Option<Responses>>) -> MutexGuard<'_, Option<Responses>> {
+    slot.lock()
+        .expect("no thread panics while it holds the unanswered Status")
+}
+
+/// The answer to the `Status` sent on `responses`, which `unanswered` keeps when the deadline passes first. A `Status`
+/// has no progress to tell, so its first response is its answer.
+fn read_status(mut responses: Responses, unanswered: &Mutex<Option<Responses>>) -> Result<Response, ClientError> {
+    let answer = responses.next().unwrap_or(Err(ClientError::NoResponse));
+    if answer.as_ref().is_err_and(ClientError::is_deadline_passed) {
+        *unanswered_status(unanswered) = Some(responses);
+    }
+    answer
 }
 
 impl Source for DaemonClient {
@@ -197,7 +232,7 @@ impl Source for DaemonClient {
 mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::unix::net::UnixListener;
-    use std::sync::{Arc, mpsc};
+    use std::sync::mpsc;
     use std::thread;
 
     use procly_client::protocol::{self, RepositoryStatus, StatusReport, Worktree, WorktreeStatus};
@@ -205,7 +240,7 @@ mod tests {
     use super::*;
     use crate::follow::{self, Follower};
     use crate::glyph::{Glyph, GlyphTracker};
-    use crate::poller::{Answer, Poller, Update, WindowState};
+    use crate::poller::{self, Answer, Poller, Update, WindowState};
 
     /// A state directory of its own, short enough for the socket path limit of macOS.
     fn state() -> (tempfile::TempDir, StateDir) {
@@ -391,18 +426,86 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_daemon_holds_one_connection_of_the_poller_however_many_times_it_asks() {
+        // More than the connections macOS queues on a socket nobody accepts, `kern.ipc.somaxconn`.
+        const TICKS: usize = 150;
+        let (_dir, state) = state();
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let client =
+            DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(Duration::from_millis(10));
+        let (sent, received) = mpsc::channel();
+        thread::spawn(move || {
+            // The paused clock skips the waits between 2 ticks, the deadline of the socket is a real one.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("the runtime of the test starts");
+            let failures = runtime.block_on(async {
+                let (_messages, inbox) = tokio::sync::mpsc::unbounded_channel();
+                let (sender, mut updates) = tokio::sync::watch::channel(None);
+                tokio::spawn(poller::run(client, WindowState::Front, inbox, sender));
+                let mut failures = Vec::new();
+                while failures.len() < TICKS {
+                    updates.changed().await.expect("the poller runs");
+                    let update = updates.borrow_and_update().clone().expect("an answer was published");
+                    failures.push(serde_json::to_value(&update.answer).expect("the answer serializes"));
+                }
+                failures
+            });
+            sent.send(failures).expect("the test waits for the failures");
+        });
+        // Accepts once and never answers: what else the poller opens stays queued, where the end of the test counts it.
+        let _held = listener.accept().expect("the poller connects");
+
+        let failures = received.recv_timeout(PATIENCE).expect("every tick ends");
+        listener.set_nonblocking(true).expect("the listener can stop waiting");
+        let queued = std::iter::from_fn(|| listener.accept().ok()).count();
+
+        assert_eq!(queued, 0, "one connection for {TICKS} ticks");
+        let other = failures.iter().find(|answer| answer["failure"]["kind"] != "connection");
+        assert_eq!(other, None, "a frozen Daemon runs, it only does not answer");
+    }
+
+    #[test]
+    fn a_status_held_on_a_daemon_that_is_gone_is_asked_again_at_once() {
+        let (_dir, state) = state();
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
+        let (go, gone) = mpsc::channel::<()>();
+        let daemon = thread::spawn(move || {
+            let (silent, _) = listener.accept().expect("the app connects");
+            gone.recv().expect("the app has given up once");
+            // Gone without a word, as a Daemon forced to quit, while another one serves the socket.
+            drop(silent);
+            let (stream, _) = listener.accept().expect("the app connects again");
+            BufReader::new(&stream)
+                .read_line(&mut String::new())
+                .expect("the request line is read");
+            (&stream).write_all(answer.as_bytes()).expect("the answer is written");
+        });
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        failed_status(&client);
+        go.send(()).expect("the stand-in Daemon waits");
+
+        let response = tauri::async_runtime::block_on(client.status()).expect("the new Daemon answers");
+
+        assert!(matches!(response, Response::Status(_)));
+        daemon.join().expect("the stand-in Daemon ends");
+    }
+
+    #[test]
     fn the_poller_gets_the_status_again_once_a_silent_daemon_answers() {
         let (_dir, state) = state();
         let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
         let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
+        let (go, resumed) = mpsc::channel::<()>();
         let daemon = thread::spawn(move || {
-            // The first connection is never answered, and stays open while the second one is.
-            let (_silent, _) = listener.accept().expect("the poller connects");
-            let (stream, _) = listener.accept().expect("the poller connects again");
-            let mut request = String::new();
+            let (stream, _) = listener.accept().expect("the poller connects");
             BufReader::new(&stream)
-                .read_line(&mut request)
+                .read_line(&mut String::new())
                 .expect("the request line is read");
+            resumed.recv().expect("the poller has given up once");
             (&stream).write_all(answer.as_bytes()).expect("the answer is written");
         });
         let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
@@ -410,6 +513,7 @@ mod tests {
         let poller = Poller::start(client, WindowState::Front);
         let mut updates = poller.subscribe();
         let first = next_update(&mut updates);
+        go.send(()).expect("the stand-in Daemon waits");
         let second = next_update(&mut updates);
 
         assert!(

@@ -26,6 +26,10 @@ pub(crate) enum WindowState {
 /// How many times the duration of the last `Status` the poller waits before the next one at least.
 const PERFORMANCE_FACTOR: u32 = 4;
 
+/// The longest wait before the poller looks again for the answer of a `Status` that passed its deadline: well under
+/// the 30 s after which the window leaves its last state, so that a single late answer only shows the banner.
+const LONGEST_UNANSWERED_WAIT: Duration = Duration::from_secs(10);
+
 impl WindowState {
     /// The wait between two `Status` while the Daemon answers.
     pub(crate) fn status_interval(self) -> Duration {
@@ -54,7 +58,7 @@ impl WindowState {
     }
 }
 
-/// The wait before the next tick, from the end of the last one.
+/// The wait before the next tick, from the end of the last one, unless that one passed its deadline.
 ///
 /// While the Daemon answers, the interval of the window state, stretched to 4 times the duration of the last
 /// `Status` when that is longer. Without a Daemon, the interval to connect.
@@ -101,7 +105,7 @@ pub(crate) enum Answer {
 pub(crate) trait Source: Send + Sync + 'static {
     /// A bare connect, which tells whether a Daemon accepts connections.
     fn reachable(&self) -> impl Future<Output = bool> + Send;
-    /// One `Status { all: true }`.
+    /// One `Status { all: true }`, or the wait for the answer of the last one when it passed its deadline.
     fn status(&self) -> impl Future<Output = Result<Response, CommandError>> + Send;
 }
 
@@ -123,12 +127,17 @@ struct Schedule {
     /// Whether the last tick found a Daemon. A poller starts by assuming one runs, so that its first tick is a
     /// `Status` and the window learns at once that none does.
     connected: bool,
-    /// How long the last `Status` took.
+    /// How long the last `Status` took, nothing when it passed its deadline, even once its late answer came.
     last_status: Option<Duration>,
+    /// Whether the `Status` of the last tick passed its deadline, so that the next tick waits for its answer.
+    unanswered: bool,
 }
 
 impl Schedule {
     fn delay(&self) -> Duration {
+        if self.unanswered {
+            return self.window.status_interval().min(LONGEST_UNANSWERED_WAIT);
+        }
         next_delay(self.window, self.connected, self.last_status)
     }
 
@@ -160,11 +169,20 @@ impl Schedule {
         }
         let started = Instant::now();
         let answer = source.status().await;
+        // What is read after a missed deadline is the end of that same `Status`, whose duration says nothing of what a
+        // `Status` costs.
+        let late = self.unanswered;
+        self.unanswered = false;
         match &answer {
             Err(error) if error.is_unreachable() => self.connected = false,
+            Err(error) if error.is_unanswered() => {
+                self.connected = true;
+                self.last_status = None;
+                self.unanswered = true;
+            }
             Ok(_) | Err(_) => {
                 self.connected = true;
-                self.last_status = Some(started.elapsed());
+                self.last_status = (!late).then(|| started.elapsed());
             }
         }
         Some(Update::now(match answer {
@@ -275,6 +293,7 @@ pub(crate) async fn run<S: Source>(
         asleep: false,
         connected: true,
         last_status: None,
+        unanswered: false,
     };
     let mut finished = Instant::now();
     let mut due = finished;
@@ -373,7 +392,7 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use procly_client::ClientError;
     use procly_client::protocol::StatusReport;
@@ -392,6 +411,8 @@ mod tests {
         start: Instant,
         up: Arc<AtomicBool>,
         takes: Duration,
+        /// How many of the next `Status` pass their read deadline after `takes` instead of being answered.
+        misses: Arc<AtomicUsize>,
         calls: Arc<Mutex<Vec<Call>>>,
     }
 
@@ -401,8 +422,16 @@ mod tests {
                 start: Instant::now(),
                 up: Arc::new(AtomicBool::new(up)),
                 takes,
+                misses: Arc::default(),
                 calls: Arc::default(),
             }
+        }
+
+        /// A running Daemon that lets the next `count` `Status` pass their deadline of 8 s.
+        fn silent_for(count: usize) -> Self {
+            let daemon = Self::new(true, Duration::from_secs(8));
+            daemon.misses.store(count, Ordering::SeqCst);
+            daemon
         }
 
         fn ms(&self) -> u64 {
@@ -440,6 +469,15 @@ mod tests {
         async fn status(&self) -> Result<Response, CommandError> {
             self.record(Call::Status(self.ms()));
             sleep(self.takes).await;
+            let missed = self
+                .misses
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
+            if missed.is_ok() {
+                return Err(CommandError::Client(ClientError::Connection {
+                    path: PathBuf::from("/p/state/procly.sock"),
+                    source: io::Error::from(io::ErrorKind::WouldBlock),
+                }));
+            }
             if self.up.load(Ordering::SeqCst) {
                 Ok(Response::Status(StatusReport {
                     repositories: Vec::new(),
@@ -520,6 +558,36 @@ mod tests {
 
         // The first ends at 1.5 s, the next waits 6 s from there.
         assert_eq!(rig.daemon.statuses(), [0, 7_500]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_that_passed_its_deadline_does_not_stretch_the_wait_before_the_next_one() {
+        let rig = start(WindowState::Front, Fake::silent_for(2));
+
+        pass(25_000).await;
+
+        // Each one ends at its 8 s deadline, the next comes 2 s later and not 32 s.
+        assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_window_looks_for_a_late_answer_10_seconds_later_and_not_30() {
+        let rig = start(WindowState::Closed, Fake::silent_for(1));
+
+        pass(25_000).await;
+
+        assert_eq!(rig.daemon.statuses(), [0, 18_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_does_not_stretch_the_wait_either_and_the_next_status_does() {
+        let rig = start(WindowState::Front, Fake::silent_for(1));
+
+        pass(65_000).await;
+
+        // Missed at 8 s, answered late at 18 s, then 2 s later a Status of its own, which takes 8 s and is waited
+        // for 32 s.
+        assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000, 60_000]);
     }
 
     #[tokio::test(start_paused = true)]
