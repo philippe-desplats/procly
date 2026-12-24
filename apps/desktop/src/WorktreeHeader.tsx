@@ -33,9 +33,8 @@ function OpenButton({ label, keys, onOpen }: { label: string; keys: string; onOp
 
 /**
  * The title line of a Worktree: its folder as the name, its branch, its path and its slug under it, then the actions
- * on it, and at the end what every title line says about the answer it shows. The label by branch stays in the sidebar,
- * where the spec states it, so the title is what tells the folders apart. A Removed Worktree has no folder to open and
- * nothing to release from, so it offers its Orphans instead.
+ * on it, and at the end what every title line says about the answer it shows. The folder names the Worktree here as in
+ * the sidebar. A Removed Worktree has no folder to open and nothing to release from, so it offers its Orphans instead.
  */
 export function WorktreeHeader({
   worktree,

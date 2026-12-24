@@ -626,7 +626,7 @@ describe("the Worktree screen", () => {
     const texts = written();
 
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web fix/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "Services" });
     fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
@@ -853,7 +853,7 @@ describe("the screens on the recorded answer", () => {
       .map((item) => tileParts(item).name);
 
   it("draws the main Worktree as tiles in their sections, then its Checks", async () => {
-    const center = await open(/^main\s*Main worktree/);
+    const center = await open(/^web, Main worktree/);
     await within(center).findByRole("heading", { level: 2, name: "web" });
 
     expect(named(center, "Foreign processes")).toEqual(["node server.js"]);
@@ -1077,13 +1077,11 @@ describe("the header of the Worktree screen", () => {
     clearMocks();
   });
 
-  /** Opens the Worktree the scene holds, which the sidebar names after its branch. */
+  /** Opens the Worktree the scene holds, on the branch given, which the sidebar names after its folder. */
   async function open(branch = "feature/login", main = false): Promise<HTMLElement> {
     app({ open_worktree: () => undefined, reveal_worktree: () => undefined }, onBranch(branch, main));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: new RegExp(`^${branch.replace("/", "\\/")}`) }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "Services" });
     return center;
@@ -1189,7 +1187,7 @@ describe("the header of the Worktree screen", () => {
   it("holds Open in Editor and Open in Terminal, which open the Worktree by its path as the drawer did", async () => {
     const calls = app({ open_worktree: () => undefined }, onBranch("feature/login"));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const header = (
       await within(screen.getByRole("main")).findByRole("heading", { level: 2, name: "web-fix" })
     ).closest("header");
@@ -1209,7 +1207,7 @@ describe("the header of the Worktree screen", () => {
   it("holds them alone: the drawer repeats none, and the menus reveal the Worktree in the Finder", async () => {
     app({}, onBranch("feature/login"));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { name: "Services" });
 
@@ -1228,7 +1226,7 @@ describe("the header of the Worktree screen", () => {
       onBranch("feature/login"),
     );
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const header = (
       await within(screen.getByRole("main")).findByRole("heading", { level: 2, name: "web-fix" })
     ).closest("header");
@@ -1244,7 +1242,7 @@ describe("the header of the Worktree screen", () => {
   it("opens its release sheet under the folder the title line names it by, not under its branch", async () => {
     app({ preview_release: () => new Promise<void>(() => undefined) }, onBranch("feature/login"));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^feature\/login/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     const center = screen.getByRole("main");
     await within(center).findByRole("heading", { level: 2, name: "web-fix" });
 

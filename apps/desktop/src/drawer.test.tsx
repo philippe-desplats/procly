@@ -267,7 +267,7 @@ describe("the Output drawer", () => {
     rust(answered());
     await openWorktree();
 
-    fireEvent.click(screen.getByRole("button", { name: "web-idle" }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-idle/ }));
 
     expect(await screen.findByText("Nothing runs in this Worktree.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
@@ -342,7 +342,7 @@ describe("the menu bar while the Output drawer is collapsed", () => {
     await choose("open-in-terminal");
     expect(await screen.findByText("cannot open /p/work/acme/web-fix")).toHaveAttribute("role", "alert");
 
-    fireEvent.click(screen.getByRole("button", { name: "web-idle" }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-idle/ }));
     await screen.findByText("Nothing runs in this Worktree.");
     expect(screen.queryByText("cannot open /p/work/acme/web-fix")).toBeNull();
   });

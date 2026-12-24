@@ -63,7 +63,7 @@ async function foreignTile(ports: number[], screenOf: "Overview" | "Worktree"): 
   });
   render(<App store={createDaemonStore()} />);
   if (screenOf === "Worktree") {
-    const [entry] = await screen.findAllByRole("button", { name: /^main\s*Main worktree/ });
+    const [entry] = await screen.findAllByRole("button", { name: /^web, Main worktree/ });
     fireEvent.click(entry as HTMLElement);
   }
   const name = await within(screen.getByRole("main")).findByText("node server.js", {

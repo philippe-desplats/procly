@@ -75,7 +75,7 @@ async function open(): Promise<HTMLElement> {
 
 async function openWorktree(): Promise<HTMLElement> {
   const center = await open();
-  const [entry] = screen.getAllByRole("button", { name: /^main\s*Main worktree/ });
+  const [entry] = screen.getAllByRole("button", { name: /^web, Main worktree/ });
   fireEvent.click(entry as HTMLElement);
   await within(center).findByRole("heading", { name: "web", level: 2 });
   return center;
