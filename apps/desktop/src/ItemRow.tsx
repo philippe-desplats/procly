@@ -22,6 +22,8 @@ export function ItemRow({
   whereTitle,
   moment,
   ports = [],
+  className,
+  actions,
   children,
 }: {
   target: Selection;
@@ -41,6 +43,10 @@ export function ItemRow({
   /** When the item started, already worded. */
   moment?: string;
   ports?: number[];
+  /** What tells a kind of row from the others, such as a line of Needs you. */
+  className?: string;
+  /** The buttons that act on the item without picking it, after its ports. */
+  actions?: ReactNode;
   /** What else the row says at its end, before the time: a Job id, the mark of a Seen failure. */
   children?: ReactNode;
 }) {
@@ -49,10 +55,14 @@ export function ItemRow({
       target={target}
       seen={seen}
       wide={where !== undefined}
+      className={className}
       trail={
-        <span className="item-ports">
-          <PortPills ports={ports} />
-        </span>
+        <>
+          <span className="item-ports">
+            <PortPills ports={ports} />
+          </span>
+          {actions === undefined ? null : <span className="needs-actions">{actions}</span>}
+        </>
       }
     >
       <StateGlyph tone={state.tone} glyph={state.glyph} />

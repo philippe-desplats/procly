@@ -21,6 +21,19 @@ export function partsOf(item: HTMLElement): RowParts {
   };
 }
 
+/** What a tile of the center says, read from its parts. */
+export function tileParts(tile: HTMLElement) {
+  const text = (part: string): string => tile.querySelector(part)?.textContent ?? "";
+  return {
+    glyph: tile.querySelector("svg")?.getAttribute("data-glyph"),
+    name: text(".tile-name"),
+    kind: text(".tile-kind"),
+    meta: text(".tile-meta"),
+    fact: text(".tile-fact"),
+    ports: [...tile.querySelectorAll(".port")].map((port) => port.textContent),
+  };
+}
+
 /**
  * A matcher for the Daemon line of the sidebar by its whole text. The line holds its words and its time in two elements
  * so that a narrow sidebar cuts the words and never the time, so no single text node carries it.

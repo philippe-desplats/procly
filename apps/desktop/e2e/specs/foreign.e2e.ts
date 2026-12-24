@@ -8,7 +8,7 @@ import { DRAWER, openingDrawer, pick, press, showingText, textOf } from "../wind
 /** The section of Needs you on the Overview. */
 const NEEDS_YOU = 'section[aria-label="Needs you"]';
 
-/** A row of Needs you on the Overview, which picks its item for the drawer. */
+/** A line of Needs you on the Overview, which picks its item for the drawer. */
 const NEEDS_YOU_ROW = `${NEEDS_YOU} li.item button.item-select`;
 
 describe("a Foreign process selected in its Worktree", () => {
@@ -36,7 +36,7 @@ describe("a Foreign process selected in its Worktree", () => {
 
     // The Overview pins the Foreign process in Needs you, with the port it listens on drawn as a pill. Each try asks
     // the poller for a tick, since the Daemon reports the process only once it listens.
-    // The pill is a button of its own beside the row, so the port is read in the whole section and the row is picked by
+    // The pill is a button of its own beside the line, so the port is read in the whole section and the line is picked by
     // the pid it names.
     await browser.waitUntil(
       async () => {

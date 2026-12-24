@@ -9,9 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { BrandMark } from "./BrandMark";
 import { rowMenu, useContextMenu, worktreeMenu } from "./context-menu";
-import { CopyBox } from "./CopyBox";
 import { DaemonStateScreen, isBlocking, type BlockingSnapshot } from "./DaemonScreens";
 import {
   failureMessage,
@@ -31,7 +29,6 @@ import {
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
 import { GlyphMark } from "./Glyph";
-import { ItemRow } from "./ItemRow";
 import { basename, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
 import { MENU_CHOICE, menuContext, useMenuContext, useTextSelected } from "./menu";
 import {
@@ -48,7 +45,7 @@ import { OrphansScreen } from "./OrphansScreen";
 import { endedIn, type Ended } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
-import { foreignId, foreignToShow, resolve, selectedKey, type Selection } from "./selection";
+import { foreignToShow, resolve, selectedKey, type Selection } from "./selection";
 import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
 import { SettingsScreen } from "./SettingsScreen";
@@ -57,12 +54,13 @@ import { OPEN_FAILURE, OPEN_SETTINGS, openWorktree, revealWorktree, type Place }
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { MenuChoice } from "./protocol/MenuChoice";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
-import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
-import { ContainerRow, foreignDetail, RemovedMark, ServiceRow, worktreeWhere } from "./Rows";
-import { foreignWord, jobEndWord, runs, serviceEndWord } from "./state";
-import { TitleBar } from "./TitleBar";
+import type { LineActs } from "./NeedsYou";
+import { Overview, overviewIsEmpty } from "./Overview";
+import { RemovedMark } from "./Rows";
+import { runs } from "./state";
 import { formatMoment } from "./time";
+import { ToastProvider } from "./Toast";
 import { useOpening } from "./useOpening";
 import { OutsideRepositoriesScreen, worktreeIsEmpty, WorktreeScreen } from "./WorktreeScreen";
 
@@ -79,19 +77,25 @@ type View =
   | { kind: "doctor" }
   | { kind: "settings"; focusEditor: boolean };
 
-/**
- * `doctor` is the store of the checks and `orphans` the one of the last dry run of `Gc`, a window makes its own unless a
- * test hands it one.
- */
-export function App({
-  store,
-  doctor: given,
-  orphans: givenOrphans,
-}: {
+interface AppProps {
   store: DaemonStore;
   doctor?: DoctorStore;
   orphans?: OrphanScanStore;
-}) {
+}
+
+/**
+ * The window, under the toast that says what was copied. `doctor` is the store of the checks and `orphans` the one of
+ * the last dry run of `Gc`, a window makes its own unless a test hands it one.
+ */
+export function App(props: AppProps) {
+  return (
+    <ToastProvider>
+      <Window {...props} />
+    </ToastProvider>
+  );
+}
+
+function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -140,7 +144,7 @@ export function App({
     }),
     [selection],
   );
-  // Which ends are failures is Rust's to say, the rows and the drawer draw them from this.
+  // Which ends are failures is Rust's to say, the rows, the tiles and the drawer draw them from this.
   const failures = useMemo(
     () => (snapshot.kind === "status" ? failuresOf(snapshot.needsYou, snapshot.seen) : []),
     [snapshot],
@@ -353,7 +357,8 @@ export function App({
   const outside = view.kind === "outside";
   // The Output drawer sits under the screens that list items to pick. Settings, the Orphans and the checks list none,
   // nor do the Overview of a Daemon that knows nothing and a Worktree where nothing runs, as the mockup draws them.
-  const emptyOverview = current === null && !outside && overviewIsEmpty(needsYou, worktrees);
+  const outsideJobs = snapshot.kind === "status" ? snapshot.report.jobs_outside_repositories : [];
+  const emptyOverview = current === null && !outside && overviewIsEmpty(needsYou, worktrees, outsideJobs);
   const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
   const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
 
@@ -563,6 +568,13 @@ export function App({
                       }
                       onRelease={release}
                       onNeedEditor={needEditor}
+                      onShowOutput={(target) => {
+                        setSelection(target);
+                        drawer.show();
+                      }}
+                      onMarkSeen={onMarkSeen}
+                      onMarkUnseen={onMarkUnseen}
+                      onChanged={refresh}
                     />
                   )}
                 </>
@@ -854,6 +866,7 @@ function Center({
   banner,
   onRelease,
   onNeedEditor,
+  ...acts
 }: {
   snapshot: Exclude<DaemonSnapshot, BlockingSnapshot>;
   current: WorktreeStatus | null;
@@ -864,19 +877,20 @@ function Center({
   banner: ReactNode;
   onRelease: (worktree: WorktreeStatus) => void;
   onNeedEditor: () => void;
-}) {
+} & LineActs) {
   switch (snapshot.kind) {
     case "loading":
       return <p className="caption">Reading the Daemon…</p>;
     case "status":
       return current === null ? (
         <Overview
-          repositories={snapshot.report.repositories}
+          report={snapshot.report}
           at={snapshot.at}
           needsYou={snapshot.needsYou}
           seen={snapshot.seen}
           controls={controls}
           banner={banner}
+          {...acts}
         />
       ) : (
         <WorktreeScreen
@@ -893,219 +907,6 @@ function Center({
     default: {
       const unhandled: never = snapshot;
       throw new Error(`unhandled snapshot: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
-/** Whether the Overview has nothing to list: no line of Needs you, and no Service or Isolated Compose service anywhere. */
-export function overviewIsEmpty(needsYou: NeedsYou[], worktrees: WorktreeStatus[]): boolean {
-  return (
-    needsYou.length === 0 &&
-    worktrees.every((worktree) => worktree.services.length === 0 && (worktree.containers ?? []).length === 0)
-  );
-}
-
-/** Whether a line of Needs you is this very Service, which is then listed there and not again among the Services. */
-function pinnedIn(needsYou: NeedsYou[], worktree: WorktreeStatus, service: ServiceStatus): boolean {
-  return needsYou.some(
-    (line) =>
-      line.kind === "service" &&
-      line.worktree === worktree.path &&
-      line.service === service.service &&
-      line.started_at === service.started_at,
-  );
-}
-
-/**
- * The title line with when the answer was read, then "Needs you" pinned on top, then the Services of every Worktree in
- * one list, each with the Worktree it runs in and its port, except those Needs you already holds: its Process services
- * and Groups, then its Isolated Compose services. `at` is when the answer was read, the day the times are compared
- * with. When nothing runs and nothing needs the developer, the Overview says how to have the agents start something.
- */
-function Overview({
-  repositories,
-  at,
-  needsYou,
-  seen,
-  controls,
-  banner,
-}: {
-  repositories: RepositoryStatus[];
-  at: number;
-  needsYou: NeedsYou[];
-  seen: FailureKey[];
-  controls: ReactNode;
-  banner: ReactNode;
-}) {
-  const worktrees = repositories.flatMap((repository) => repository.worktrees);
-  const rows = worktrees.flatMap((worktree) => [
-    ...worktree.services
-      .filter((service) => !pinnedIn(needsYou, worktree, service))
-      .map((service) => (
-        <ServiceRow
-          key={`${worktree.path}:${service.service}`}
-          service={service}
-          worktreePath={worktree.path}
-          worktree={worktree}
-          at={at}
-          seen={seen}
-        />
-      )),
-    ...(worktree.containers ?? []).map((container) => (
-      <ContainerRow
-        key={`${worktree.path}:${container.service}`}
-        container={container}
-        worktreePath={worktree.path}
-        worktree={worktree}
-      />
-    )),
-  ]);
-  const nothingRuns = overviewIsEmpty(needsYou, worktrees);
-  return (
-    <section aria-label="Overview">
-      <TitleBar title="Overview">{controls}</TitleBar>
-      {banner}
-      {nothingRuns ? (
-        <NothingRunsYet />
-      ) : (
-        <>
-          <NeedsYouSection lines={needsYou} worktrees={worktrees} />
-          {rows.length === 0 ? null : (
-            <div className="services">
-              <h3 className="subtitle">
-                <span className="row-name">Services</span>{" "}
-                <span className="caption">every Worktree, without those above</span>
-              </h3>
-              <ul className="list">{rows}</ul>
-            </div>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
-/** The Overview of a Daemon that knows no Service: what appears here, and the command that steers the agents to Procly. */
-function NothingRunsYet() {
-  return (
-    <div className="state-column overview-empty">
-      <BrandMark />
-      <h3 className="title">Nothing is running yet</h3>
-      <p className="muted">
-        Your coding agents start Services and Jobs through Procly, and they appear here. To steer them to
-        Procly, install the Guard and the Rules block in a Repository.
-      </p>
-      <CopyBox text="procly agent install" />
-    </div>
-  );
-}
-
-/** What the developer has to look at, pinned on top of the Overview: nothing is drawn when nothing needs them. */
-function NeedsYouSection({ lines, worktrees }: { lines: NeedsYou[]; worktrees: WorktreeStatus[] }) {
-  if (lines.length === 0) {
-    return null;
-  }
-  return (
-    <section aria-label="Needs you" className="needs-you">
-      <h3 className="subtitle">
-        <span className="row-name">Needs you</span>
-      </h3>
-      <ul className="list">
-        {lines.map((line) => (
-          <NeedsYouLine key={lineKey(line)} line={line} worktrees={worktrees} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function lineKey(line: NeedsYou): string {
-  switch (line.kind) {
-    case "service":
-      return `service:${line.worktree}:${line.service}:${line.started_at}`;
-    case "job":
-      return `job:${line.id}`;
-    case "foreign":
-      return `foreign:${line.worktree}:${foreignId(line.process)}`;
-    default: {
-      const unhandled: never = line;
-      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
-/** The item a line of Needs you picks for the drawer. */
-function targetOfLine(line: NeedsYou): Selection {
-  switch (line.kind) {
-    case "service":
-      return { kind: "service", worktree: line.worktree, service: line.service };
-    case "job":
-      return { kind: "job", id: line.id };
-    case "foreign":
-      return { kind: "foreign", worktree: line.worktree, process: foreignId(line.process) };
-    default: {
-      const unhandled: never = line;
-      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
-    }
-  }
-}
-
-/**
- * A failure is picked like any row, and the drawer holds its Mark as Seen. A Foreign process is picked too, and the
- * drawer gives the command to stop it. A line that is Seen leaves Needs you, so a line here is never dimmed.
- */
-function NeedsYouLine({ line, worktrees }: { line: NeedsYou; worktrees: WorktreeStatus[] }) {
-  const target = targetOfLine(line);
-  const whereOf = (path: string): { where: ReactNode; whereTitle: string } => {
-    const worktree = worktrees.find((candidate) => candidate.path === path);
-    return worktree === undefined ? { where: basename(path), whereTitle: path } : worktreeWhere(worktree);
-  };
-  switch (line.kind) {
-    case "service": {
-      const worktree = worktrees.find((candidate) => candidate.path === line.worktree);
-      const port = worktree?.services.find((service) => service.service === line.service)?.port ?? null;
-      return (
-        <ItemRow
-          target={target}
-          seen={false}
-          // A line of "Needs you" that is not a Foreign process is a failure: Rust put it there.
-          state={serviceEndWord(line.end, true)}
-          name={line.service}
-          {...whereOf(line.worktree)}
-          ports={port === null ? [] : [port]}
-        />
-      );
-    }
-    case "job":
-      return (
-        <ItemRow
-          target={target}
-          seen={false}
-          state={jobEndWord(line.end, true)}
-          name={line.command}
-          mono
-          {...(line.worktree === null ? { where: "outside Repositories" } : whereOf(line.worktree))}
-        >
-          <span className="caption mono">{line.id}</span>
-        </ItemRow>
-      );
-    case "foreign":
-      return (
-        <ItemRow
-          target={target}
-          seen={false}
-          state={foreignWord()}
-          name={line.process.kind === "process" ? line.process.command : line.process.name}
-          mono
-          detail={foreignDetail(line.process)}
-          detailWhole={line.process.kind === "process"}
-          {...whereOf(line.worktree)}
-          ports={line.process.ports}
-        />
-      );
-    default: {
-      const unhandled: never = line;
-      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
     }
   }
 }
