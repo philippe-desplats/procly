@@ -43,20 +43,23 @@ function matchOf(query: string, label: string): Match | null {
 export interface Ranked<Entry> {
   entry: Entry;
   letters: number[];
-  /** Whether too few characters are typed for this destructive entry, which Enter must then not reach by itself. */
+  /** Whether what is typed does not ask for this destructive entry, which Enter must then not reach by itself. */
   held: boolean;
 }
 
 /**
- * The entries that answer `query`, best first. While fewer than 4 characters are typed, a destructive entry is `held`
- * and comes after every other. It is listed even when nothing else answers.
+ * The entries that answer `query`, best first. A destructive entry is `held` and comes after every other while fewer
+ * than 4 characters are typed, and whenever its label does not hold them side by side. It is listed even when nothing
+ * else answers.
  */
 export function rank<Entry extends { label: string; destructive?: boolean }>(
   query: string,
   entries: Entry[],
 ): Ranked<Entry>[] {
-  const held = query.replaceAll(/\s+/g, "").length < HELD_BACK;
-  const back = (entry: Entry): number => (held && entry.destructive === true ? 1 : 0);
+  const short = query.replaceAll(/\s+/g, "").length < HELD_BACK;
+  const typed = query.toLowerCase().trim();
+  const back = (entry: Entry): number =>
+    entry.destructive === true && (short || !entry.label.toLowerCase().includes(typed)) ? 1 : 0;
   return entries
     .flatMap((entry) => {
       const match = matchOf(query, entry.label);

@@ -51,6 +51,11 @@ export function worktreeName(repositories: RepositoryStatus[], path: string): st
   return `${folder} (${shared ? path : found.repository})`;
 }
 
+/** What names the directory at a path: the name of the Worktree there, or the path when it is none. */
+export function worktreeNamer(repositories: RepositoryStatus[]): (path: string) => string {
+  return (path) => worktreeName(repositories, path) ?? path;
+}
+
 /** "3 need you", "1 needs you": how many lines of Needs you there are, as the sidebar and the Actions panel say it. */
 export function needsYouCount(count: number): string {
   return `${count} ${count === 1 ? "needs" : "need"} you`;

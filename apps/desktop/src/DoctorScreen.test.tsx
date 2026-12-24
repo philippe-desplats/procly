@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type Failure, type Update } from "./daemon";
 import { REFRESH_REQUESTED, checksWithoutDaemon, type DoctorDocument } from "./doctor";
+import { MENU_CHOICE } from "./menu";
 import machine from "./fixtures/doctor.json";
 import leasedEnvDoctor from "./fixtures/doctor-leased-env.json";
 import leasedSecondaryDoctor from "./fixtures/doctor-leased-secondary.json";
@@ -283,6 +284,21 @@ describe("the Doctor screen", () => {
       "portless alias --remove acme.api",
       "procly unit install",
     ]);
+  });
+
+  it("highlights what Enter does in the Actions panel, first", async () => {
+    rust(answered(), () => MACHINE);
+    const written = clipboard();
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByRole("group", { name: "Prompt for your agent" });
+
+    await act(() => emit(MENU_CHOICE, "actions"));
+
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Copy the prompt");
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(written).toEqual([MACHINE.prompt]);
+    expect(screen.getByRole("region", { name: "Doctor" })).toBeInTheDocument();
   });
 
   it("shows the prompt to hand to the developer's own agent, and copies it whole", async () => {

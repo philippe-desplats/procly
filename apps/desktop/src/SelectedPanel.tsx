@@ -139,8 +139,11 @@ function namingOf(selected: Followed, nameOf: (path: string) => string): Naming 
   }
 }
 
-/** The directory the selection runs in, which the bottom bar names: its Worktree, else the directory of the Job. */
-function placeOf(selected: Followed): string {
+/**
+ * The directory the selection runs in, which the bottom bar and the Actions panel name: its Worktree, else the
+ * directory of the Job.
+ */
+export function placeOf(selected: Selected): string {
   // Only a Job runs outside any Repository.
   if (selected.kind === "job") {
     return selected.worktree === null ? selected.job.cwd : selected.worktree.path;

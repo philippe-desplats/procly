@@ -1,4 +1,13 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type { PanelAction, PanelSection } from "./panel-actions";
 import { rank, type Ranked } from "./rank";
@@ -37,10 +46,32 @@ function marked(label: string, letters: number[]): ReactNode {
   return [...label].map((letter, at) => (letters.includes(at) ? <b key={at}>{letter}</b> : letter));
 }
 
+/** The stretches of text selected in the page, none for a caret or a selection inside a field. */
+function selectedText(): Range[] {
+  const selection = document.getSelection();
+  return Array.from({ length: selection?.rangeCount ?? 0 }, (_, at) =>
+    selection!.getRangeAt(at).cloneRange(),
+  );
+}
+
+/** Selects `ranges` again. */
+function selectAgain(ranges: Range[]): void {
+  const selection = document.getSelection();
+  if (ranges.length === 0 || selection === null) {
+    return;
+  }
+  selection.removeAllRanges();
+  for (const range of ranges) {
+    selection.addRange(range);
+  }
+}
+
 /**
  * The one Actions panel of the window, anchored at its bottom right. The field takes the focus and keeps it: typing
  * ranks the entries, the arrows move the highlight, Enter runs the highlighted entry and Escape closes. Closed with the
- * keyboard, or by what an entry ran, it gives the focus back to what had it. `onClose` takes it off the screen.
+ * keyboard, or by what an entry ran, it gives the focus back to what had it, and the text selected in the page, which
+ * the field had taken. It gives both back before the entry runs, so that a sheet the entry opens knows where the focus
+ * returns. `onClose` takes it off the screen.
  * `barActs` says whether the bottom bar names what Enter does: while it names nothing, Enter after ⌘K does nothing
  * either, until the developer moves onto an entry or types.
  */
@@ -59,6 +90,8 @@ export function ActionsPanel({
   const dialog = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [previous] = useState(() => document.activeElement);
+  // Read before the field takes the focus, so that `⌘C` copies it again afterwards.
+  const [text] = useState(selectedText);
   const givesBack = useRef(true);
   const id = useId();
 
@@ -74,14 +107,24 @@ export function ActionsPanel({
   const active = found === -1 ? (waits ? -1 : 0) : found;
   const idOf = (index: number): string => `${id}entry-${String(index)}`;
 
+  // Once: before an entry runs, else when the panel goes, unless a press outside left the focus where it put it.
+  const giveBack = useCallback(() => {
+    if (!givesBack.current) {
+      return;
+    }
+    givesBack.current = false;
+    if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) {
+      previous.focus();
+    } else {
+      field.current?.blur();
+    }
+    selectAgain(text);
+  }, [previous, text]);
   useLayoutEffect(() => {
+    givesBack.current = true;
     field.current?.focus();
-    return () => {
-      if (givesBack.current && previous instanceof HTMLElement && previous.isConnected) {
-        previous.focus();
-      }
-    };
-  }, [previous]);
+    return giveBack;
+  }, [giveBack]);
 
   // A press outside closes the panel and leaves the focus where the press put it.
   const pressed = useEffectEvent((event: MouseEvent) => {
@@ -107,6 +150,7 @@ export function ActionsPanel({
   }, [id, active]);
 
   function run(entry: PanelAction): void {
+    giveBack();
     onClose();
     entry.run();
   }

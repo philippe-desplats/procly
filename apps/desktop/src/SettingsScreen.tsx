@@ -262,9 +262,10 @@ function Row({
             {help}
           </p>
         )}
-        {extra}
       </div>
       {children}
+      {/* After the control, which Tab then reaches first, and on a line of its own under the text. */}
+      {extra === undefined ? null : <div className="settings-extra">{extra}</div>}
     </div>
   );
 }

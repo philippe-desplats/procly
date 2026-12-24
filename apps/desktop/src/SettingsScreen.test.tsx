@@ -539,6 +539,9 @@ describe("the Notifications section of Settings", () => {
 
     const open = await screen.findByRole("button", { name: "Open notification settings" });
     expect(open.querySelector(".fact-icon")).toHaveAttribute("data-icon", "external");
+    // Tab follows the document: the switch of the row comes before what is under its text.
+    const notify = screen.getByRole("switch", { name: "Notify on failure" });
+    expect(notify.compareDocumentPosition(open)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.click(open);
 
     await waitFor(() => {

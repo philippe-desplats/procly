@@ -751,6 +751,34 @@ describe("a Daemon of another protocol version", () => {
     expect(commands).toEqual(["last_update"]);
   });
 
+  it("gives the focus back to the button that opened the sheet", async () => {
+    rust(failed(mismatch(21)));
+    render(<App store={createDaemonStore()} />);
+    const opener = await screen.findByRole("button", { name: "Restart the Daemon…" });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+
+    expect(opener).toHaveFocus();
+  });
+
+  it("gives the focus to Cancel when the restart fails", async () => {
+    rust(failed(mismatch(21)), {
+      restart_daemon: () => Promise.reject({ kind: "unreachable", message: "no Daemon answers" }),
+    });
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Restart the Daemon…" }));
+    const sheet = await screen.findByRole("dialog");
+
+    await act(async () => {
+      fireEvent.click(within(sheet).getByRole("button", { name: "Restart the Daemon" }));
+    });
+
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("no Daemon answers");
+    expect(within(sheet).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
   it("restarts the Daemon once confirmed, and recovers on the answer that follows", async () => {
     const commands = rust(failed(mismatch(21)), { restart_daemon: () => undefined });
     render(<App store={createDaemonStore()} />);

@@ -393,7 +393,7 @@ describe("typing in the Actions panel", () => {
   it("highlights it as any other from 4 characters on", async () => {
     await openOn("web");
 
-    type("lwkt");
+    type("work");
 
     expect(highlighted()).toBe("Release Worktree…");
   });
@@ -687,6 +687,91 @@ const composeWithoutPort = altered((worktrees) => {
 
 /** What no entry of the panel may send by itself. */
 const ACTS = ["restart_service", "stop_service"];
+
+describe("the Actions panel over what is on screen", () => {
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+  });
+
+  const type = (typed: string): void => {
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: typed } });
+  };
+
+  it("names the Worktree of an item on an entry found by typing, as the bar does", async () => {
+    rust();
+    await open();
+    pick("web-fix", "api");
+    await choose("actions");
+
+    type("restart");
+
+    expect(reads(within(panel()).getByRole("option", { selected: true }))).toBe("Restartapi · web-fix");
+  });
+
+  it("tells apart 2 Worktrees of one folder name on the entries of an item, as the bar does", async () => {
+    const twinned = structuredClone(scene) as Extract<Response, { response: "status" }>;
+    twinned.repositories.push({
+      git_common_dir: "/p/work/globex/.git",
+      worktrees: [
+        {
+          path: "/p/work/globex/web-fix",
+          slug: "web_fix",
+          main: false,
+          branch: "web-fix",
+          listed: true,
+          services: [],
+          jobs: [],
+        },
+      ],
+    });
+    rust(twinned);
+    await open();
+    pick("web-fix", "api");
+    await choose("actions");
+
+    // The Repository of the picked one, named after the directory that holds its `.git`, tells them apart.
+    expect(Object.keys(sections())[0]).toBe("api in web-fix (web)");
+    type("restart");
+    expect(reads(within(panel()).getByRole("option", { selected: true }))).toBe("Restartapi · web-fix (web)");
+  });
+
+  it("never highlights Release Worktree for letters it only holds apart", async () => {
+    const calls = rust();
+    await open();
+    pick("web-fix", "node server.js");
+    await choose("actions");
+
+    type("rest");
+
+    expect(within(panel()).getByRole("option", { name: "Release Worktree…Worktree" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(calls.map((call) => call.command)).not.toContain("preview_release");
+
+    type("release w");
+    expect(reads(within(panel()).getByRole("option", { selected: true }))).toBe("Release Worktree…Worktree");
+  });
+
+  it("gives the text selected in the page back once it closes", async () => {
+    rust();
+    await open();
+    const heading = screen.getByRole("heading", { name: "Overview" });
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    await choose("actions");
+    // What the focus of the field does in a webview, and jsdom does not.
+    document.getSelection()?.removeAllRanges();
+
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+
+    expect(document.getSelection()?.toString()).toBe("Overview");
+  });
+});
 
 describe("Enter after ⌘K while the bar names nothing", () => {
   afterEach(() => {

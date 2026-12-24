@@ -734,6 +734,20 @@ describe("the arrow keys on the tiles", () => {
     expect(fireEvent.keyDown(first, { key: "Tab" })).toBe(true);
   });
 
+  it("go on from a line of Needs you to the tiles, and back up to it", async () => {
+    const pane = await overview(answered(tiles, { needsYou: [FOREIGN] }));
+    laidOut(pane);
+    const line = pane.querySelector<HTMLElement>(".needs-line .item-select") as HTMLElement;
+    line.getBoundingClientRect = () => new DOMRect(0, -100, 620, 20);
+    line.focus();
+
+    fireEvent.keyDown(line, { key: "ArrowDown" });
+
+    expect(document.activeElement).toHaveClass("tile-select");
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(line);
+  });
+
   it("does not move from a port pill, which is not a tile", async () => {
     const pane = await overview();
     laidOut(pane);

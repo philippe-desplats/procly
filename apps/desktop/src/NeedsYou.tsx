@@ -10,6 +10,7 @@ import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { foreignDetail, foreignName, worktreeWhere } from "./Rows";
 import { foreignId, targetOfLine, type Selection } from "./selection";
+import { useMaySend } from "./daemon-gate";
 import { useServiceAction } from "./ServiceActions";
 import { restartService } from "./services";
 import { foreignWord, jobEndWord, serviceEndWord } from "./state";
@@ -278,6 +279,7 @@ function Actions({
   seen: boolean;
 } & LineActs) {
   const { busy, error, run } = useServiceAction(onChanged);
+  const maySend = useMaySend();
   const key = failureKey(line);
   const mark = seen ? "Mark as Unseen" : "Mark as Seen";
   return (
@@ -289,7 +291,9 @@ function Actions({
           aria-label={`Restart ${name}`}
           disabled={busy}
           onClick={() => {
-            run(restartService(name, restartIn));
+            if (maySend()) {
+              run(restartService(name, restartIn));
+            }
           }}
         >
           Restart
@@ -299,6 +303,7 @@ function Actions({
         type="button"
         className="button"
         aria-label={`Show output, ${name}`}
+        data-opens-output
         onClick={() => {
           onShowOutput(targetOfLine(line));
         }}

@@ -54,6 +54,7 @@ function scene(options: {
   foreign?: ForeignProcess[] | undefined;
   isolated?: string | undefined;
   detached?: boolean | undefined;
+  twin?: boolean | undefined;
 }): Response {
   return {
     response: "status",
@@ -103,6 +104,24 @@ function scene(options: {
           },
         ],
       },
+      ...(options.twin === true
+        ? [
+            {
+              git_common_dir: "/p/work/globex/.git",
+              worktrees: [
+                {
+                  path: "/p/work/globex/web-fix",
+                  slug: "web_fix",
+                  main: false,
+                  branch: "web-fix",
+                  listed: true,
+                  services: [],
+                  jobs: [],
+                },
+              ],
+            },
+          ]
+        : []),
     ],
     jobs_outside_repositories: [],
   };
@@ -127,6 +146,8 @@ function app(
     isolated?: string;
     /** Whether the Worktree is on a detached `HEAD`, so that it has no branch. */
     detached?: boolean;
+    /** Whether another Repository has a Worktree of the same folder name as `web-fix`. */
+    twin?: boolean;
     previewing?: () => unknown;
     releasing?: () => unknown;
   } = {},
@@ -141,6 +162,7 @@ function app(
       foreign: options.foreign,
       isolated: options.isolated,
       detached: options.detached,
+      twin: options.twin,
     }),
     needs_you: [],
     seen: [],
@@ -421,6 +443,20 @@ describe("the Worktree release sheet", () => {
       "Its ended Jobs and Services were forgotten.",
     );
     expect(calls.filter((call) => call.command === "release_worktree")).toHaveLength(1);
+  });
+
+  it("says which of 2 Worktrees of one folder name it releases, as the bars do", async () => {
+    app({ twin: true, releasing: () => emptyReport });
+    render(<App store={createDaemonStore()} />);
+    // The status lists the Worktree of `acme` first, so its entry of the sidebar is the first one.
+    const [entry] = await screen.findAllByRole("button", { name: /^web-fix/ });
+    fireEvent.click(entry!);
+    fireEvent.click(await within(screen.getByRole("main")).findByRole("button", { name: "Release…" }));
+
+    const sheet = await screen.findByRole("dialog", { name: "Release web-fix (web)?" });
+    fireEvent.click(await within(sheet).findByRole("button", { name: "Release" }));
+
+    expect(await screen.findByRole("dialog", { name: "Released web-fix (web)" })).toBeInTheDocument();
   });
 
   it("warns first when git still lists the Worktree", async () => {
@@ -909,6 +945,115 @@ describe("the Worktree release sheet", () => {
     await within(dialog).findByRole("heading", { name: "Will stop" });
 
     fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("gives the focus back to what had it once it closes", async () => {
+    app();
+    const center = await openWorktree(/^web-fix/);
+    const release = await within(center).findByRole("button", { name: "Release…" });
+    release.focus();
+    fireEvent.click(release);
+    const dialog = await screen.findByRole("dialog");
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(release).toHaveFocus();
+  });
+
+  it("gives the focus back to what had it when the Actions panel opened it", async () => {
+    app();
+    const center = await openWorktree(/^web-fix/);
+    const release = await within(center).findByRole("button", { name: "Release…" });
+    release.focus();
+    await act(() => emit(MENU_CHOICE, "actions"));
+    fireEvent.click(screen.getByRole("option", { name: "Release Worktree…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Release web-fix?" });
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    expect(release).toHaveFocus();
+  });
+
+  it("takes the focus itself while it releases, then gives it to Cancel when the release fails", async () => {
+    let fail: (reason: unknown) => void = () => undefined;
+    app({
+      releasing: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    const dialog = await openSheet();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Release" }));
+    expect(dialog).toHaveFocus();
+
+    await act(async () => {
+      fail({ kind: "unreachable", message: "no Daemon answers" });
+    });
+
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("can take the focus of a press on its words, and keeps it on a press around itself", async () => {
+    app();
+    const dialog = await openSheet();
+
+    expect(within(dialog).getByRole("heading", { level: 2 }).closest("[tabindex]")).toBe(dialog);
+    // A press that is not prevented takes the focus to the page.
+    expect(fireEvent.mouseDown(dialog.parentElement as HTMLElement)).toBe(false);
+    expect(fireEvent.mouseDown(dialog)).toBe(true);
+  });
+
+  it("takes the focus back when what had it in the sheet goes", async () => {
+    let answer: (report: unknown) => void = () => undefined;
+    app({
+      previewing: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const dialog = await openSheet();
+    (document.activeElement as HTMLElement).blur();
+
+    await act(async () => {
+      answer(emptyReport);
+    });
+
+    expect(dialog).toHaveFocus();
+  });
+
+  it("keeps Tab inside the sheet, around its ends", async () => {
+    app();
+    const dialog = await openSheet();
+    const sheet = within(dialog);
+    const release = await sheet.findByRole("button", { name: "Release" });
+    const cancel = sheet.getByRole("button", { name: "Cancel" });
+    const stops = sheet.getAllByRole("button");
+
+    cancel.focus();
+    expect(fireEvent.keyDown(cancel, { key: "Tab" })).toBe(false);
+    expect(stops[0]).toHaveFocus();
+
+    expect(fireEvent.keyDown(stops[0] as HTMLElement, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(cancel).toHaveFocus();
+
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(release).toHaveFocus();
+
+    dialog.focus();
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(cancel).toHaveFocus();
+  });
+
+  it("closes its result on Escape", async () => {
+    app({ releasing: () => ({ ...emptyReport, services: ["web"] }) });
+    const sheet = within(await openSheet());
+    fireEvent.click(await sheet.findByRole("button", { name: "Release" }));
+    const result = await screen.findByRole("dialog", { name: "Released web-fix" });
+    expect(within(result).getByRole("button", { name: "Done" })).toHaveFocus();
+
+    fireEvent.keyDown(result, { key: "Escape" });
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

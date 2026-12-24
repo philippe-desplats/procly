@@ -29,6 +29,9 @@ describe("the grouped rows of Settings", () => {
 
   it("keeps the control at the top of a tall row, beside the label, when a button sits in its text", () => {
     expect(valueOf(".settings-row:has(.button)", "align-items")).toBe("flex-start");
+    // What is under the text follows the control in the document, and takes a line of its own.
+    expect(valueOf(".settings-row:has(.button)", "flex-wrap")).toBe("wrap");
+    expect(valueOf(".settings-extra", "flex-basis")).toBe("100%");
   });
 
   it("separates 2 rows of a group with a line", () => {

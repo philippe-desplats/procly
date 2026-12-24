@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { useMenuChoice } from "./menu";
 import { useFailed } from "./needs-you";
 import { failureKeyOf, stateOf } from "./SelectedPanel";
 import { sameSelection, type Selection } from "./selection";
@@ -243,6 +244,13 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
     setOpen(false);
     button.current?.focus();
   };
+  // ⌘K is no press outside, and the Actions panel would open over the menu. The focus goes to +N before the panel reads
+  // where to give it back.
+  useMenuChoice((choice) => {
+    if (choice === "actions" && open) {
+      close();
+    }
+  });
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
       return;

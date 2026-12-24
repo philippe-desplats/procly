@@ -1792,13 +1792,42 @@ body {
   right: 9px;
 }
 
-/* Several pills, in the flow under the facts, where they cover nothing and make the tile as tall as they need. */
+/* Several pills, under the facts. The button keeps their room and they are laid over it, so that it is the whole tile:
+   a press between 2 pills picks it, and its focus ring goes round them. */
 .tile-ports-row {
-  position: static;
+  top: auto;
+  right: 0;
+  bottom: 0px;
+  left: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 0 11px 8px 12px;
+  pointer-events: none;
+}
+
+.tile-ports-row .port {
+  pointer-events: auto;
+}
+
+.tile-ports-space {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  visibility: hidden;
+}
+
+/* The box of a pill, its port written by the stylesheet so that it is no text of the button. */
+.port-space {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  /* A button keeps the line height of its face, which a span would take from the tile. */
+  line-height: normal;
+}
+
+.port-space::before {
+  content: attr(data-port);
 }
 
 .tile-ports-row .port + .port {
@@ -2020,12 +2049,12 @@ body {
   align-self: center;
 }
 
-/* What the developer just did, under the title bar, over the middle of the center. */
+/* What the developer just did, under the title bar, over the middle of the center, above the overlay of a sheet. */
 .toast-region {
   position: fixed;
   top: 60px;
   left: calc(236px + (100% - 236px) / 2);
-  z-index: 3;
+  z-index: 11;
   transform: translateX(-50%);
   pointer-events: none;
 }
@@ -2044,6 +2073,26 @@ body {
   margin-right: 8px;
   color: var(--ok);
   vertical-align: -2px;
+}
+
+/* What was asked and is not done is told as a warning, its triangle in the place of the check. */
+.toast-warning {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--tile));
+}
+
+.toast .glyph {
+  margin-right: 8px;
+  color: var(--warn);
+  vertical-align: -1px;
+}
+
+/* While a sheet is open, the toast goes to the foot of the window, centered as the sheet is: under the title bar it
+   would lie on the title of the sheet. The sheet leaves 32 px below it in the smallest window. */
+:root:has(.overlay) .toast-region {
+  top: auto;
+  bottom: 0;
+  left: 50%;
 }
 
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
@@ -2156,9 +2205,16 @@ body {
   padding: 8px 10px 8px 12px;
 }
 
-/* A row whose text holds a button is tall, so its control stays beside the label. */
+/* A row that holds a button under its text is tall: the button takes a line of its own, and the control stays beside the
+   label. */
 .settings-row:has(.button) {
+  flex-wrap: wrap;
   align-items: flex-start;
+  row-gap: 0;
+}
+
+.settings-extra {
+  flex-basis: 100%;
 }
 
 .settings-icon {
@@ -2217,11 +2273,11 @@ body {
   text-wrap: pretty;
 }
 
-.settings-text .error {
+.settings-extra .error {
   margin: 6px 0 0;
 }
 
-.settings-text .button {
+.settings-extra .button {
   margin-top: 8px;
 }
 
@@ -2711,6 +2767,11 @@ body {
   flex: none;
   margin: 0;
   padding: 12px 16px 16px;
+}
+
+/* A Worktree named by its whole path makes a title of one long word. */
+.sheet .title {
+  overflow-wrap: anywhere;
 }
 
 /* A caution and what a sheet loses, each boxed above what it does, with its glyph beside the words. */

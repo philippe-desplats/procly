@@ -179,6 +179,39 @@ describe("the primary action the bar names for the selection", () => {
     expect(within(bar()).getByTitle(`${name} · ${folder}`)).toHaveTextContent(`${name} · ${folder}`);
   });
 
+  it("shows the Enter hint only where Enter runs the action", async () => {
+    rust(answered(tiled, SEEN_API));
+    render(<App store={createDaemonStore()} />);
+    const picked = await pick("web-login", "api");
+    const run = (): HTMLElement => within(bar()).getByRole("button", { name: "Restart" });
+    const focus = (element: HTMLElement): void => {
+      act(() => element.focus());
+    };
+    const drawer = screen.getByRole("region", { name: "Output" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Show Output" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Find" }));
+
+    for (const elsewhere of [
+      within(drawer).getByRole("searchbox", { name: "Find in output" }),
+      screen.getByRole("textbox", { name: "Filter this screen" }),
+      within(drawer).getByRole("tab", { selected: true }),
+    ]) {
+      focus(elsewhere);
+      expect(run(), elsewhere.outerHTML).toHaveTextContent(/^Restart$/);
+      expect(run()).not.toHaveAttribute("aria-keyshortcuts");
+    }
+    for (const here of [picked, run()]) {
+      focus(here);
+      expect(run(), here.outerHTML).toHaveTextContent("Restart↵");
+      expect(run()).toHaveAttribute("aria-keyshortcuts", "Enter");
+    }
+    const field = screen.getByRole("textbox", { name: "Filter this screen" });
+    focus(field);
+    // Back on nothing, Enter is for the action again.
+    act(() => field.blur());
+    expect(run()).toHaveTextContent("Restart↵");
+  });
+
   it("names the Worktree beside the item, which tells 2 Services of one name apart", async () => {
     rust(answered(tiled, SEEN_API));
     render(<App store={createDaemonStore()} />);
@@ -632,6 +665,62 @@ describe("Enter", () => {
       await Promise.resolve();
     });
     expect(scans()).toBe(4);
+  });
+
+  it("keeps the hint on the Orphans screen where Enter looks again", async () => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Orphans/ }));
+    const remove = await screen.findByRole("button", { name: /^Delete .+…$/ });
+    const focus = (element: HTMLElement): void => {
+      act(() => element.focus());
+    };
+
+    focus(screen.getByRole("button", { name: "Check all" }));
+    expect(primary()).not.toBeInTheDocument();
+
+    focus(remove);
+    expect(primary()).toHaveAccessibleName("Look Again");
+  });
+
+  const silent: Update = {
+    at_ms: AT + 2_000,
+    failure: { kind: "no_response", message: "the daemon closed the connection without answering" },
+    needs_you: [],
+    seen: [],
+  };
+
+  it("holds the action while the Daemon does not answer, and says so", async () => {
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await tick(silent);
+    await enter();
+
+    expect(within(bar()).getByText("Actions wait for the Daemon")).toBeVisible();
+    expect(primary()).not.toBeInTheDocument();
+    expect(within(bar()).queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
+    expect(actions(sent)).toEqual([]);
+
+    await tick({ ...answered(tiled, SEEN_API), at_ms: AT + 4_000 });
+    expect(within(bar()).queryByText("Actions wait for the Daemon")).not.toBeInTheDocument();
+    await enter();
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("holds the Enter of the Orphans screen while the Daemon does not answer", async () => {
+    const sent = rust(answered());
+    const scans = (): number => sent.filter(({ command }) => command === "list_orphans").length;
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Orphans/ }));
+    await screen.findByRole("button", { name: /^Delete .+…$/ });
+
+    await tick(silent);
+    const before = scans();
+    await enter();
+
+    expect(scans()).toBe(before);
   });
 
   it("starts a Daemon that stopped running, and restarts nothing that was picked before", async () => {

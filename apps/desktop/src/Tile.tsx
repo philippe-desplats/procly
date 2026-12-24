@@ -71,6 +71,14 @@ export function Tile({
         <span className="tile-meta">{facts.meta}</span>
         <span className="tile-fact mono">{facts.fact}</span>
       </span>
+      {/* The room of the row of pills, which the stylesheet lays over the bottom of the button. */}
+      {ports.length > 1 ? (
+        <span className="tile-ports-space" aria-hidden="true">
+          {ports.map((port) => (
+            <span key={port} className="port-space mono" data-port={port} />
+          ))}
+        </span>
+      ) : null}
     </SelectableRow>
   );
 }
