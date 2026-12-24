@@ -1769,13 +1769,42 @@ body {
   right: 9px;
 }
 
-/* Several pills, in the flow under the facts, where they cover nothing and make the tile as tall as they need. */
+/* Several pills, under the facts. The button keeps their room and they are laid over it, so that it is the whole tile:
+   a press between 2 pills picks it, and its focus ring goes round them. */
 .tile-ports-row {
-  position: static;
+  top: auto;
+  right: 0;
+  bottom: 0px;
+  left: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 0 11px 8px 12px;
+  pointer-events: none;
+}
+
+.tile-ports-row .port {
+  pointer-events: auto;
+}
+
+.tile-ports-space {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  visibility: hidden;
+}
+
+/* The box of a pill, its port written by the stylesheet so that it is no text of the button. */
+.port-space {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  /* A button keeps the line height of its face, which a span would take from the tile. */
+  line-height: normal;
+}
+
+.port-space::before {
+  content: attr(data-port);
 }
 
 .tile-ports-row .port + .port {

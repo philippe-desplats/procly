@@ -85,14 +85,21 @@ describe.each(["Overview", "Worktree"] as const)("the port pills of a tile of th
       within(tile).getByRole("button", { name: `Copy port ${String(port)}` }),
     );
     const row = pills[0]?.parentElement ?? null;
-    expect(computed(row, "position")).not.toBe("absolute");
     expect(computed(row, "display")).toBe("flex");
     expect(computed(row, "flex-wrap")).toBe("wrap");
-    const facts = tile.querySelector(".tile-facts") as Element;
-    expect(facts.compareDocumentPosition(row as Element) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    // The button leaves the pills their height in a tile stretched to the one beside it, rather than take it all.
-    expect(computed(tile, "flex-direction")).toBe("column");
-    expect(computed(tile.querySelector(".tile-select"), "height")).not.toBe("100%");
+    // The pills are laid over the bottom of the button, which covers the whole tile: a press between 2 of them picks
+    // the tile, and its focus ring goes round them.
+    expect(computed(row, "position")).toBe("absolute");
+    expect(computed(row, "bottom")).toBe("0px");
+    expect(computed(row, "pointer-events")).toBe("none");
+    expect(computed(pills[0] ?? null, "pointer-events")).toBe("auto");
+    // The button keeps their room under its facts: a place per pill, drawn and read by no one.
+    const room = tile.querySelector(".tile-select > .tile-ports-space") as Element;
+    expect(Array.from(room.children, (place) => place.getAttribute("data-port"))).toEqual(ports.map(String));
+    expect(computed(room, "visibility")).toBe("hidden");
+    expect(computed(room, "flex-wrap")).toBe("wrap");
+    expect(room.textContent).toBe("");
+    expect(room.previousElementSibling).toHaveClass("tile-facts");
     // No room is kept at the end of the name line, so the name has its whole width.
     const line = tile.querySelector<HTMLElement>(".tile-line");
     expect(line?.style.getPropertyValue("--ports")).toBe("0");
