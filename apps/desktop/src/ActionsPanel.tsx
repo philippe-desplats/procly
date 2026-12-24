@@ -17,7 +17,7 @@ function groupsOf(sections: PanelSection[], query: string): Group[] {
   if (query.trim() === "") {
     return sections.map(({ title, actions }) => ({
       title,
-      entries: actions.map((entry) => ({ entry, letters: [], sub: entry.sub })),
+      entries: actions.map((entry) => ({ entry, letters: [], held: false, sub: entry.sub })),
     }));
   }
   // A result says which section it comes from.
@@ -53,9 +53,13 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
   const id = useId();
 
   const groups = groupsOf(sections, query);
-  const entries = groups.flatMap((group) => group.entries.map(({ entry }) => entry));
+  const rows = groups.flatMap((group) => group.entries);
+  const entries = rows.map(({ entry }) => entry);
+  // A held entry ranks last, so when it comes first there is nothing else: none is highlighted until an arrow moves
+  // onto it, and Enter runs nothing.
+  const waits = rows[0]?.held === true;
   const found = entries.findIndex((entry) => entry.id === moved);
-  const active = found === -1 ? 0 : found;
+  const active = found === -1 ? (waits ? -1 : 0) : found;
   const idOf = (index: number): string => `${id}entry-${String(index)}`;
 
   useLayoutEffect(() => {
@@ -160,7 +164,10 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
                   aria-selected={at === active}
                   className={entry.destructive === true ? "actions-entry destructive" : "actions-entry"}
                   onMouseMove={() => {
-                    setMoved(entry.id);
+                    // A nudge of the mouse never gives Enter a held entry, a click runs it.
+                    if (!waits) {
+                      setMoved(entry.id);
+                    }
                   }}
                   onClick={() => {
                     run(entry);
@@ -189,7 +196,7 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
           aria-label="Search for actions"
           aria-expanded="true"
           aria-controls={`${id}list`}
-          aria-activedescendant={entries.length === 0 ? undefined : idOf(active)}
+          aria-activedescendant={entries[active] === undefined ? undefined : idOf(active)}
           placeholder="Search for actions…"
           autoComplete="off"
           spellCheck={false}

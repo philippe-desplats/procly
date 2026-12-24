@@ -43,11 +43,13 @@ function matchOf(query: string, label: string): Match | null {
 export interface Ranked<Entry> {
   entry: Entry;
   letters: number[];
+  /** Whether too few characters are typed for this destructive entry, which Enter must then not reach by itself. */
+  held: boolean;
 }
 
 /**
- * The entries that answer `query`, best first. While fewer than 4 characters are typed, a destructive entry comes after
- * every other, and none is listed when only destructive ones answer: Enter runs the first one.
+ * The entries that answer `query`, best first. While fewer than 4 characters are typed, a destructive entry is `held`
+ * and comes after every other. It is listed even when nothing else answers.
  */
 export function rank<Entry extends { label: string; destructive?: boolean }>(
   query: string,
@@ -55,14 +57,11 @@ export function rank<Entry extends { label: string; destructive?: boolean }>(
 ): Ranked<Entry>[] {
   const held = query.replaceAll(/\s+/g, "").length < HELD_BACK;
   const back = (entry: Entry): number => (held && entry.destructive === true ? 1 : 0);
-  const ranked = entries
+  return entries
     .flatMap((entry) => {
       const match = matchOf(query, entry.label);
       return match === null ? [] : [{ entry, ...match }];
     })
-    .toSorted((a, b) => back(a.entry) - back(b.entry) || b.score - a.score);
-  const first = ranked[0];
-  return first !== undefined && back(first.entry) === 1
-    ? []
-    : ranked.map(({ entry, letters }) => ({ entry, letters }));
+    .toSorted((a, b) => back(a.entry) - back(b.entry) || b.score - a.score)
+    .map(({ entry, letters }) => ({ entry, letters, held: back(entry) === 1 }));
 }

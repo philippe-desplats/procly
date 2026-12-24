@@ -286,11 +286,12 @@ describe("typing in the Actions panel", () => {
     clearMocks();
   });
 
-  async function openOn(name: string): Promise<void> {
-    rust();
+  async function openOn(name: string): Promise<Call[]> {
+    const calls = rust();
     await open();
     pick("web-fix", name);
     await choose("actions");
+    return calls;
   }
 
   it("ranks Restart first for rst", async () => {
@@ -344,15 +345,66 @@ describe("typing in the Actions panel", () => {
     expect(ranked()[0]).toBe("Release Worktree…");
   });
 
-  it("lists no entry rather than Release alone under 4 characters", async () => {
-    await openOn("web");
+  const commands = (calls: Call[]): string[] => calls.map((call) => call.command);
+
+  // "rel" also answers "Reveal in Finder": "lwk" is what only Release holds.
+  it("lists Release alone under 4 characters without highlighting it, so that Enter runs nothing", async () => {
+    const calls = await openOn("web");
 
     type("lwk");
-    expect(ranked()).toEqual([]);
-    expect(within(panel()).getByText('No action matches "lwk"')).toBeInTheDocument();
+
+    expect(ranked()).toEqual(["Release Worktree…"]);
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(field()).not.toHaveAttribute("aria-activedescendant");
+    expect(hints()).toEqual([]);
+
+    await press("Enter");
+
+    expect(panel()).toBeInTheDocument();
+    expect(commands(calls)).not.toContain("preview_release");
+  });
+
+  it.each(["ArrowDown", "ArrowUp"])(
+    "highlights it once %s moves onto it, and Enter runs it",
+    async (arrow) => {
+      const calls = await openOn("web");
+      type("lwk");
+
+      await press(arrow);
+
+      expect(highlighted()).toBe("Release Worktree…");
+      expect(hints()).toHaveLength(1);
+      await press("Enter");
+      expect(commands(calls)).toContain("preview_release");
+    },
+  );
+
+  it("leaves it without the highlight under the pointer, which an arrow alone gives it", async () => {
+    const calls = await openOn("web");
+    type("lwk");
+
+    fireEvent.mouseMove(within(panel()).getByRole("option"));
+    await press("Enter");
+
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(commands(calls)).not.toContain("preview_release");
+  });
+
+  it("highlights it as any other from 4 characters on", async () => {
+    await openOn("web");
 
     type("lwkt");
-    expect(ranked()).toEqual(["Release Worktree…"]);
+
+    expect(highlighted()).toBe("Release Worktree…");
+  });
+
+  it("says that nothing answers letters no entry holds", async () => {
+    await openOn("web");
+
+    type("zzz");
+
+    expect(ranked()).toEqual([]);
+    expect(within(panel()).getByText('No action matches "zzz"')).toBeInTheDocument();
   });
 
   it("gives the sections back once the field is empty again", async () => {
