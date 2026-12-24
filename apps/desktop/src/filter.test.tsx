@@ -609,6 +609,25 @@ describe("Escape while a filter is on", () => {
 });
 
 describe("the filter field", () => {
+  it.each([
+    ["the Overview", null, ["title-block", "title-end"]],
+    ["a Worktree", "web", ["title-block", "title-actions", "title-end"]],
+  ])("stands on the title line of %s, in a group with its controls", async (_, folder, parts) => {
+    await overview();
+    if (folder !== null) {
+      openWorktree(folder);
+    }
+
+    const bar = field().closest("header")!;
+
+    // The stylesheet shares the line between these, and sends the field down with the controls.
+    expect([...bar.children].map((part) => part.className)).toEqual(parts);
+    expect([...bar.lastElementChild!.children].map((part) => part.className)).toEqual([
+      "filter-field",
+      "title-controls",
+    ]);
+  });
+
   it("clears with its button, and keeps the focus", async () => {
     const pane = await overview();
     const all = names(pane);

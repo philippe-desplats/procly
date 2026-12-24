@@ -41,6 +41,13 @@ const MEASURED = {
   path: 340,
   /** "Main worktree" in the small size, the widest thing that sits beside the name of a folder. */
   legend: 80,
+  /** "Overview" in the title size. */
+  overview: 75,
+  /**
+   * What a scrollbar takes from the column where the system always shows it. The screen of a Worktree loses 2, one for
+   * its pane and one for the page.
+   */
+  scrollbar: 17,
 };
 
 /**
@@ -58,6 +65,36 @@ interface Item {
   size: number;
   /** The least it can be squeezed to without something leaving the column or being cut. */
   least: number;
+}
+
+/** The width the controls ask for: when the answer was read, and Refresh. */
+const CONTROLS = MEASURED.updatedAt + 8 + MEASURED.refresh;
+
+/**
+ * How the filter and the controls stand on a title line, as one group: it asks for its basis, never under its field at
+ * its narrowest beside the controls.
+ */
+function filterAndControls(): Item {
+  const group = declarations(".title-bar .title-end");
+  const basis = px((value(group, "flex") ?? "").split(/\s+/)[2]);
+  const field = px(value(declarations(".title-end .filter-field"), "min-width"));
+  const least = field + px(value(group, "gap")) + CONTROLS;
+  return { name: "filter and controls", size: Math.max(basis, least), least };
+}
+
+/** Puts the items on lines in turn, one that does not fit starting the next one. A `null` gap means no wrapping. */
+function broken(items: Item[], inner: number, gap: number | null): Item[][] {
+  const lines: Item[][] = [[]];
+  for (const item of items) {
+    const line = lines.at(-1) ?? [];
+    const taken = line.reduce((sum, one) => sum + one.size + (gap ?? 0), 0);
+    if (gap !== null && line.length > 0 && taken + item.size > inner) {
+      lines.push([item]);
+    } else {
+      line.push(item);
+    }
+  }
+  return lines;
 }
 
 /**
@@ -94,18 +131,9 @@ function layOut(column: number): { lines: Item[][]; overflow: string[]; titleWid
       least: shrinks ? 0 : words,
     },
     group("actions", [MEASURED.openInEditor, MEASURED.openInTerminal, MEASURED.release]),
-    group("controls", [MEASURED.updatedAt, MEASURED.refresh]),
+    filterAndControls(),
   ];
-  const lines: Item[][] = [[]];
-  for (const item of items) {
-    const line = lines.at(-1) ?? [];
-    const taken = line.reduce((sum, one) => sum + one.size + gap, 0);
-    if (wraps && line.length > 0 && taken + item.size > inner) {
-      lines.push([item]);
-    } else {
-      line.push(item);
-    }
-  }
+  const lines = broken(items, inner, wraps ? gap : null);
   const overflow = lines
     .filter((line) => line.reduce((sum, one) => sum + one.size + gap, -gap) > inner)
     .flatMap((line) =>
@@ -127,30 +155,80 @@ describe("the title line of a screen", () => {
     expect(value(bar, "min-height")).toBe("52px");
   });
 
-  it("shows the name of a Worktree whole at 1280 px, on one line with its buttons and controls", () => {
-    const { lines, overflow, titleWidth } = layOut(COLUMN.at1280);
+  // The buttons leave no room for the group on the first line, even at 1280 px.
+  it.each([
+    ["at 1280 px", COLUMN.at1280],
+    ["at 1100 px", COLUMN.at1100],
+  ])("shows the path whole %s, with the filter and the controls on a second line", (_, column) => {
+    const { lines, overflow, titleWidth } = layOut(column);
 
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title", "actions", "controls"]]);
-    expect(overflow).toEqual([]);
-    expect(titleWidth).toBeGreaterThanOrEqual(NAME + MEASURED.legend);
-  });
-
-  it("moves the controls down at 1100 px rather than squeeze the path under the title", () => {
-    const { lines, overflow, titleWidth } = layOut(COLUMN.at1100);
-
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title", "actions"], ["controls"]]);
-    expect(overflow).toEqual([]);
-    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
-  });
-
-  it("puts the buttons and the controls under the title at the narrowest window, none leaving the column", () => {
-    const { lines, overflow, titleWidth } = layOut(COLUMN.narrowest);
-
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title"], ["actions", "controls"]]);
+    expect(lines.map((line) => line.map((item) => item.name))).toEqual([
+      ["title", "actions"],
+      ["filter and controls"],
+    ]);
     expect(overflow).toEqual([]);
     expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
   });
 
+  it.each([
+    ["", 0],
+    [", the scrollbars taking their share", 2 * MEASURED.scrollbar],
+  ])("keeps everything under the title on one line at the narrowest window%s", (_, taken) => {
+    const { lines, overflow, titleWidth } = layOut(COLUMN.narrowest - taken);
+
+    expect(lines.map((line) => line.map((item) => item.name))).toEqual([
+      ["title"],
+      ["actions", "filter and controls"],
+    ]);
+    expect(overflow).toEqual([]);
+    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
+  });
+
+  it.each([
+    ["at 1100 px", COLUMN.at1100],
+    ["at the narrowest window", COLUMN.narrowest - MEASURED.scrollbar],
+  ])("holds the whole title of the Overview, the filter and the controls on one line %s", (_, column) => {
+    const bar = declarations(".title-bar");
+    const [, right = "", , left = ""] = (value(bar, "padding") ?? "").split(/\s+/);
+    // The title block of the Overview asks for nothing but its least width, which is the title with its counts gone.
+    const items: Item[] = [
+      { name: "title", size: MEASURED.overview, least: MEASURED.overview },
+      filterAndControls(),
+    ];
+
+    const lines = broken(items, column - px(left) - px(right), 8);
+
+    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title", "filter and controls"]]);
+  });
+
+  it("never cuts the title of the Overview: the counts give way to it", () => {
+    expect(value(declarations(".overview-bar .title"), "flex")).toBe("none");
+    const block = declarations(".overview-bar .title-block");
+    expect(value(block, "flex")).toBe("1 1 0");
+    // Its least width is that of its words, the counts asking for none.
+    expect(value(block, "min-width")).toBe("min-content");
+    const counts = declarations(".overview-summary");
+    expect(value(counts, "flex")).toBe("1 1 0");
+    expect(value(counts, "width")).toBe("0");
+  });
+
+  it("lets the filter give way first, down to its least width, before anything goes to a line of its own", () => {
+    const group = declarations(".title-bar .title-end");
+    // Its share of the room of a line dwarfs that of the title, so the field takes its width before the title grows.
+    expect(value(group, "flex")).toBe("1000 1 260px");
+    expect(value(group, "min-width")).toBe("min-content");
+    expect(value(group, "justify-content")).toBe("flex-end");
+    const field = declarations(".title-end .filter-field");
+    expect(value(field, "flex")).toBe("1 1 64px");
+    expect(value(field, "min-width")).toBe("64px");
+    expect(value(field, "max-width")).toBe("220px");
+    // The group takes no more than the field at its widest beside the controls, the rest goes to the title.
+    expect(px(value(group, "max-width"))).toBeGreaterThanOrEqual(220 + px(value(group, "gap")) + CONTROLS);
+    // The controls keep their words on one line beside the field, which is the only one to shrink.
+    const controls = declarations(".title-end .title-controls");
+    expect(value(controls, "flex")).toBe("none");
+    expect(value(controls, "flex-wrap")).toBe("nowrap");
+  });
   it("never shrinks the title below its words, and only cuts it at the width of the column", () => {
     const block = declarations(".title-block");
     expect(value(block, "flex")).toBe("1 0 auto");

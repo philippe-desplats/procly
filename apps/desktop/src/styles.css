@@ -1037,10 +1037,17 @@ body {
 /* The title bar of the Overview counts what the answer holds after its title, and cuts the counts before anything else. */
 .overview-bar .title-block {
   flex: 1 1 0;
-  min-width: 80px;
+  min-width: min-content;
 }
 
+.overview-bar .title {
+  flex: none;
+}
+
+/* The counts take the room left beside the title and ask for none, so the title is never the one cut. */
 .overview-summary {
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   overflow: hidden;
   color: var(--faint);
@@ -1050,19 +1057,43 @@ body {
   white-space: nowrap;
 }
 
-/* The filter of the screen, among the controls of its title line. The field gives way before the buttons do. */
+/* The filter of the screen, on its title line before the controls. */
 .filter-field {
   position: relative;
   display: flex;
-  flex: 0 1 220px;
-  min-width: 150px;
+}
+
+/* The filter and the controls go down to a line of their own together. The line is measured with their least width, the
+   field at its narrowest, then they take the room they can use before anything else grows: the field gives way first.
+   Its 260px hold that least width, and its 420px the field at its widest beside the controls. */
+.title-bar .title-end {
+  display: flex;
+  flex: 1000 1 260px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: min-content;
+  max-width: 420px;
+}
+
+.title-end .title-controls {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.title-end .filter-field {
+  flex: 1 1 64px;
+  min-width: 64px;
+  max-width: 220px;
 }
 
 .filter-field input {
   flex: 1;
+  width: 0;
   min-width: 0;
   height: 28px;
-  padding: 0 28px 0 9px;
+  padding: 0 9px;
+  text-overflow: ellipsis;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--tile);
@@ -1073,6 +1104,11 @@ body {
 
 .filter-field input::placeholder {
   color: var(--faint);
+}
+
+/* Room for the button that clears, while there is one. */
+.filter-field:has(.filter-clear) input {
+  padding-right: 28px;
 }
 
 .filter-clear {
