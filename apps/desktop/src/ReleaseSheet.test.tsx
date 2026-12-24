@@ -225,7 +225,6 @@ describe("the Worktree release sheet", () => {
     expect(sheet.getByText("Job ea79fa81")).toBeInTheDocument();
     expect(sheet.getByRole("heading", { name: "Will let go of" })).toBeInTheDocument();
     expect(sheet.getByText("db: its container keeps running for 1 other Worktree")).toBeInTheDocument();
-    expect(sheet.getByRole("heading", { name: "Will release" })).toBeInTheDocument();
     expect(sheet.getByText("Lease web.http, port 24001")).toBeInTheDocument();
     expect(sheet.getByText("Lease api.http, port 24002")).toBeInTheDocument();
     expect(sheet.getByRole("heading", { name: "Kept" })).toBeInTheDocument();
@@ -278,7 +277,7 @@ describe("the Worktree release sheet", () => {
 
     const dialog = await openSheet();
 
-    await within(dialog).findByRole("heading", { name: "Will release" });
+    await within(dialog).findByText("Lease web.http, port 24001");
     expect(dialog.querySelector(".loss")).toBeNull();
     expect(within(dialog).queryByText(/held in memory/)).not.toBeInTheDocument();
   });
@@ -523,7 +522,7 @@ describe("the Worktree release sheet", () => {
     expect(await sheet.findByText(/Retention policy/)).toBeInTheDocument();
     expect(sheet.queryByText(/Procly holds nothing/)).not.toBeInTheDocument();
     expect(sheet.queryByText("No data is deleted.")).not.toBeInTheDocument();
-    expect(sheet.getByRole("button", { name: "Release" })).toBeEnabled();
+    expect(sheet.getByRole("button", { name: "Release and Delete 1 Isolated Container" })).toBeEnabled();
   });
 
   it("names the output directory a release deletes with its logs, and does not say no data is deleted", async () => {
@@ -535,11 +534,11 @@ describe("the Worktree release sheet", () => {
 
     expect(await sheet.findByRole("heading", { name: "Will delete" })).toBeInTheDocument();
     expect(sheet.getByText(`Output directory ${OUTPUT_DIRECTORY}`)).toBeInTheDocument();
-    expect(sheet.getByText(/the logs of the Services and Jobs of this Worktree/)).toHaveClass("loss");
+    expect(sheet.getByText(/^With the logs of the Services and Jobs of this Worktree/)).toHaveClass("loss");
     expect(sheet.queryByText("No data is deleted.")).not.toBeInTheDocument();
     // A Worktree left with only its output directory still has something to release.
     expect(sheet.queryByText(/Procly holds nothing/)).not.toBeInTheDocument();
-    expect(sheet.getByRole("button", { name: "Release" })).toBeEnabled();
+    expect(sheet.getByRole("button", { name: "Release and Delete Logs" })).toBeEnabled();
   });
 
   it("says the result deleted the output directory", async () => {
@@ -552,6 +551,232 @@ describe("the Worktree release sheet", () => {
     expect(result.getByRole("heading", { name: "Deleted" })).toBeInTheDocument();
     expect(result.getByText(`Output directory ${OUTPUT_DIRECTORY}`)).toBeInTheDocument();
     expect(result.queryByText(/nothing was released/)).not.toBeInTheDocument();
+  });
+
+  describe("while the sheet reads what a release would do", () => {
+    /** A dry run the test answers when it chooses. */
+    function held(): { previewing: () => Promise<Response>; answer: () => Promise<void> } {
+      let resolve: (response: Response) => void = () => undefined;
+      const pending = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      return {
+        previewing: () => pending,
+        answer: () =>
+          act(async () => {
+            resolve(dryRun);
+            await pending;
+          }),
+      };
+    }
+
+    it("keeps the confirming button disabled until the dry run answered", async () => {
+      const dry = held();
+      const calls = app({ previewing: dry.previewing });
+
+      const sheet = within(await openSheet());
+      const confirm = sheet.getByRole("button", { name: "Reading…" });
+      expect(confirm).toBeDisabled();
+      expect(confirm).toHaveAttribute("aria-busy", "true");
+      fireEvent.click(confirm);
+      expect(calls.some((call) => call.command === "release_worktree")).toBe(false);
+
+      await dry.answer();
+
+      expect(sheet.getByRole("button", { name: "Release" })).toBeEnabled();
+      expect(sheet.getByRole("button", { name: "Release" })).not.toHaveAttribute("aria-busy");
+    });
+
+    it("holds the place of the groups with skeleton rows, and keeps the same Cancel last", async () => {
+      const dry = held();
+      app({ previewing: dry.previewing });
+
+      const dialog = await openSheet();
+      const sheet = within(dialog);
+      const cancel = sheet.getByRole("button", { name: "Cancel" });
+      for (const name of ["Will stop", "Will let go of", "Will delete", "Kept"]) {
+        expect(sheet.getByText(name)).toBeInTheDocument();
+      }
+      // The placeholders say nothing to a screen reader, which reads that the sheet is reading.
+      expect(sheet.queryByRole("listitem")).not.toBeInTheDocument();
+      expect(sheet.queryByRole("region")).not.toBeInTheDocument();
+      expect(dialog.querySelectorAll(".skel").length).toBeGreaterThan(3);
+      expect(sheet.getByText("Reading what a release would do…")).toBeInTheDocument();
+      expect(sheet.queryByText("Nothing")).not.toBeInTheDocument();
+
+      await dry.answer();
+
+      expect(dialog.querySelector(".skel")).toBeNull();
+      expect(sheet.getByRole("button", { name: "Cancel" })).toBe(cancel);
+      expect(Array.from(dialog.querySelectorAll(".actions button")).at(-1)).toBe(cancel);
+    });
+
+    it("says Releasing… on the disabled button while the real release runs", async () => {
+      app({ releasing: () => new Promise<void>(() => undefined) });
+
+      const sheet = within(await openSheet());
+      fireEvent.click(await sheet.findByRole("button", { name: "Release" }));
+
+      const confirm = sheet.getByRole("button", { name: "Releasing…" });
+      expect(confirm).toBeDisabled();
+      expect(confirm).toHaveAttribute("aria-busy", "true");
+    });
+  });
+
+  describe("the groups of the plan", () => {
+    const group = (sheet: ReturnType<typeof within>, name: string) =>
+      within(sheet.getByRole("region", { name }));
+
+    it("reads Nothing in every group the release leaves empty", async () => {
+      app({
+        previewing: () => ({ ...emptyReport, leases: [{ service: "web", port_name: "http", port: 24001 }] }),
+      });
+
+      const sheet = within(await openSheet());
+      await sheet.findByRole("button", { name: "Release" });
+
+      for (const name of ["Will stop", "Will delete", "Kept"]) {
+        expect(group(sheet, name).getByRole("listitem")).toHaveTextContent(/^Nothing$/);
+      }
+      expect(group(sheet, "Will let go of").getByRole("listitem")).toHaveTextContent(
+        "Lease web.http, port 24001",
+      );
+    });
+
+    it("lets go of the Leases with the Compose services, deletes under Will delete, keeps under Kept", async () => {
+      app({
+        foreign: [node],
+        previewing: () => ({
+          ...emptyReport,
+          compose_services: [{ service: "db", others: 1, grace_ms: 300_000 }],
+          leases: [{ service: "web", port_name: "http", port: 24001 }],
+          retention: [{ worktree: "/p/work/acme/web-old", service: "db", policy: "delete" }],
+          deleted_output_directory: OUTPUT_DIRECTORY,
+        }),
+      });
+
+      const sheet = within(await openSheet());
+      await sheet.findByRole("button", { name: /^Release and Delete/ });
+
+      expect(group(sheet, "Will let go of").getAllByRole("listitem")).toHaveLength(2);
+      const deleted = group(sheet, "Will delete").getAllByRole("listitem");
+      expect(deleted.map((line) => line.textContent)).toEqual([
+        expect.stringMatching(/^applies Retention policy delete of db/),
+        expect.stringMatching(new RegExp(`^Output directory ${OUTPUT_DIRECTORY}`)),
+      ]);
+      expect(group(sheet, "Kept").getByRole("listitem")).toHaveTextContent(
+        "leaves node, pid 4812, which Procly did not start",
+      );
+    });
+
+    it("lists the Retention containers the real release deleted under Deleted", async () => {
+      app({
+        releasing: () => ({
+          ...emptyReport,
+          retention: [{ worktree: "/p/work/acme/web-old", service: "db", policy: "delete" }],
+        }),
+      });
+
+      const sheet = within(await openSheet());
+      fireEvent.click(await sheet.findByRole("button", { name: "Release" }));
+      const result = within(await screen.findByRole("dialog", { name: "Released web-fix" }));
+
+      expect(group(result, "Deleted").getByRole("listitem")).toHaveTextContent(
+        "applies Retention policy delete of db to the removed Worktree web-old",
+      );
+      expect(group(result, "Stopped").getByRole("listitem")).toHaveTextContent(/^Nothing$/);
+    });
+  });
+
+  describe("the ended items of the plan", () => {
+    it("lists them under Already ended, each with how it ended and nothing to stop", async () => {
+      app({ ended: true });
+
+      const sheet = within(await openSheet());
+      await sheet.findByRole("button", { name: "Release" });
+
+      const lines = within(sheet.getByRole("region", { name: "Already ended" })).getAllByRole("listitem");
+      expect(lines.map((line) => line.textContent)).toEqual([
+        "oldexited 3, nothing to stop",
+        "Job a4e2ea77exited 3, nothing to stop",
+        "Job b17c0de2exited 0, nothing to stop",
+      ]);
+      expect(lines.every((line) => line.classList.contains("plan-ended"))).toBe(true);
+    });
+
+    it("draws no Already ended group when nothing ended is left", async () => {
+      app();
+
+      const sheet = within(await openSheet());
+      await sheet.findByRole("button", { name: "Release" });
+
+      expect(sheet.queryByRole("region", { name: "Already ended" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("the loss a release states first", () => {
+    const applied = (worktree: string, service: string) => ({ worktree, service, policy: "delete" });
+
+    it.each([
+      {
+        deletes: "the logs",
+        report: { deleted_output_directory: OUTPUT_DIRECTORY },
+        button: "Release and Delete Logs",
+        callout:
+          "Deletes the logs of the Services and Jobs of this Worktree. This data cannot be brought back.",
+      },
+      {
+        deletes: "an Isolated container",
+        report: { retention: [applied("/p/work/acme/web-old", "db")] },
+        button: "Release and Delete 1 Isolated Container",
+        callout:
+          "Deletes the Isolated container db of the removed Worktree web-old, with its volumes. This data cannot be brought back.",
+      },
+      {
+        deletes: "2 Isolated containers",
+        report: {
+          retention: [applied("/p/work/acme/web-old", "db"), applied("/p/work/globex/api-spike", "cache")],
+        },
+        button: "Release and Delete 2 Isolated Containers",
+        callout:
+          "Deletes the Isolated containers db of the removed Worktree web-old and cache of the removed Worktree api-spike, with their volumes. This data cannot be brought back.",
+      },
+      {
+        deletes: "an Isolated container and the logs",
+        report: {
+          retention: [applied("/p/work/acme/web-old", "db")],
+          deleted_output_directory: OUTPUT_DIRECTORY,
+        },
+        button: "Release and Delete 1 Isolated Container and Logs",
+        callout:
+          "Deletes the Isolated container db of the removed Worktree web-old, with its volumes, and the logs of the Services and Jobs of this Worktree. This data cannot be brought back.",
+      },
+    ])(
+      "names $deletes in a callout above every list and on the button",
+      async ({ report, button, callout }) => {
+        app({ previewing: () => ({ ...emptyReport, ...report }) });
+
+        const dialog = await openSheet();
+        const sheet = within(dialog);
+
+        expect(await sheet.findByRole("button", { name: button })).toBeEnabled();
+        const stated = sheet.getByText((_, element) => element?.matches("p.callout") === true);
+        expect(stated).toHaveAttribute("role", "alert");
+        expect(stated).toHaveTextContent(callout);
+        for (const list of sheet.getAllByRole("list")) {
+          expect(stated.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        }
+      },
+    );
+
+    it("draws no callout and keeps the plain Release when nothing is deleted", async () => {
+      app();
+
+      const dialog = await openSheet();
+
+      expect(await within(dialog).findByRole("button", { name: "Release" })).toBeEnabled();
+      expect(within(dialog).queryByText(/cannot be brought back/)).not.toBeInTheDocument();
+    });
   });
 
   it("sends nothing when cancelled", async () => {
@@ -593,7 +818,7 @@ describe("the Worktree release sheet", () => {
     ]);
     expect(result.getByRole("heading", { name: "Stopped" })).toBeInTheDocument();
     expect(result.getByText("web")).toBeInTheDocument();
-    expect(result.getByRole("heading", { name: "Released" })).toBeInTheDocument();
+    expect(result.getByRole("heading", { name: "Let go of" })).toBeInTheDocument();
     expect(result.getByText("Lease web.http, port 24001")).toBeInTheDocument();
     // What the dry run listed and the real release did not do is not shown, nor flagged.
     expect(result.queryByText("cache")).not.toBeInTheDocument();

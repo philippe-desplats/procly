@@ -23,6 +23,34 @@ describe("the buttons of a sheet", () => {
   });
 });
 
+describe("the release sheet", () => {
+  // The height does not depend on what the dry run answers, so the buttons under the body stay where they are, and the
+  // plan scrolls inside the body instead of pushing them out of the window.
+  it("keeps its height between reading and answered, and fits the smallest window", () => {
+    expect(declarations(".sheet-tall")).toMatch(/height:\s*min\(640px,\s*calc\(100vh - 64px\)\)\s*;/);
+    const sheet = declarations(".sheet-release");
+    expect(sheet).toMatch(/display:\s*flex\s*;/);
+    expect(sheet).toMatch(/flex-direction:\s*column\s*;/);
+    expect(sheet).toMatch(/max-height:\s*calc\(100vh - 64px\)\s*;/);
+  });
+
+  it("scrolls its body and keeps its buttons out of the scroll", () => {
+    const body = declarations(".sheet-body");
+    expect(body).toMatch(/flex:\s*1\s*;/);
+    expect(body).toMatch(/min-height:\s*0\s*;/);
+    expect(body).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(declarations(".sheet-release > .actions")).toMatch(/flex:\s*none\s*;/);
+  });
+
+  it("is centered in the window, so that its buttons do not depend on where it starts", () => {
+    const overlay = declarations(".overlay-centered");
+    expect(overlay).toMatch(/align-items:\s*center\s*;/);
+    expect(overlay).toMatch(/padding:\s*32px\s*;/);
+    // It overrides the placement of the overlay, so it has to come after it.
+    expect(css.indexOf("\n.overlay-centered {")).toBeGreaterThan(css.indexOf("\n.overlay {"));
+  });
+});
+
 /** The `z-index` a rule declares, `NaN` when it declares none. */
 function zIndex(selector: string): number {
   return Number(/z-index:\s*(-?\d+)\s*;/.exec(declarations(selector))?.[1] ?? Number.NaN);

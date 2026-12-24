@@ -1,18 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
+import { GlyphMark } from "./Glyph";
 import {
   composeLine,
   deletedDirectory,
+  endedCounts,
   endedWords,
   foreignLine,
   holdsNothing,
+  lossOf,
   previewRelease,
   releaseCommand,
   releaseWorktree,
   retentionLine,
-  type Ended,
+  type EndedItem,
 } from "./release";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { KeptLease } from "./protocol/KeptLease";
@@ -36,88 +39,140 @@ function keptLeaseLine(kept: KeptLease): string {
     : `${lease}, kept because its container still runs`;
 }
 
-/** The effects of a release, one list per kind, each drawn only when it holds something. */
-function Effects({ report, tense }: { report: ReleaseReport; tense: Tense }) {
+/** One group of the plan, named by its heading. A group with no line says "Nothing". */
+function PlanGroup({ title, lines }: { title: string; lines: ReactNode[] }) {
+  const id = useId();
+  return (
+    <section className="plan-group" aria-labelledby={id}>
+      <h3 id={id} className="plan-key">
+        {title}
+      </h3>
+      <ul className="plan-lines">{lines.length === 0 ? <li className="plan-none">Nothing</li> : lines}</ul>
+    </section>
+  );
+}
+
+/** The groups the plan holds while the dry run is read, each with the widths of its placeholder rows, in percent. */
+const SKELETON: [string, number[]][] = [
+  ["Will stop", [46, 38, 58]],
+  ["Will let go of", [40, 36, 44]],
+  ["Will delete", [62, 70]],
+  ["Kept", [74, 52]],
+];
+
+/** Holds the place of the plan, hidden from a screen reader, which is told that the sheet is reading. */
+function SkeletonPlan() {
+  return (
+    <div className="plan" aria-hidden="true">
+      {SKELETON.map(([title, widths]) => (
+        <div key={title} className="plan-group">
+          <p className="plan-key">{title}</p>
+          <div className="plan-lines">
+            {widths.map((width) => (
+              <span key={width} className="skel" style={{ width: `${width}%` }} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The effects of a release, in the groups of the plan. */
+function Plan({
+  report,
+  tense,
+  ended,
+  foreign,
+}: {
+  report: ReleaseReport;
+  tense: Tense;
+  /** Listed under "Already ended" before a release, the group being left out when there is none. */
+  ended: EndedItem[];
+  /** The Foreign processes of the Worktree, which the release leaves running. */
+  foreign: ForeignProcess[];
+}) {
   const preview = tense === "preview";
   const deleted = deletedDirectory(report);
   return (
     <>
-      {report.services.length + report.jobs.length > 0 ? (
-        <>
-          <h3 className="caption">{preview ? "Will stop" : "Stopped"}</h3>
-          <ul className="list">
-            {report.services.map((service) => (
-              <li key={`service:${service}`} className="item">
-                <span className="item-name">{service}</span>
+      <div className="plan">
+        <PlanGroup
+          title={preview ? "Will stop" : "Stopped"}
+          lines={[
+            ...report.services.map((service) => <li key={`service:${service}`}>{service}</li>),
+            ...report.jobs.map((job) => <li key={`job:${job}`}>{`Job ${job}`}</li>),
+          ]}
+        />
+        {ended.length === 0 ? null : (
+          <PlanGroup
+            title="Already ended"
+            lines={ended.map((item) => (
+              <li key={`${item.kind}:${item.name}`} className="plan-ended">
+                <GlyphMark glyph="ended" />
+                <span>{item.name}</span>
+                <span className="plan-soft">{`${item.word}, nothing to stop`}</span>
               </li>
             ))}
-            {report.jobs.map((job) => (
-              <li key={`job:${job}`} className="item">
-                <span className="item-name">{`Job ${job}`}</span>
+          />
+        )}
+        <PlanGroup
+          title={preview ? "Will let go of" : "Let go of"}
+          lines={[
+            ...report.compose_services.map((released) => (
+              <li key={`compose:${released.service}`}>{composeLine(released)}</li>
+            )),
+            ...report.leases.map((lease) => (
+              <li key={`lease:${lease.service}.${lease.port_name}`}>
+                {`Lease ${lease.service}.${lease.port_name}, port ${lease.port}`}
               </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {report.compose_services.length > 0 ? (
-        <>
-          <h3 className="caption">{preview ? "Will let go of" : "Let go of"}</h3>
-          <ul className="list">
-            {report.compose_services.map((released) => (
-              <li key={released.service} className="item">
-                <span className="item-name">{composeLine(released)}</span>
+            )),
+          ]}
+        />
+        <PlanGroup
+          title={preview ? "Will delete" : "Deleted"}
+          lines={[
+            ...report.retention.map((applied) => (
+              <li
+                key={`retention:${applied.worktree}:${applied.service}`}
+                className="loss"
+                title={applied.worktree}
+              >
+                {retentionLine(applied)}
               </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {report.leases.length > 0 ? (
-        <>
-          <h3 className="caption">{preview ? "Will release" : "Released"}</h3>
-          <ul className="list">
-            {report.leases.map((lease) => (
-              <li key={`${lease.service}.${lease.port_name}`} className="item">
-                <span className="item-name">{`Lease ${lease.service}.${lease.port_name}, port ${lease.port}`}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {deleted === null ? null : (
-        <>
-          <h3 className="caption">{preview ? "Will delete" : "Deleted"}</h3>
-          <ul className="list">
-            <li className="item item-block">
-              <span className="item-name">{`Output directory ${deleted}`}</span>
-              <span className="loss">
-                {preview
-                  ? "With the logs of the Services and Jobs of this Worktree, which cannot be brought back."
-                  : "With the logs of the Services and Jobs of this Worktree."}
-              </span>
-            </li>
-          </ul>
-        </>
-      )}
-      {report.kept_leases.length + report.logical_resources.length > 0 ? (
-        <>
-          <h3 className="caption">Kept</h3>
-          <ul className="list">
-            {report.kept_leases.map((kept) => (
-              <li key={`${kept.service}.${kept.port_name}`} className="item item-block">
-                <span className="item-name">{keptLeaseLine(kept)}</span>
-              </li>
-            ))}
-            {report.logical_resources.map((resource) => (
-              <li key={`${resource.service}.${resource.resource}`} className="item item-block">
-                <span className="item-name">
-                  {`Logical resource ${resource.name} of ${resource.service} (${resource.driver})`}
+            )),
+            ...(deleted === null
+              ? []
+              : [
+                  <li key="output">
+                    <span>{`Output directory ${deleted}`}</span>
+                    <span className="loss">
+                      {preview
+                        ? "With the logs of the Services and Jobs of this Worktree, which cannot be brought back."
+                        : "With the logs of the Services and Jobs of this Worktree."}
+                    </span>
+                  </li>,
+                ]),
+          ]}
+        />
+        <PlanGroup
+          title="Kept"
+          lines={[
+            ...report.kept_leases.map((kept) => (
+              <li key={`lease:${kept.service}.${kept.port_name}`}>{keptLeaseLine(kept)}</li>
+            )),
+            ...report.logical_resources.map((resource) => (
+              <li key={`resource:${resource.service}.${resource.resource}`}>
+                <span>{`Logical resource ${resource.name} of ${resource.service} (${resource.driver})`}</span>
+                <span className="plan-soft">
+                  Not deleted, procly gc lists it once the Worktree is removed.
                 </span>
-                <span className="muted">Not deleted, procly gc lists it once the Worktree is removed.</span>
               </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
+            )),
+            ...foreign.map((process) => <li key={foreignId(process)}>{foreignLine(process)}</li>),
+          ]}
+        />
+      </div>
       {report.warnings.map((warning) => (
         <p key={warning} className="caption">
           {warning}
@@ -128,37 +183,10 @@ function Effects({ report, tense }: { report: ReleaseReport; tense: Tense }) {
 }
 
 /**
- * What else a release does, besides stopping and letting go: it applies each Retention policy the dry run reports to
- * the Isolated container of a Worktree already removed, and it leaves every Foreign process of the Worktree running.
- * One bulleted list with no subtitle, as the mockup draws it, drawn only when it holds a line.
- */
-function Besides({ report, foreign }: { report: ReleaseReport; foreign: ForeignProcess[] }) {
-  if (report.retention.length === 0 && foreign.length === 0) {
-    return null;
-  }
-  return (
-    <ul className="bullets">
-      {report.retention.map((applied) => (
-        <li
-          key={`retention:${applied.worktree}:${applied.service}`}
-          className="loss"
-          title={applied.worktree}
-        >
-          {retentionLine(applied)}
-        </li>
-      ))}
-      {foreign.map((process) => (
-        <li key={foreignId(process)}>{foreignLine(process)}</li>
-      ))}
-    </ul>
-  );
-}
-
-/**
  * The sheet that releases a Worktree. It reads what a release would do once, when it opens, with a dry run, then
- * names every effect and the command it stands for. Confirming sends the real release and shows the report it
- * returns, which is not compared with the dry run. Cancel takes the focus, so that Enter never releases by reflex, and
- * sits on the right, after the button that releases.
+ * names every effect and the command it stands for, what it deletes first. Confirming sends the real release and shows
+ * the report it returns, which is not compared with the dry run. Cancel takes the focus, so that Enter never releases
+ * by reflex, and sits on the right, after the button that releases.
  */
 export function ReleaseSheet({
   path,
@@ -175,7 +203,7 @@ export function ReleaseSheet({
   /** Whether git still lists the Worktree, in which case an agent may still be working in it. */
   listed: boolean;
   /** The ended Jobs and Services the status held for the Worktree when the sheet opened, which a release forgets. */
-  ended: Ended;
+  ended: EndedItem[];
   /** The Foreign processes the status held for the Worktree when the sheet opened, which a release leaves alone. */
   foreign: ForeignProcess[];
   onClose: () => void;
@@ -217,23 +245,24 @@ export function ReleaseSheet({
     );
   }
 
+  const forgotten = endedWords(endedCounts(ended));
   if (phase.kind === "result") {
-    return (
-      <ResultSheet label={label} report={phase.report} forgot={endedWords(ended) !== ""} onDone={onClose} />
-    );
+    return <ResultSheet label={label} report={phase.report} forgot={forgotten !== ""} onDone={onClose} />;
   }
   const pending = phase.kind === "releasing";
   const report = phase.kind === "confirm" || phase.kind === "releasing" ? phase.report : null;
   // Nothing runs, and nothing ended is left for the release to forget: the one case with no point in confirming.
-  const forgotten = endedWords(ended);
   const running = report !== null && !holdsNothing(report);
   const nothing = report !== null && !running && forgotten === "";
   // Only a process that stops loses what it held in memory, a Lease or a Compose service let go of loses none.
   const stops = report !== null && report.services.length + report.jobs.length > 0;
+  const loss = report === null ? null : lossOf(report);
+  const busy = phase.kind === "reading" || pending;
+  const confirmLabel = phase.kind === "reading" ? "Reading…" : pending ? "Releasing…" : loss?.button;
   return (
-    <div className="overlay">
+    <div className="overlay overlay-centered">
       <div
-        className="sheet"
+        className="sheet sheet-release sheet-tall"
         role="dialog"
         aria-modal="true"
         aria-labelledby="release-title"
@@ -243,67 +272,83 @@ export function ReleaseSheet({
           }
         }}
       >
-        <h2 id="release-title" className="title">
-          {`Release ${label}?`}
-        </h2>
-        {listed ? (
-          <p role="alert" className="warning">
-            Git still lists this Worktree, so an agent may still be working in it. A release stops what it
-            runs.
-          </p>
-        ) : null}
-        {phase.kind === "reading" ? <p className="caption">Reading what a release would do…</p> : null}
-        {phase.kind === "failure" ? (
-          <p role="alert" className="error">
-            {phase.message}
-          </p>
-        ) : null}
-        {report === null ? null : (
-          <>
-            {nothing ? (
-              <p>Procly holds nothing in this Worktree, so there is nothing to release.</p>
-            ) : stops ? (
-              <>
-                <p>Each Service and Job is stopped with its whole process tree.</p>
-                <p className="loss">What it held in memory is lost.</p>
-              </>
-            ) : report.compose_services.length > 0 ? (
-              <p>No Service or Job stops in this Worktree.</p>
-            ) : (
-              <p>Nothing runs in this Worktree.</p>
-            )}
-            <Effects report={report} tense="preview" />
-            <Besides report={report} foreign={foreign} />
-            {forgotten === "" ? null : (
-              <p>
-                {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
-              </p>
-            )}
-            {nothing || report.retention.length > 0 || deletedDirectory(report) !== null ? null : (
-              <p>No data is deleted.</p>
-            )}
-            <p className="caption">From a terminal, in the Worktree:</p>
-            <CopyBox text={releaseCommand(path)} />
-          </>
-        )}
-        {phase.kind === "confirm" && phase.error !== null ? (
-          <p role="alert" className="error">
-            {phase.error}
-          </p>
-        ) : null}
-        {pending ? <p className="caption">Releasing…</p> : null}
+        <div className="sheet-body">
+          <h2 id="release-title" className="title">
+            {`Release ${label}?`}
+          </h2>
+          {listed ? (
+            <p role="alert" className="warning">
+              <GlyphMark glyph="warning" />
+              <span>
+                Git still lists this Worktree, so an agent may still be working in it. A release stops what it
+                runs.
+              </span>
+            </p>
+          ) : null}
+          {phase.kind === "failure" ? (
+            <p role="alert" className="error">
+              {phase.message}
+            </p>
+          ) : null}
+          {loss === null ? null : (
+            <p role="alert" className="callout">
+              <GlyphMark glyph="failure" />
+              <span>
+                {loss.callout} <strong>This data cannot be brought back.</strong>
+              </span>
+            </p>
+          )}
+          {phase.kind === "reading" ? (
+            <>
+              <p className="caption">Reading what a release would do…</p>
+              <SkeletonPlan />
+            </>
+          ) : null}
+          {report === null ? null : (
+            <>
+              {nothing ? (
+                <p>Procly holds nothing in this Worktree, so there is nothing to release.</p>
+              ) : stops ? (
+                <>
+                  <p>Each Service and Job is stopped with its whole process tree.</p>
+                  <p className="loss">What it held in memory is lost.</p>
+                </>
+              ) : report.compose_services.length > 0 ? (
+                <p>No Service or Job stops in this Worktree.</p>
+              ) : (
+                <p>Nothing runs in this Worktree.</p>
+              )}
+              <Plan report={report} tense="preview" ended={ended} foreign={foreign} />
+              {forgotten === "" ? null : (
+                <p>
+                  {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
+                </p>
+              )}
+              {nothing || loss !== null ? null : <p>No data is deleted.</p>}
+            </>
+          )}
+          {phase.kind === "confirm" && phase.error !== null ? (
+            <p role="alert" className="error">
+              {phase.error}
+            </p>
+          ) : null}
+          <p className="caption">From a terminal, in the Worktree:</p>
+          <CopyBox text={releaseCommand(path)} />
+        </div>
         <div className="actions">
           <button
             type="button"
-            className="button"
+            className="button danger"
             disabled={report === null || nothing || pending}
+            aria-busy={busy || undefined}
             onClick={() => {
               if (report !== null) {
                 release(report);
               }
             }}
           >
-            Release
+            {busy ? <GlyphMark glyph="busy" /> : null}
+            {confirmLabel ?? "Release"}
           </button>
           <button type="button" className="button default" autoFocus disabled={pending} onClick={onClose}>
             Cancel
@@ -328,20 +373,22 @@ function ResultSheet({
   onDone: () => void;
 }) {
   return (
-    <div className="overlay">
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="released-title">
-        <h2 id="released-title" className="title">
-          {`Released ${label}`}
-        </h2>
-        {holdsNothing(report) ? (
-          <p>
-            {forgot
-              ? "Nothing ran in this Worktree."
-              : "Procly held nothing in this Worktree, nothing was released."}
-          </p>
-        ) : null}
-        {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
-        <Effects report={report} tense="result" />
+    <div className="overlay overlay-centered">
+      <div className="sheet sheet-release" role="dialog" aria-modal="true" aria-labelledby="released-title">
+        <div className="sheet-body">
+          <h2 id="released-title" className="title">
+            {`Released ${label}`}
+          </h2>
+          {holdsNothing(report) ? (
+            <p>
+              {forgot
+                ? "Nothing ran in this Worktree."
+                : "Procly held nothing in this Worktree, nothing was released."}
+            </p>
+          ) : null}
+          {forgot ? <p>Its ended Jobs and Services were forgotten.</p> : null}
+          <Plan report={report} tense="result" ended={[]} foreign={[]} />
+        </div>
         <div className="actions">
           <button type="button" className="button default" autoFocus onClick={onDone}>
             Done

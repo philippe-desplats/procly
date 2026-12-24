@@ -35,12 +35,6 @@ describe("the title line of a screen", () => {
   });
 });
 
-describe("the effects of a sheet", () => {
-  it("are one bulleted list, indented as the mockup indents it", () => {
-    expect(declarations(".bullets")).toMatch(/padding-left:\s*18px\s*;/);
-  });
-});
-
 describe("the pid of a Foreign process", () => {
   // Measured in the window: beside a long name the detail was cut to "p", so the pid keeps its width and the name gives way.
   it("is read whole, never cut", () => {
