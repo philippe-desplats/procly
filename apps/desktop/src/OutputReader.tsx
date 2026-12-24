@@ -86,13 +86,14 @@ export function useOutputReading(all: Line[], show: () => void): OutputReading {
       setTarget(null);
     },
     step: (back) => {
-      if (needle === "" || lines.length === 0) {
+      if (needle === "") {
         return;
       }
       const last = lines.length - 1;
       const from = found === -1 ? (back ? 0 : last) : found;
       const next = back ? (from === 0 ? last : from - 1) : from === last ? 0 : from + 1;
       const line = lines[next];
+      // There is no line to go to when none holds the text.
       if (line !== undefined) {
         // The reader leaves the end for the line, which new output would otherwise scroll away.
         setFollowing(false);

@@ -764,6 +764,10 @@ describe("the drawer of a Service", () => {
     });
     const field = revealFind();
 
+    // Nothing is looked for yet, so there is nowhere to go.
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(within(drawer()).getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "true");
+
     fireEvent.change(field, { target: { value: "absent" } });
     fireEvent.keyDown(field, { key: "Enter" });
     expect(within(drawer()).getByText("No line holds this text.")).toBeInTheDocument();
