@@ -205,7 +205,10 @@ describe("the primary action the bar names for the selection", () => {
       expect(run(), here.outerHTML).toHaveTextContent("Restart↵");
       expect(run()).toHaveAttribute("aria-keyshortcuts", "Enter");
     }
-    act(() => run().blur());
+    const field = screen.getByRole("textbox", { name: "Filter this screen" });
+    focus(field);
+    // Back on nothing, Enter is for the action again.
+    act(() => field.blur());
     expect(run()).toHaveTextContent("Restart↵");
   });
 

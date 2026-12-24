@@ -1246,6 +1246,16 @@ describe("a double click on a tile the drawer would cover", () => {
     expect(asked).toContain("stop_service");
   });
 
+  it("holds nothing that comes back to the same place outside the drawer", async () => {
+    await openFailing();
+    const refresh = within(screen.getByRole("main")).getByRole("button", { name: "Refresh" });
+
+    press(at(WORKER), 1);
+    press(at(WORKER), 1, refresh);
+
+    expect(asked).toContain("refresh");
+  });
+
   it("takes a click elsewhere in the drawer for its own at once", async () => {
     await openFailing();
 
