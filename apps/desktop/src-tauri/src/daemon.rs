@@ -272,23 +272,30 @@ mod tests {
     /// How long a test waits for what has to happen, far beyond what a loaded machine needs.
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    #[test]
-    fn a_daemon_that_accepts_and_never_answers_fails_the_status_as_a_lost_connection() {
-        let (_dir, state) = state();
-        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
-        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+    /// The failure of a `Status` of `client`, which the test waits for no longer than [`PATIENCE`].
+    fn failed_status(client: &DaemonClient) -> CommandError {
+        let client = client.clone();
         let (sent, received) = mpsc::channel();
         thread::spawn(move || {
             let result = tauri::async_runtime::block_on(client.status());
             sent.send(result).expect("the test waits for the result");
         });
-        // Held to the end of the test: the connection stays open and nothing is ever written on it.
-        let _held = listener.accept().expect("the app connects");
-
-        let error = received
+        received
             .recv_timeout(PATIENCE)
             .expect("the status gives up on a silent Daemon")
-            .expect_err("a silent Daemon gave no status");
+            .expect_err("a silent Daemon gave no status")
+    }
+
+    #[test]
+    fn a_daemon_that_accepts_and_never_answers_fails_the_status_as_a_lost_connection() {
+        let (_dir, state) = state();
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        // Held to the end of the test: the connection stays open and nothing is ever written on it.
+        let held = thread::spawn(move || listener.accept().expect("the app connects"));
+
+        let error = failed_status(&client);
+        let _held = held.join().expect("the stand-in Daemon ends");
 
         assert!(!error.is_unreachable(), "the Daemon accepted the connection: it runs");
         let json = serde_json::to_value(&error).expect("the error serializes");
@@ -364,10 +371,7 @@ mod tests {
         let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
         let mut tracker = GlyphTracker::launched();
         tracker.observe(&Answer::Response(Response::Status(StatusReport::default())), false);
-        let silent = || {
-            let error = tauri::async_runtime::block_on(client.status()).expect_err("a silent Daemon gave no status");
-            Answer::Failure(error)
-        };
+        let silent = || Answer::Failure(failed_status(&client));
 
         assert_eq!(tracker.observe(&silent(), true), Glyph::NeedsYou);
         assert_eq!(tracker.observe(&silent(), true), Glyph::Outline);
