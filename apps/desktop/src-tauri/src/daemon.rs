@@ -550,7 +550,7 @@ mod tests {
             DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(Duration::from_millis(10));
 
         // Never accepting: every connection the poller opens stays queued, where the end of the test counts it.
-        let published = polled(client, |_, elapsed| elapsed >= Duration::from_secs(2 * 60 * 60));
+        let published = polled(client, |_, elapsed| elapsed >= Duration::from_hours(2));
 
         listener.set_nonblocking(true).expect("the listener can stop waiting");
         let opened = std::iter::from_fn(|| listener.accept().ok()).count();
