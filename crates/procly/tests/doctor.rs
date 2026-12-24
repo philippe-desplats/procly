@@ -619,9 +619,10 @@ fn assert_the_restart_is_left_to_the_developer(document: &Value) {
 #[test]
 fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
     let setup = Setup::new();
+    let orphans = json!({ "name": "orphans", "status": "failed", "message": "1 Orphan", "fix": "procly gc" });
     let daemon = fake_daemon(
         setup.procly.state_dir(),
-        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [] }),
+        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [orphans] }),
         None,
     );
 
@@ -636,6 +637,12 @@ fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
     );
     assert_eq!(check(&document, "daemon")["fix"], json!("procly daemon stop"));
     assert_the_restart_is_left_to_the_developer(&document);
+    // The other problems keep their commands.
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(
+        prompt.contains("orphans: 1 Orphan\n   Commands:\n   - procly gc\n"),
+        "{prompt}"
+    );
 }
 
 #[test]
