@@ -5,7 +5,7 @@ import type { FilterControl } from "./filter";
 import { useDrawerPress } from "./useDrawerPress";
 
 /** The buttons of the list that pick an item, the tiles and the rows. */
-const PICKERS = ".tile-select, .item-select";
+const PICKERS = "[data-picker]";
 
 /** Whether `target` takes what is typed for itself, so that a letter there is not for the filter. */
 function isField(target: EventTarget | null): boolean {
