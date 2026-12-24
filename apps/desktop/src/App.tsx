@@ -39,7 +39,7 @@ import {
   PrimaryActionSlot,
   type NamedAction,
 } from "./PrimaryAction";
-import { endedItems, type EndedItem } from "./release";
+import { endedItems, runningItems, type EndedItem, type RunningItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext, useRowDoubleClick } from "./selectable";
 import { foreignToShow, resolve, selectedKey, type Selection } from "./selection";
@@ -176,6 +176,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     listed: boolean;
     branch: string | null;
     ended: EndedItem[];
+    running: RunningItem[];
     foreign: ForeignProcess[];
   } | null>(null);
 
@@ -334,6 +335,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
       listed: worktree.listed,
       branch: worktree.branch ?? null,
       ended: endedItems(worktree),
+      running: runningItems(worktree),
       foreign: worktree.foreign ?? [],
     });
   };
@@ -774,6 +776,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
             listed={releasing.listed}
             branch={releasing.branch}
             ended={releasing.ended}
+            running={releasing.running}
             foreign={releasing.foreign}
             onClose={() => {
               setReleasing(null);

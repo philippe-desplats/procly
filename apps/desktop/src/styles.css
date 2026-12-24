@@ -2676,12 +2676,17 @@ body {
   display: block;
 }
 
-.plan-lines li.plan-ended {
+.plan-lines li.plan-ended,
+.plan-lines li.plan-running {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 8px;
   color: var(--muted);
+}
+
+.plan-lines li.plan-running {
+  color: inherit;
 }
 
 .plan-soft,
@@ -2703,9 +2708,10 @@ body {
   animation: skeleton-pulse 1.2s ease-in-out infinite;
 }
 
+/* It pulses toward more contrast: at no point is a row fainter than at rest, where it is just in sight. */
 @keyframes skeleton-pulse {
   50% {
-    opacity: 0.45;
+    background: color-mix(in srgb, var(--muted) 55%, transparent);
   }
 }
 

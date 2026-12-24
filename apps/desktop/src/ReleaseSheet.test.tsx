@@ -230,6 +230,18 @@ describe("the Worktree release sheet", () => {
     expect(calls.some((call) => call.command === "release_worktree")).toBe(false);
   });
 
+  it("draws the glyph of the state and the kind of what stops, as the status holds it", async () => {
+    app();
+
+    const sheet = within(await openSheet());
+
+    const line = (await sheet.findByText("web", { selector: ".plan-name" })).closest("li") as HTMLElement;
+    expect(line.querySelector(".glyph")).toHaveAttribute("data-glyph", "healthy");
+    expect(line).toHaveTextContent("webProcess");
+    // The status holds no `cache`, so its line says no more than the report does.
+    expect(sheet.getByText("cache").closest("li")?.querySelector(".glyph")).toBeNull();
+  });
+
   it("lists what stops, what is released and what is kept, with the reason of each Lease kept", async () => {
     app();
 

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { basename } from "./labels";
 import { commandIn } from "./services";
-import { jobEndWord, serviceEndText } from "./state";
+import { jobEndWord, jobWord, runs, serviceEndText, serviceWord, type StateWord } from "./state";
 import type { AppliedRetention } from "./protocol/AppliedRetention";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { ReleaseReport } from "./protocol/ReleaseReport";
@@ -122,6 +122,39 @@ export function foreignLine(process: ForeignProcess): string {
 export interface Ended {
   jobs: number;
   services: number;
+}
+
+/** A Service or Job of a Worktree that runs, as the plan of a release draws the line that stops it. */
+export interface RunningItem {
+  kind: "service" | "job";
+  /** The name of the Service or the id of the Job, as the report of the release names it. */
+  id: string;
+  /** The name of the Service, or the command of the Job, which tells it better than its id. */
+  name: string;
+  state: StateWord;
+}
+
+/** The Services and Jobs the status holds as running for a Worktree, which the dry run only names. */
+export function runningItems(worktree: Pick<WorktreeStatus, "jobs" | "services">): RunningItem[] {
+  return [
+    ...worktree.services.flatMap((service) =>
+      runs(service)
+        ? [
+            {
+              kind: "service" as const,
+              id: service.service,
+              name: service.service,
+              state: serviceWord(service, false),
+            },
+          ]
+        : [],
+    ),
+    ...worktree.jobs.flatMap((job) =>
+      job.state === "running"
+        ? [{ kind: "job" as const, id: job.id, name: job.command, state: jobWord(job, false) }]
+        : [],
+    ),
+  ];
 }
 
 /** An ended Service or Job of a Worktree, as the plan of a release lists it. */

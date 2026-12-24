@@ -3,6 +3,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
 import { GlyphMark } from "./Glyph";
+import { StateGlyph } from "./StateMark";
 import {
   composeLine,
   deletedDirectory,
@@ -16,6 +17,7 @@ import {
   releaseWorktree,
   retentionLine,
   type EndedItem,
+  type RunningItem,
 } from "./release";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { KeptLease } from "./protocol/KeptLease";
@@ -78,6 +80,23 @@ function SkeletonPlan() {
   );
 }
 
+/**
+ * A line of what stops, named as the report names it. What the status holds as running under that name adds the glyph
+ * of its state and its kind, and the command of a Job.
+ */
+function StoppedLine({ name, item }: { name: string; item: RunningItem | undefined }) {
+  if (item === undefined) {
+    return <li>{name}</li>;
+  }
+  return (
+    <li className="plan-running">
+      <StateGlyph tone={item.state.tone} glyph={item.state.glyph} />
+      <span className="plan-name mono">{item.name}</span>
+      <span className="plan-soft">{item.kind === "job" ? "Job" : "Process"}</span>
+    </li>
+  );
+}
+
 /** What a release keeps whatever its report says: it stops and forgets, and never touches what git holds. */
 interface Untouched {
   /** The folder of the Worktree. */
@@ -93,24 +112,33 @@ function Plan({
   report,
   tense,
   ended,
+  running = [],
   untouched: { path, branch, foreign },
 }: {
   report: ReleaseReport;
   tense: Tense;
+  /** What ran when the sheet opened, which the lines of a preview are drawn from. */
+  running?: RunningItem[];
   /** Listed under "Already ended" before a release, the group being left out when there is none. */
   ended: EndedItem[];
   untouched: Untouched;
 }) {
   const preview = tense === "preview";
   const deleted = deletedDirectory(report);
+  const itemOf = (kind: RunningItem["kind"], id: string): RunningItem | undefined =>
+    running.find((item) => item.kind === kind && item.id === id);
   return (
     <>
       <div className="plan">
         <PlanGroup
           title={preview ? "Will stop" : "Stopped"}
           lines={[
-            ...report.services.map((service) => <li key={`service:${service}`}>{service}</li>),
-            ...report.jobs.map((job) => <li key={`job:${job}`}>{`Job ${job}`}</li>),
+            ...report.services.map((service) => (
+              <StoppedLine key={`service:${service}`} name={service} item={itemOf("service", service)} />
+            )),
+            ...report.jobs.map((job) => (
+              <StoppedLine key={`job:${job}`} name={`Job ${job}`} item={itemOf("job", job)} />
+            )),
           ]}
         />
         {ended.length === 0 ? null : (
@@ -205,10 +233,13 @@ export function ReleaseSheet({
   listed,
   branch,
   ended,
+  running: toStop,
   foreign,
   onClose,
   onChanged,
 }: {
+  /** The Services and Jobs the status held as running for the Worktree when the sheet opened. */
+  running: RunningItem[];
   path: string;
   /** The branch of the Worktree when the sheet opened, null on a detached `HEAD`, which a release keeps. */
   branch: string | null;
@@ -341,7 +372,7 @@ export function ReleaseSheet({
               ) : (
                 <p>Nothing runs in this Worktree.</p>
               )}
-              <Plan report={report} tense="preview" ended={ended} untouched={untouched} />
+              <Plan report={report} tense="preview" ended={ended} running={toStop} untouched={untouched} />
               {forgotten === "" ? null : (
                 <p>
                   {`The release forgets ${forgotten} of this Worktree, so procly wait, procly logs and procly status no longer know them.`}
