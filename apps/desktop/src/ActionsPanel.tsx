@@ -41,8 +41,18 @@ function marked(label: string, letters: number[]): ReactNode {
  * The one Actions panel of the window, anchored at its bottom right. The field takes the focus and keeps it: typing
  * ranks the entries, the arrows move the highlight, Enter runs the highlighted entry and Escape closes. Closed with the
  * keyboard, or by what an entry ran, it gives the focus back to what had it. `onClose` takes it off the screen.
+ * `barActs` says whether the bottom bar names what Enter does: while it names nothing, Enter after ⌘K does nothing
+ * either, until the developer moves onto an entry or types.
  */
-export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; onClose: () => void }) {
+export function ActionsPanel({
+  sections,
+  barActs,
+  onClose,
+}: {
+  sections: PanelSection[];
+  barActs: boolean;
+  onClose: () => void;
+}) {
   const [query, setQuery] = useState("");
   // The entry the developer moved to, by id, so that a new answer of the Daemon never moves Enter to another one.
   const [moved, setMoved] = useState<string | null>(null);
@@ -55,9 +65,11 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
   const groups = groupsOf(sections, query);
   const rows = groups.flatMap((group) => group.entries);
   const entries = rows.map(({ entry }) => entry);
-  // A held entry ranks last, so when it comes first there is nothing else: none is highlighted until an arrow moves
-  // onto it, and Enter runs nothing.
-  const waits = rows[0]?.held === true;
+  // A held entry ranks last, so when it comes first there is nothing else.
+  const onlyHeld = rows[0]?.held === true;
+  // Enter runs the highlighted entry, so none is highlighted by itself when only a held one answers, nor in the
+  // sections while the bar names nothing: the first of them may restart or stop what is selected.
+  const waits = onlyHeld || (query.trim() === "" && !barActs);
   const found = entries.findIndex((entry) => entry.id === moved);
   const active = found === -1 ? (waits ? -1 : 0) : found;
   const idOf = (index: number): string => `${id}entry-${String(index)}`;
@@ -112,6 +124,13 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
       role="dialog"
       aria-label="Actions"
       className="actions-panel"
+      // The keys go through the field, so a press anywhere in the panel leaves it the focus. A press in the field
+      // itself places its caret.
+      onMouseDown={(event) => {
+        if (event.target !== field.current) {
+          event.preventDefault();
+        }
+      }}
       onKeyDown={(event) => {
         switch (event.key) {
           case "ArrowDown":
@@ -139,16 +158,7 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
         event.preventDefault();
       }}
     >
-      <div
-        role="listbox"
-        aria-label="Actions"
-        id={`${id}list`}
-        className="actions-list"
-        // The field keeps the focus while the pointer picks an entry.
-        onMouseDown={(event) => {
-          event.preventDefault();
-        }}
-      >
+      <div role="listbox" aria-label="Actions" id={`${id}list`} className="actions-list">
         {groups.map((group) => (
           <div key={group.title} role="group" aria-label={group.title}>
             <p className="actions-section" aria-hidden="true">
@@ -165,7 +175,7 @@ export function ActionsPanel({ sections, onClose }: { sections: PanelSection[]; 
                   className={entry.destructive === true ? "actions-entry destructive" : "actions-entry"}
                   onMouseMove={() => {
                     // A nudge of the mouse never gives Enter a held entry, a click runs it.
-                    if (!waits) {
+                    if (!onlyHeld) {
                       setMoved(entry.id);
                     }
                   }}

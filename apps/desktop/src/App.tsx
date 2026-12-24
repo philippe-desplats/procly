@@ -690,7 +690,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
               panelOpen={panel}
               onActions={togglePanel}
             />
-            {panel ? <ActionsPanel sections={sections} onClose={closePanel} /> : null}
+            {panel ? (
+              <ActionsPanel sections={sections} barActs={named !== null} onClose={closePanel} />
+            ) : null}
           </div>
         </PrimaryActionSlot.Provider>
         {releasing === null ? null : (

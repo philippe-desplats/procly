@@ -664,6 +664,175 @@ describe("the keyboard in the Actions panel", () => {
   });
 });
 
+/** A copy of the scene that `change` has altered, the Main worktree first. */
+function altered(
+  change: (worktrees: Extract<Response, { response: "status" }>["repositories"][number]["worktrees"]) => void,
+): Response {
+  const answer = structuredClone(scene) as Extract<Response, { response: "status" }>;
+  change(answer.repositories.flatMap((repository) => repository.worktrees));
+  return answer as Response;
+}
+
+/** The scene with `state` in the place of the state of the `docs` Service of the Main worktree, which listens. */
+const docsIn = (state: object): Response =>
+  altered((worktrees) => {
+    Object.assign(worktrees[0]?.services[0] ?? {}, state);
+  });
+
+const composeWithoutPort = altered((worktrees) => {
+  Object.assign(worktrees[1]?.containers?.[0] ?? {}, { port: null });
+});
+
+/** What no entry of the panel may send by itself. */
+const ACTS = ["restart_service", "stop_service"];
+
+describe("Enter after ⌘K while the bar names nothing", () => {
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+  });
+
+  it.each<[string, Response, string, string, string]>([
+    ["a healthy Service with no port", docsIn({ port: null }), "web", "docs", "Restart"],
+    ["a starting Service", docsIn({ state: "starting" }), "web", "docs", "Restart"],
+    ["a restarting Service", docsIn({ state: "restarting" }), "web", "docs", "Restart"],
+    [
+      "a Service that ended with a code 0",
+      docsIn({ state: "ended", end: { kind: "exited", code: 0 }, port: null }),
+      "web",
+      "docs",
+      "Restart",
+    ],
+    ["a Compose container with no port", composeWithoutPort, "web-fix", "cache", "Stop"],
+  ])("does nothing on %s, until an arrow moves onto an entry", async (_, response, folder, name, first) => {
+    const written = clipboard();
+    const calls = rust(response);
+    await open();
+    pick(folder, name);
+    await choose("actions");
+
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(hints()).toEqual([]);
+    await press("Enter");
+
+    expect(panel()).toBeInTheDocument();
+    expect(calls.filter((call) => ACTS.includes(call.command))).toEqual([]);
+    expect(written).toEqual([]);
+
+    await press("ArrowDown");
+    expect(highlighted()).toBe(first);
+    await press("Enter");
+    expect(calls.filter((call) => ACTS.includes(call.command))).toHaveLength(1);
+  });
+
+  it("highlights nothing with nothing selected", async () => {
+    rust();
+    await open();
+
+    await choose("actions");
+
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(hints()).toEqual([]);
+  });
+
+  it("highlights the entry the pointer moves onto", async () => {
+    rust(docsIn({ port: null }));
+    await open();
+    pick("web", "docs");
+    await choose("actions");
+
+    fireEvent.mouseMove(within(panel()).getByRole("option", { name: /^Stop/ }));
+
+    expect(highlighted()).toBe("Stop");
+  });
+
+  it("highlights the best match of what is typed, which asks for it", async () => {
+    rust(docsIn({ port: null }));
+    await open();
+    pick("web", "docs");
+    await choose("actions");
+
+    type("rst");
+    expect(highlighted()).toBe("Restart");
+
+    type("");
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+  });
+
+  it("takes the highlight away once a new answer leaves the bar with nothing to name", async () => {
+    const calls = rust();
+    await open();
+    pick("web", "docs");
+    await choose("actions");
+    expect(highlighted()).toBe("Open localhost:18700");
+
+    await act(async () => {
+      await emit("daemon-update", {
+        at_ms: AT,
+        response: docsIn({ state: "starting" }),
+        needs_you: needsYou,
+        seen: [],
+      });
+    });
+    await press("Enter");
+
+    expect(within(panel()).queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(calls.filter((call) => ACTS.includes(call.command))).toEqual([]);
+  });
+});
+
+describe("a press inside the Actions panel", () => {
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+  });
+
+  // jsdom moves no focus on a press: a press whose default is prevented leaves it in the field.
+  it("leaves the focus in the field, wherever it lands but the field itself", async () => {
+    rust();
+    await open();
+    pick("web-fix", "web");
+    await choose("actions");
+
+    const within_ = within(panel());
+    for (const target of [panel(), within_.getByText("⌘K"), within_.getByRole("listbox")]) {
+      expect(fireEvent.mouseDown(target), target.outerHTML.slice(0, 80)).toBe(false);
+    }
+    // The field keeps its own press, which places the caret.
+    expect(fireEvent.mouseDown(field())).toBe(true);
+    type("zzz");
+    expect(fireEvent.mouseDown(within_.getByText('No action matches "zzz"'))).toBe(false);
+  });
+});
+
+describe("the ⌘C keycap", () => {
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+  });
+
+  // The text selected here is what was typed: jsdom drops a selection of the page when the field takes the focus.
+  it.each<[string, string]>([
+    ["web", "Copy port 18731"],
+    ["node server.js", "Copy kill 4812"],
+  ])("leaves the entry of %s while text is selected, which ⌘C then copies", async (name, label) => {
+    rust();
+    await open();
+    pick("web-fix", name);
+    await choose("actions");
+    type("copy");
+    const entry = (): HTMLElement => within(panel()).getByRole("option", { name: new RegExp(label) });
+    expect(entry()).toHaveTextContent("⌘C");
+
+    await act(async () => {
+      (field() as HTMLInputElement).setSelectionRange(0, 4);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    expect(entry()).not.toHaveTextContent("⌘C");
+  });
+});
+
 /** A clipboard that keeps what is written to it. */
 function clipboard(): string[] {
   const written: string[] = [];

@@ -113,11 +113,13 @@ function itemActions(input: PanelInput, selected: Selected): PanelAction[] {
     const url = leaseUrl(selected.service, port);
     listed.push({ id: "open", label: `Open localhost:${String(port)}`, run: () => input.openLocalhost(url) });
   }
+  // While text is selected, the menu bar leaves ⌘C to the standard Copy.
+  const copyKey = context.text_selected ? undefined : KEYS["copy-main-value"];
   if (kill !== null) {
     listed.push({
       id: "kill",
       label: `Copy ${kill}`,
-      keys: KEYS["copy-main-value"],
+      keys: copyKey,
       run: () => copy(kill, `Copied ${kill}`),
     });
   }
@@ -126,7 +128,7 @@ function itemActions(input: PanelInput, selected: Selected): PanelAction[] {
       id: "port",
       label: `Copy port ${String(port)}`,
       // ⌘C copies the command of a Foreign process rather than its port.
-      keys: kill === null ? KEYS["copy-main-value"] : undefined,
+      keys: kill === null ? copyKey : undefined,
       run: () => copy(String(port), `Copied port ${String(port)}`),
     });
   }
