@@ -170,6 +170,23 @@ pub fn connect_or_start(state: &StateDir, exe: &Path) -> Result<Connection, Clie
 }
 
 impl Connection {
+    /// Gives up on the answer when nothing comes from the Daemon for `deadline`, which fails the stream with
+    /// [`ClientError::Connection`]. A connection has no deadline unless this sets one, so that a request which
+    /// legitimately waits, on a health check, a Job or a followed Output, waits as long as it takes.
+    ///
+    /// # Errors
+    ///
+    /// When the socket refuses the deadline, which a `deadline` of zero does.
+    pub fn with_read_deadline(self, deadline: Duration) -> Result<Self, ClientError> {
+        self.stream
+            .set_read_timeout(Some(deadline))
+            .map_err(|source| ClientError::Connection {
+                path: self.socket.clone(),
+                source,
+            })?;
+        Ok(self)
+    }
+
     /// Sends `request`, the one request of this connection, and returns the stream of responses to it.
     ///
     /// # Errors
@@ -321,4 +338,60 @@ fn start_daemon(state: &StateDir, exe: &Path) -> Result<(), ClientError> {
             source,
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_request_that_waits_is_read_with_no_deadline() {
+        let dir = tempfile::Builder::new()
+            .prefix("pcd")
+            .tempdir()
+            .expect("the temporary directory can be created");
+        let state = StateDir::at(dir.path());
+        let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let cwd = PathBuf::from("/p/work/acme/web");
+        // `up` waiting on health, `run` and `wait` on a Job, and a followed Output.
+        let waiting = [
+            Request::Up {
+                service: None,
+                cwd: cwd.clone(),
+                env: Vec::new(),
+                gitignore: false,
+            },
+            Request::Run {
+                command: "make build".to_owned(),
+                cwd: cwd.clone(),
+                env: Vec::new(),
+                timeout_ms: 600_000,
+            },
+            Request::Wait {
+                job: "3f9a1c2e".to_owned(),
+            },
+            Request::Logs {
+                name: "api".to_owned(),
+                cwd,
+                env: Vec::new(),
+                follow: true,
+            },
+        ];
+
+        for request in waiting {
+            let responses = connect(&state)
+                .expect("the socket takes the connection")
+                .send(&request)
+                .expect("the request is sent");
+
+            let deadline = responses
+                .reader
+                .get_ref()
+                .read_timeout()
+                .expect("the socket tells its deadline");
+            assert_eq!(deadline, None, "{request:?}");
+        }
+    }
 }

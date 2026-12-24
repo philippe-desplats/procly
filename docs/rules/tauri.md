@@ -24,6 +24,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 - **NEVER** poll the Daemon from the frontend or from a command, every refresh goes through the one poller task the app spawns at startup.
   - A JavaScript timer in a hidden webview is throttled by WebKit and App Nap, and the menu must stay current with the window closed. Each `Status` spawns 4 processes plus 1 per Repository, so 2 pollers double that cost.
   - The poller keeps 1 `Status` in flight, waits at least 4 times the last one's duration, ticks every 2 s with the window in front, 10 s visible, 30 s closed, and pauses while the Mac sleeps. Without a Daemon it only calls `connect`, every 5 s visible and 30 s otherwise.
+  - `Status` is the one request the app reads with a deadline, 8 s of silence. A `Status` given up fails as `connection` and not as `unreachable`, since the Daemon took the connection and runs: the window shows the banner of an outage, and the tray keeps its rule for a timeout. A request that waits, a restart or a followed Output, has no deadline.
   - Example: the `refresh` command behind ⌘R sends a message to the poller asking for an immediate tick, it never calls `client.send` itself.
 
 - **ALWAYS** reach `doctor` and `daemon stop` by running `procly doctor --json` and `procly daemon stop --json`, never through a socket request.

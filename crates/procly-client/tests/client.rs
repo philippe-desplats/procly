@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -188,6 +189,45 @@ fn a_response_of_another_protocol_version_ends_the_stream_with_its_version() {
     ));
     assert!(responses.next().is_none());
     daemon.join().unwrap();
+}
+
+#[test]
+fn a_read_deadline_ends_the_stream_of_a_daemon_that_never_answers() {
+    let (_dir, state) = state();
+    // Bound and never accepting: the system takes the connection and the request, nobody reads them.
+    let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+    let connection = connect(&state)
+        .unwrap()
+        .with_read_deadline(Duration::from_millis(100))
+        .unwrap();
+    let (sent, received) = mpsc::channel();
+
+    thread::spawn(move || {
+        let result = connection.send(&wait()).unwrap().answer(|_| ());
+        sent.send(result).expect("the test waits for the result");
+    });
+    let result = received.recv_timeout(DEADLINE).expect("the client gives up");
+
+    let error = result.expect_err("a silent Daemon gives no answer");
+    assert!(
+        matches!(
+            &error,
+            ClientError::Connection { path, source }
+                if *path == state.socket()
+                    && matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_read_deadline_of_zero_is_refused() {
+    let (_dir, state) = state();
+    let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+
+    let result = connect(&state).unwrap().with_read_deadline(Duration::ZERO);
+
+    assert!(matches!(result, Err(ClientError::Connection { .. })), "{result:?}");
 }
 
 #[test]
