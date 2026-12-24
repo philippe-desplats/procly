@@ -61,7 +61,9 @@ import { RemovedMark } from "./Rows";
 import { runs } from "./state";
 import { formatMoment } from "./time";
 import { ToastProvider } from "./Toast";
+import { OutageBanner } from "./OutageBanner";
 import { useOpening } from "./useOpening";
+import { useOutage } from "./useOutage";
 import { OutsideRepositoriesScreen, worktreeIsEmpty, WorktreeScreen } from "./WorktreeScreen";
 
 /**
@@ -96,7 +98,9 @@ export function App(props: AppProps) {
 }
 
 function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const answer = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // What the window draws: the last Status stays on screen while a short outage lasts.
+  const { snapshot, outage } = useOutage(answer);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
   // A failure to open a Worktree from the menu bar or from the context menu of a Worktree, shown above the center.
@@ -182,7 +186,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
 
   // The release banner reads the machine checks, and the sidebar counts the Orphans, so both run once when the Daemon
   // first answers, on no timer, rather than waiting for a visit to Doctor or the Orphans or a Refresh.
-  const answering = snapshot.kind === "status";
+  const answering = answer.kind === "status";
   const launched = useRef(false);
   useEffect(() => {
     if (answering && !launched.current) {
@@ -487,6 +491,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
               outside={outside}
               outsideJobs={snapshot.kind === "status" ? snapshot.report.jobs_outside_repositories.length : 0}
               updatedAt={snapshot.kind === "status" ? snapshot.at : null}
+              answering={answering}
               doctor={doctorRun}
               orphanScan={orphanDryRun}
               needsYou={needsYou}
@@ -511,7 +516,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
               }}
             />
           </nav>
-          <div className="workspace">
+          {/* Greyed while the Daemon does not answer: what is on screen is the last thing it said. */}
+          <div className={outage === null ? "workspace" : "workspace stale"}>
+            {outage === null ? null : <OutageBanner outage={outage} onRetry={refresh} />}
             <main className="pane center">
               {openingError === null ? null : (
                 <p role="alert" className="error">
@@ -647,7 +654,7 @@ function RefreshControls({ snapshot, store, doctor, orphans }: RefreshProps) {
           void store.refresh();
           void doctor.refresh();
           // The scan asks the Daemon, which a Daemon that does not answer cannot give.
-          if (snapshot.kind === "status") {
+          if (store.getSnapshot().kind === "status") {
             void orphans.run();
           }
         }}
@@ -687,6 +694,7 @@ function Sidebar({
   outside,
   outsideJobs,
   updatedAt,
+  answering,
   doctor,
   orphanScan,
   needsYou,
@@ -709,6 +717,8 @@ function Sidebar({
   outsideJobs: number;
   /** When the poller last read a Status, `null` while none was read. */
   updatedAt: number | null;
+  /** Whether the Daemon answers now, and not only in the last state kept on screen. */
+  answering: boolean;
   /** The last run of doctor for the machine, which the footer counts the problems of. */
   doctor: DoctorState;
   /** The last dry run of `Gc`, which the footer counts the Orphans of. */
@@ -760,6 +770,7 @@ function Sidebar({
       )}
       <SidebarFooter
         updatedAt={updatedAt}
+        answering={answering}
         doctor={doctor}
         orphans={orphanScan}
         checking={checking}

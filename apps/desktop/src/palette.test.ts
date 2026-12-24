@@ -184,6 +184,30 @@ describe("the palette", () => {
     expectContrast(theme, ["--switch-edge"], 3, (surface) => surface === "--panel" || surface === "--tile");
   });
 
+  // The lime of a switch on holds under 3:1 on a light surface, so a track may be read by its fill or by its outline.
+  // Each state is read from what the stylesheet draws: the track, then what `:checked` puts over it.
+  it.each(THEMES)("keeps the track of a switch at 3:1 in the %s theme, off and on", (theme) => {
+    const colours = palette()[theme];
+    const rule = (selector: string): string =>
+      new RegExp(`\\n${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    /** The colour of the last declaration of `property`, empty when it names no token. */
+    const drawn = (declarations: string, property: RegExp): string => {
+      const value = [...declarations.matchAll(property)].at(-1)?.[1] ?? "";
+      return colours.get(/var\((--[\w-]+)\)/.exec(value)?.[1] ?? "") ?? "";
+    };
+    const off = rule(".switch");
+    const states = { off, on: `${off}${rule(".switch:checked")}` };
+    for (const [state, track] of Object.entries(states)) {
+      const fill = drawn(track, /(?<![\w-])background(?:-color)?:([^;]*);/g);
+      const outline = drawn(track, /(?<![\w-])border(?:-color)?:([^;]*);/g);
+      for (const surface of ["--panel", "--tile"]) {
+        const under = colours.get(surface) ?? "";
+        const ratios = [fill, outline].map((colour) => (colour === "" ? 1 : contrast(colour, under)));
+        expect(Math.max(...ratios), `a switch ${state} on ${surface}, ${theme}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
   it.each(THEMES)("keeps the selection bar at 3:1 on every surface in the %s theme", (theme) => {
     expectContrast(theme, ["--marker"], 3);
   });

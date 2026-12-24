@@ -35,10 +35,12 @@ function lastRun(state: DoctorState): LastRun | null {
  * The foot of the sidebar: Doctor with the problems of its last run and when it ran, Orphans with the count of the last
  * dry run, the line of the Daemon under them, and Settings pinned last. Every time is absolute, since an age would drift between two ticks.
  * A count is drawn only once a run happened and found something, so nothing is invented before the first run.
- * `updatedAt` is when the poller last read a Status, `null` while none was read.
+ * `updatedAt` is when the poller last read a Status, `null` while none was read. `answering` is false while the Daemon
+ * does not answer and the window keeps that Status on screen.
  */
 export function SidebarFooter({
   updatedAt,
+  answering = true,
   doctor,
   orphans,
   checking,
@@ -49,6 +51,7 @@ export function SidebarFooter({
   onSettings,
 }: {
   updatedAt: number | null;
+  answering?: boolean;
   doctor: DoctorState;
   orphans: OrphanScan;
   checking: boolean;
@@ -78,7 +81,9 @@ export function SidebarFooter({
         <span className="row-name">Orphans</span>
         {orphaned === null || orphaned === 0 ? null : <span className="row-count">{orphaned}</span>}
       </button>
-      {updatedAt === null ? null : <DaemonLine version={version} updatedAt={updatedAt} answering />}
+      {updatedAt === null ? null : (
+        <DaemonLine version={version} updatedAt={updatedAt} answering={answering} />
+      )}
       <button type="button" className="row" aria-current={settings ? "true" : undefined} onClick={onSettings}>
         <span className="row-name">Settings</span>
         <span className="caption">⌘,</span>
