@@ -1169,6 +1169,11 @@ body {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
+/* Room to read a path in: rather than squeeze it, the line sends what follows the title down. */
+.worktree-bar .title-block {
+  min-width: min(100%, 360px);
+}
+
 .worktree-facts {
   display: flex;
   flex-wrap: wrap;

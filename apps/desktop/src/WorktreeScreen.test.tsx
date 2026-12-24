@@ -876,6 +876,35 @@ describe("the Outside Repositories screen", () => {
     expect(within(jobs).getAllByRole("list")).toHaveLength(2);
   });
 
+  it("moves across its tiles with the arrow keys, from one directory to the next", async () => {
+    const status = scene as Extract<Response, { response: "status" }>;
+    app(
+      {},
+      {
+        ...status,
+        jobs_outside_repositories: [
+          { id: "c0ffee01", command: "make watch", cwd: "/p/tmp/scratch", state: "running" },
+          { id: "d00df00d", command: "npx serve", cwd: "/p/tmp/site", state: "running" },
+        ],
+      },
+    );
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^\d+ Jobs?$/ }));
+    const center = screen.getByRole("main");
+    const first = await within(center).findByRole("button", { name: /^make watch/ });
+    const second = within(center).getByRole("button", { name: /^npx serve/ });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return new DOMRect(0, this === second ? 100 : 0, 190, 60);
+    });
+    first.focus();
+
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+
+    expect(document.activeElement).toBe(second);
+    expect(second).toHaveAttribute("aria-pressed", "true");
+    vi.restoreAllMocks();
+  });
+
   it("says a Job there holds no Lease and nothing releases it", async () => {
     app();
     render(<App store={createDaemonStore()} />);

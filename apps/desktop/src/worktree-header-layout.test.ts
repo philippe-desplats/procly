@@ -28,14 +28,17 @@ const px = (text: string | undefined): number => {
 };
 
 /**
- * What the window really draws, measured on the real app by the verifier. jsdom lays nothing out, so these stand in
- * for the width of the content the stylesheet has to make room for.
+ * What the window really draws, measured in WebKit, its engine. jsdom lays nothing out, so these stand in for the width
+ * of the content the stylesheet has to make room for.
  */
 const MEASURED = {
-  openInEditor: 108.2,
-  openInTerminal: 123.9,
-  updatedAt: 110,
+  openInEditor: 133,
+  openInTerminal: 149.1,
+  release: 79.7,
+  updatedAt: 110.8,
   refresh: 68.5,
+  /** A path of some 45 characters in the small monospace face, with its icon. */
+  path: 340,
   /** "Main worktree" in the small size, the widest thing that sits beside the name of a folder. */
   legend: 80,
 };
@@ -46,8 +49,8 @@ const MEASURED = {
  */
 const NAME = 90;
 
-/** The widths the center column takes at the 2 windows that bound the layout: 1280 px, and the minimum of 960 px. */
-const COLUMN = { at1280: 660, narrowest: 380 };
+/** The widths the center column takes beside the sidebar: at 1280 px, at the 1100 px of a new window, and at 960 px. */
+const COLUMN = { at1280: 1044, at1100: 864, narrowest: 724 };
 
 interface Item {
   name: string;
@@ -79,9 +82,18 @@ function layOut(column: number): { lines: Item[][]; overflow: string[]; titleWid
     const size = sizes.reduce((sum, one) => sum + one, 0) + groupGap * (sizes.length - 1);
     return { name, size, least: Math.max(...sizes) };
   };
+  // The title of a Worktree asks for a width of its own on top of its words, which its facts are read in.
+  const least = /min\(100%, (\d+)px\)/.exec(
+    value(declarations(".worktree-bar .title-block"), "min-width") ?? "",
+  );
+  const asked = block[2] === "auto" ? words : px(block[2]);
   const items: Item[] = [
-    { name: "title", size: block[2] === "auto" ? words : px(block[2]), least: shrinks ? 0 : words },
-    group("actions", [MEASURED.openInEditor, MEASURED.openInTerminal]),
+    {
+      name: "title",
+      size: Math.max(asked, Math.min(inner, Number(least?.[1] ?? 0))),
+      least: shrinks ? 0 : words,
+    },
+    group("actions", [MEASURED.openInEditor, MEASURED.openInTerminal, MEASURED.release]),
     group("controls", [MEASURED.updatedAt, MEASURED.refresh]),
   ];
   const lines: Item[][] = [[]];
@@ -123,16 +135,20 @@ describe("the title line of a screen", () => {
     expect(titleWidth).toBeGreaterThanOrEqual(NAME + MEASURED.legend);
   });
 
+  it("moves the controls down at 1100 px rather than squeeze the path under the title", () => {
+    const { lines, overflow, titleWidth } = layOut(COLUMN.at1100);
+
+    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title", "actions"], ["controls"]]);
+    expect(overflow).toEqual([]);
+    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
+  });
+
   it("puts the buttons and the controls under the title at the narrowest window, none leaving the column", () => {
     const { lines, overflow, titleWidth } = layOut(COLUMN.narrowest);
 
-    expect(lines.map((line) => line.map((item) => item.name))).toEqual([
-      ["title"],
-      ["actions"],
-      ["controls"],
-    ]);
+    expect(lines.map((line) => line.map((item) => item.name))).toEqual([["title"], ["actions", "controls"]]);
     expect(overflow).toEqual([]);
-    expect(titleWidth).toBeGreaterThanOrEqual(NAME + MEASURED.legend);
+    expect(titleWidth).toBeGreaterThanOrEqual(MEASURED.path);
   });
 
   it("never shrinks the title below its words, and only cuts it at the width of the column", () => {
