@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "result": "problems",
+  "checks": [
+    {
+      "name": "docker_compose",
+      "status": "failed",
+      "message": "docker found no compose plugin in this environment, with HOME=/p/home and DOCKER_CONFIG=unset, the plugin is usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)",
+      "fix": "docker info"
+    },
+    {
+      "name": "daemon",
+      "status": "passed",
+      "message": "the Daemon answers and runs procly 0.7.1",
+      "fix": null
+    },
+    {
+      "name": "session_unit",
+      "status": "warning",
+      "message": "the Session unit /p/home/Library/LaunchAgents/io.github.philippe-desplats.procly.plist is not installed, the Daemon does not start with your session",
+      "fix": "procly unit install"
+    },
+    {
+      "name": "state_documents",
+      "status": "passed",
+      "message": "every state document can be read",
+      "fix": null
+    },
+    {
+      "name": "configuration",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "compose_file",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "rules",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard_codex",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "guard_cursor",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "portless",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "worktrunk_hooks",
+      "status": "skipped",
+      "message": "this directory is in no git Repository",
+      "fix": null
+    },
+    {
+      "name": "leased_ports",
+      "status": "failed",
+      "message": "lease web.debug port 24181 of /p/work/acme/web is held by process 80773 procly-test-server, which Procly did not start",
+      "fix": "kill 80773"
+    },
+    {
+      "name": "orphans",
+      "status": "passed",
+      "message": "no removed Worktree left anything behind",
+      "fix": null
+    },
+    {
+      "name": "portless_aliases",
+      "status": "passed",
+      "message": "every Portless alias Procly made is held by a Lease",
+      "fix": null
+    }
+  ],
+  "prompt": "`procly doctor` checked this machine and found 2 problems listed below. Fix them in the order listed. For each problem, run the commands under it, one after the other, then say what you did. A command may only diagnose its problem instead of fixing it: then explain what it found. Run no other command and change nothing else, unless the lines under a problem ask you to. Do not start a Procly Daemon yourself. A problem with no command is one no command fixes: explain what is wrong and what you would do, and change nothing.\n\n1. docker_compose: docker found no compose plugin in this environment, with HOME=/p/home and DOCKER_CONFIG=unset, the plugin is usually declared in $HOME/.docker/config.json (cliPluginsExtraDirs)\n   Commands:\n   - docker info\n\n2. leased_ports: lease web.debug port 24181 of /p/work/acme/web is held by process 80773 procly-test-server, which Procly did not start\n   Port 24181 is held by process 80773 procly-test-server, which Procly did not start and never stops. Find out whether one of your own sessions started it, for example a dev server or a container you ran. To look, you may run:\n   - ps -o pid,ppid,command -p 80773\n   If you started it, stop it the way you started it, for example end that command in your own terminal session, then say what you stopped.\n   If you did not start it, or you cannot tell, leave it running and tell the developer it holds port 24181.\n",
+  "agent": null,
+  "daemon_version": "0.7.1"
+}
