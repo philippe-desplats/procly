@@ -6,15 +6,12 @@ import { App } from "./App";
 import { createDaemonStore, type Update } from "./daemon";
 import type { DoctorDocument, DoctorState } from "./doctor";
 import machine from "./fixtures/doctor.json";
-import reworded from "./fixtures/doctor-daemon-reworded.json";
 import noDaemon from "./fixtures/doctor-no-daemon.json";
-import drift from "./fixtures/doctor-release-drift.json";
 import repairs from "./fixtures/doctor-worktree-repairs.json";
 import recordedGc from "./fixtures/gc.json";
 import recordedStatus from "./fixtures/status.json";
 import type { OrphanScan } from "./orphan-scan";
 import type { GcReport } from "./protocol/GcReport";
-import { daemonLine } from "./test-rows";
 import type { Response } from "./protocol/Response";
 import { SidebarFooter } from "./SidebarFooter";
 
@@ -193,70 +190,16 @@ describe("the Orphans entry of the sidebar footer", () => {
   });
 });
 
-describe("the Daemon line of the sidebar footer", () => {
-  afterEach(cleanup);
-
-  it("names the version the Daemon runs and the absolute time of the last Status", () => {
-    footer();
-
-    expect(screen.getByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"))).toBeInTheDocument();
-  });
-
-  it("says the Daemon runs another release than this app when it does", () => {
-    footer({ doctor: reported(drift) });
-
-    expect(screen.getByText(daemonLine("Daemon 0.4.0, updated at 14:01:12"))).toBeInTheDocument();
-  });
-
-  it("names the version from the daemon_version field when the message of the daemon check holds none", () => {
-    footer({ doctor: reported(reworded) });
-
-    expect(screen.getByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"))).toBeInTheDocument();
-  });
-
-  it("leaves the version out while doctor has not named one", () => {
-    footer({ doctor: NEVER_CHECKED });
-
-    expect(screen.getByText(daemonLine("Daemon, updated at 14:01:12"))).toBeInTheDocument();
-  });
-
-  it("keeps its time apart from its words, so that the cut of a narrow sidebar takes the words and leaves the time", () => {
-    footer();
-
-    const text = screen.getByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"));
-    expect(text).toHaveAttribute("title", "Daemon 0.5.0, updated at 14:01:12");
-    expect(text.querySelector(".daemon-line-words")).toHaveTextContent("Daemon 0.5.0, updated at");
-    expect(text.querySelector(".daemon-line-time")).toHaveTextContent("14:01:12");
-    expect(text.parentElement?.children).toHaveLength(2);
-  });
-
-  it("is a quiet dot beside the line, not a control", () => {
-    const { container } = footer();
-
-    const line = screen.getByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"))
-      .parentElement as HTMLElement;
-    expect(line.querySelector('[data-glyph="healthy"]')).not.toBeNull();
-    expect(within(container).getAllByRole("button")).toHaveLength(3);
-  });
-
-  it("is absent while no Status was read", () => {
-    footer({ updatedAt: null });
-
-    expect(screen.queryByText(/^Daemon/)).not.toBeInTheDocument();
-  });
-});
-
 describe("the sidebar footer", () => {
   afterEach(cleanup);
 
-  it("puts the Daemon line under the Doctor and Orphans counters, and Settings pinned last", () => {
+  it("holds the Doctor and Orphans counters, and Settings pinned last, without the Daemon status", () => {
     const { container } = footer();
 
     const foot = container.firstElementChild as HTMLElement;
     expect([...foot.children].map((child) => child.textContent)).toEqual([
       "Doctor 31",
       "Orphans6",
-      "Daemon 0.5.0, updated at 14:01:12",
       "Settings⌘,",
     ]);
   });
@@ -303,7 +246,7 @@ describe("the sidebar footer of the window", () => {
     clearMocks();
   });
 
-  it("counts the problems, the Orphans and names the Daemon once the launch scans answered", async () => {
+  it("counts the problems and the Orphans once the launch scans answered", async () => {
     rust();
 
     render(<App store={createDaemonStore()} />);
@@ -315,13 +258,12 @@ describe("the sidebar footer of the window", () => {
       }),
     ).toBeVisible();
     expect(within(sidebar).getByRole("button", { name: /^Orphans6$/ })).toBeVisible();
-    expect(within(sidebar).getByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"))).toBeVisible();
   });
 
   it("scans again on Refresh, and only then, since nothing runs on a timer", async () => {
     const commands = rust();
     render(<App store={createDaemonStore()} />);
-    await screen.findByText(daemonLine("Daemon 0.5.0, updated at 14:01:12"));
+    await screen.findByRole("button", { name: /^Orphans6$/ });
     expect(commands.filter((command) => command === "list_orphans")).toHaveLength(1);
 
     fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));

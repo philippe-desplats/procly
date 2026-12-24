@@ -10,7 +10,6 @@ import machine from "./fixtures/doctor.json";
 import gc from "./fixtures/gc.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
-import { daemonLine } from "./test-rows";
 
 const status: Response = recorded as Response;
 
@@ -48,6 +47,7 @@ function clipboard(): string[] {
 /** The 3 parts of the 3-pane shell, which a Daemon that cannot be read leaves nothing to put in. */
 function expectNoShell(): void {
   expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("contentinfo", { name: "Action bar" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
   expect(screen.queryByText(/^Updated /)).not.toBeInTheDocument();
@@ -114,11 +114,10 @@ describe("a Daemon that does not answer well", () => {
     expect(screen.getByText("unreadable answer from the daemon")).toBeInTheDocument();
   });
 
-  it("keeps the Daemon line with the time of the last Status that answered, and no quiet glyph", async () => {
+  it("keeps the Daemon release with the time of the last Status that answered, and no quiet glyph", async () => {
     rust(answered(), { doctor: () => machine, list_orphans: () => gc });
     render(<App store={createDaemonStore()} />);
-    const sidebar = await screen.findByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
+    await within(await screen.findByRole("contentinfo", { name: "Action bar" })).findByText("Daemon 0.5.0");
 
     vi.useFakeTimers();
     await tick({ ...failed(UNREADABLE), at_ms: AT + 60_000 });
@@ -127,12 +126,11 @@ describe("a Daemon that does not answer well", () => {
     });
     vi.useRealTimers();
 
-    const line = await screen.findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
-    expect(within(screen.getByRole("main")).getByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"))).toBe(
-      line,
-    );
-    // The quiet glyph says the Daemon answers, which it no longer does.
-    expect(line.parentElement?.querySelector("[data-glyph]")).toBeNull();
+    const column = await screen.findByRole("main");
+    expect(within(column).getByText("Daemon 0.5.0, updated at 19:35:00")).toBeInTheDocument();
+    // The quiet glyph says the Daemon answers, which it no longer does, and the bar that holds it is gone.
+    expect(column.querySelector('[data-glyph="healthy"]')).toBeNull();
+    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
   });
 
   it("names no time at all when no Status ever answered", async () => {
@@ -249,16 +247,19 @@ describe("a Daemon that stops answering", () => {
     expect(commands).not.toContain("list_orphans");
   });
 
-  it("drops the quiet glyph of the Daemon line, which says that it answers", async () => {
+  it("keeps the bar with the last Status, without the quiet glyph that says the Daemon answers", async () => {
     await answering();
-    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const line = () =>
-      within(sidebar).getByText(daemonLine("Daemon 0.5.0, updated at 19:35:00")).closest(".daemon-line");
-    expect(line()?.querySelector("[data-glyph]")).not.toBeNull();
+    const bar = screen.getByRole("contentinfo", { name: "Action bar" });
+    expect(bar.querySelector('[data-glyph="healthy"]')).not.toBeNull();
 
-    await tick(failed(UNANSWERED));
+    await tick({ ...failed(UNANSWERED), at_ms: AT + 2000 });
 
-    expect(line()?.querySelector("[data-glyph]")).toBeNull();
+    expect(bar).toHaveTextContent("Daemon 0.5.0");
+    expect(bar).toHaveTextContent("Status read at 19:35:00");
+    expect(bar.querySelector('[data-glyph="healthy"]')).toBeNull();
+
+    await tick(answered(AT + 4000));
+    expect(bar.querySelector('[data-glyph="healthy"]')).not.toBeNull();
   });
 
   it("keeps no state across a Daemon that stopped running", async () => {

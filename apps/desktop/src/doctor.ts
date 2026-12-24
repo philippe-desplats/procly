@@ -81,6 +81,12 @@ export function daemonVersion(document: DoctorDocument): string | null {
   return document.daemon_version;
 }
 
+/** The release the run on show found the Daemon on, the one before it while a new run is on its way. */
+export function daemonVersionOf(state: DoctorState): string | null {
+  const document = state.kind === "report" || state.kind === "running" ? state.document : null;
+  return document === null ? null : daemonVersion(document);
+}
+
 /** The checks of the machine and the Daemon, which the Doctor screen shows: all but those of a Worktree. */
 export function machineChecks(checks: Check[]): Check[] {
   return checks.filter((check) => !WORKTREE_CHECKS.includes(check.name));

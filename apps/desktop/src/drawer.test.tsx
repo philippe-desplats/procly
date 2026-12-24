@@ -394,15 +394,16 @@ describe("the size of the Output drawer", () => {
     for (let press = 0; press < 40; press += 1) {
       fireEvent.keyDown(handle(), { key: "ArrowUp" });
     }
-    expect(value()).toBe(520);
+    // 720 px less the 36 of the bottom bar and the 200 the center keeps.
+    expect(value()).toBe(484);
 
     resizeWindow(480);
-    expect(height()).toBe("280px");
-    expect(value()).toBe(280);
-    expect(Number(handle().getAttribute("aria-valuemax"))).toBe(280);
+    expect(height()).toBe("244px");
+    expect(value()).toBe(244);
+    expect(Number(handle().getAttribute("aria-valuemax"))).toBe(244);
     // An arrow key moves the edge from where it is drawn.
     fireEvent.keyDown(handle(), { key: "ArrowDown" });
-    expect(height()).toBe("256px");
+    expect(height()).toBe("220px");
   });
 
   it("takes back the height it was given once the window is tall enough again", async () => {
@@ -411,7 +412,7 @@ describe("the size of the Output drawer", () => {
     expect(height()).toBe("420px");
 
     resizeWindow(480);
-    expect(height()).toBe("280px");
+    expect(height()).toBe("244px");
     resizeWindow(900);
 
     expect(height()).toBe("420px");
@@ -443,7 +444,7 @@ describe("the size of the Output drawer", () => {
       fireEvent.keyDown(handle(), { key: "ArrowUp" });
     }
     expect(value()).toBe(Number(handle().getAttribute("aria-valuemax")));
-    expect(value()).toBe(520);
+    expect(value()).toBe(484);
     for (let press = 0; press < 40; press += 1) {
       fireEvent.keyDown(handle(), { key: "ArrowDown" });
     }
@@ -474,7 +475,7 @@ describe("the size of the Output drawer", () => {
 
     // Past the bound, the center keeps its room.
     drag(400, 10);
-    expect(height()).toBe("520px");
+    expect(height()).toBe("484px");
   });
 
   it("lets go of the pointer once the button is up", async () => {
