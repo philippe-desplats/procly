@@ -527,7 +527,7 @@ function ForeignPanel({
  * for a scheme a browser does not open such as `smtp` or `postgresql`, and for a Daemon older than the `urls` of
  * `Status`.
  */
-function leaseUrl(service: ServiceStatus, port: number): string {
+export function leaseUrl(service: ServiceStatus, port: number): string {
   const address = `localhost:${String(port)}`;
   const urls = Object.values(service.urls ?? {});
   return (

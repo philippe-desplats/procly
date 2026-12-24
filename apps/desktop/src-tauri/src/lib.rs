@@ -237,6 +237,7 @@ fn on_menu_event(app: &AppHandle, event: &MenuEvent) {
         Choice::Overview
         | Choice::Doctor
         | Choice::Orphans
+        | Choice::Actions
         | Choice::ShowOutput
         | Choice::Restart
         | Choice::Stop

@@ -1,5 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { ActionBar } from "./ActionBar";
+import { ActionsPanel } from "./ActionsPanel";
+import { panelSections } from "./panel-actions";
 import {
   useCallback,
   useEffect,
@@ -31,8 +33,8 @@ import {
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
 import { GlyphMark } from "./Glyph";
-import { basename, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
-import { MENU_CHOICE, menuContext, useMenuContext, useTextSelected } from "./menu";
+import { basename, needsYouCount, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
+import { chooseInWindow, menuContext, useMenuChoice, useMenuContext, useTextSelected } from "./menu";
 import {
   failureKey,
   FailuresContext,
@@ -44,7 +46,7 @@ import {
 } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
-import { PrimaryActionSlot } from "./PrimaryAction";
+import { PrimaryActionSlot, type NamedAction } from "./PrimaryAction";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext } from "./selectable";
@@ -53,9 +55,15 @@ import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
 import { SettingsScreen } from "./SettingsScreen";
 import { SidebarFooter } from "./SidebarFooter";
-import { OPEN_FAILURE, OPEN_SETTINGS, openWorktree, revealWorktree, type Place } from "./settings";
+import {
+  OPEN_FAILURE,
+  OPEN_SETTINGS,
+  openLocalhost,
+  openWorktree,
+  revealWorktree,
+  type Place,
+} from "./settings";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
-import type { MenuChoice } from "./protocol/MenuChoice";
 import type { RepositoryStatus } from "./protocol/RepositoryStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { LineActs } from "./NeedsYou";
@@ -63,7 +71,7 @@ import { Overview, overviewIsEmpty } from "./Overview";
 import { RemovedMark } from "./Rows";
 import { runs } from "./state";
 import { formatMoment } from "./time";
-import { ToastProvider } from "./Toast";
+import { ToastProvider, useCopy } from "./Toast";
 import { OutageBanner } from "./OutageBanner";
 import { useOpening } from "./useOpening";
 import { useOutage } from "./useOutage";
@@ -118,12 +126,23 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   // Why the Stop of the context menu of a row was refused, shown in the same place.
   const [stopError, setStopError] = useState<string | null>(null);
   const openingError = openingFailure ?? stopError;
+  // Whether the Actions panel is open, and what Enter runs on the selection, which the panel lists first.
+  const [panel, setPanel] = useState(false);
+  const [named, setNamed] = useState<NamedAction | null>(null);
+  // The place of the bottom bar that what owns the primary action draws it in.
+  const [primarySlot, setPrimarySlot] = useState<HTMLElement | null>(null);
+  // While the panel is open, Enter is its own: the bar shows no second Enter hint.
+  const primaryPlace = useMemo(
+    () => ({ element: panel ? null : primarySlot, name: setNamed }),
+    [panel, primarySlot],
+  );
   // Another screen shows another set of items, so what was picked in the one before is no longer on show, nor why
   // something there failed.
   const setView = useCallback(
     (next: View): void => {
       setCurrentView(next);
       setSelection(null);
+      setPanel(false);
       clearOpening();
       setStopError(null);
     },
@@ -138,6 +157,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     snapshot.report.jobs_outside_repositories.length === 0
   ) {
     setView({ kind: "overview" });
+  }
+  // A Daemon that takes the whole window leaves no panel to come back to.
+  if (panel && isBlocking(snapshot)) {
+    setPanel(false);
   }
   // The context menu of a row reads the newest answer, which a callback made once would not see.
   const rowMenuOf = useRef<(target: Selection) => void>(() => undefined);
@@ -168,9 +191,6 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     ended: EndedItem[];
     foreign: ForeignProcess[];
   } | null>(null);
-
-  // The place of the bottom bar that what owns the primary action draws it in.
-  const [primarySlot, setPrimarySlot] = useState<HTMLElement | null>(null);
 
   // The poller of the app keeps the snapshot current, the window only follows it.
   useEffect(() => store.start(), [store]);
@@ -280,7 +300,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
   const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
   const textSelected = useTextSelected();
-  useMenuContext(menuContext(selected, current, failure, unseen, textSelected, drawn));
+  const context = menuContext(selected, current, failure, unseen, textSelected, drawn);
+  useMenuContext(context);
+  const copy = useCopy();
   const release = (worktree: WorktreeStatus): void => {
     setReleasing({
       path: worktree.path,
@@ -350,6 +372,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   useEffect(() => {
     rowMenuOf.current = showRowMenu;
   });
+  const checkWorktree = (path: string): void => {
+    setView({ kind: "worktree", path });
+    void doctor.run(path);
+  };
   const showWorktreeMenu = (worktree: WorktreeStatus): void => {
     showMenu(
       worktreeMenu(worktree, {
@@ -363,8 +389,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
           runOpening(revealWorktree(worktree.path));
         },
         check: () => {
-          setView({ kind: "worktree", path: worktree.path });
-          void doctor.run(worktree.path);
+          checkWorktree(worktree.path);
         },
         release: () => {
           release(worktree);
@@ -373,9 +398,25 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     );
   };
 
+  const closePanel = (): void => {
+    setPanel(false);
+  };
+  // A sheet takes the keys.
+  const togglePanel = (): void => {
+    if (panel) {
+      closePanel();
+    } else if (document.querySelector('[role="dialog"]') === null) {
+      setPanel(true);
+    }
+  };
+
   // Restart, Stop and Find in Output are carried out by the content of the drawer, which stays mounted while it is
   // collapsed and shows how they went.
-  useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
+  useMenuChoice((choice) => {
+    // Any other choice acts on the window, which the panel would hide.
+    if (choice !== "actions") {
+      closePanel();
+    }
     switch (choice) {
       case "overview":
         setView({ kind: "overview" });
@@ -415,6 +456,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
         if (drawn) {
           drawer.toggle();
         }
+        break;
+      case "actions":
+        togglePanel();
         break;
       case "restart":
       case "stop":
@@ -476,6 +520,36 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     setView({ kind: "settings", focusEditor: true });
   };
 
+  const sections = panel
+    ? panelSections({
+        context,
+        selected,
+        named,
+        worktrees,
+        needsYou,
+        drawer: { drawn, open: drawer.open },
+        choose: chooseInWindow,
+        copy,
+        openLocalhost: (url) => {
+          runOpening(openLocalhost(url));
+        },
+        check: checkWorktree,
+        refresh: () => {
+          refreshAll(store, doctor, orphanScan);
+        },
+        openSettings: () => {
+          setView({ kind: "settings", focusEditor: false });
+        },
+        openWorktreeScreen: (path) => {
+          setView({ kind: "worktree", path });
+        },
+        outsideJobs: outsideJobs.length,
+        openOutside: () => {
+          setView({ kind: "outside" });
+        },
+      })
+    : [];
+
   // Without a Daemon to read there is nothing for a sidebar or a drawer to hold, so the window is one screen.
   if (isBlocking(snapshot)) {
     return <DaemonStateScreen snapshot={snapshot} store={store} doctor={doctor} lastAnswer={lastAnswer} />;
@@ -484,7 +558,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   return (
     <SelectionContext.Provider value={control}>
       <FailuresContext.Provider value={failures}>
-        <PrimaryActionSlot.Provider value={primarySlot}>
+        <PrimaryActionSlot.Provider value={primaryPlace}>
           <div className="window">
             <nav className="pane sidebar" aria-label="Worktrees">
               <div className="drag-strip" data-tauri-drag-region />
@@ -628,7 +702,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
               updatedAt={snapshot.kind === "status" ? snapshot.at : null}
               answering={answering}
               primarySlot={setPrimarySlot}
+              panelOpen={panel}
+              onActions={togglePanel}
             />
+            {panel ? <ActionsPanel sections={sections} onClose={closePanel} /> : null}
           </div>
         </PrimaryActionSlot.Provider>
         {releasing === null ? null : (
@@ -657,6 +734,16 @@ interface RefreshProps {
   orphans: OrphanScanStore;
 }
 
+/** Asks for a new answer of the poller, of doctor and, while the Daemon answers, of the Orphan scan. */
+function refreshAll(store: DaemonStore, doctor: DoctorStore, orphans: OrphanScanStore): void {
+  void store.refresh();
+  void doctor.refresh();
+  // The scan asks the Daemon, which a Daemon that does not answer cannot give.
+  if (store.getSnapshot().kind === "status") {
+    void orphans.run();
+  }
+}
+
 /** When the poller last read a Status, and the button that asks it for another. */
 function RefreshControls({ snapshot, store, doctor, orphans }: RefreshProps) {
   return (
@@ -668,12 +755,7 @@ function RefreshControls({ snapshot, store, doctor, orphans }: RefreshProps) {
         type="button"
         className="button"
         onClick={() => {
-          void store.refresh();
-          void doctor.refresh();
-          // The scan asks the Daemon, which a Daemon that does not answer cannot give.
-          if (store.getSnapshot().kind === "status") {
-            void orphans.run();
-          }
+          refreshAll(store, doctor, orphans);
         }}
       >
         Refresh
@@ -689,11 +771,6 @@ function Toolbar(props: RefreshProps) {
       <RefreshControls {...props} />
     </header>
   );
-}
-
-/** "3 need you", "1 needs you": the size of Needs you, said on the Overview entry. */
-function needsYouCount(count: number): string {
-  return `${count} ${count === 1 ? "needs" : "need"} you`;
 }
 
 /** "1 Job", "2 Jobs": what the Outside Repositories entry holds, which is only drawn while a Job runs there. */

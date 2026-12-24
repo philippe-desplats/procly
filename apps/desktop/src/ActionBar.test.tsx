@@ -88,7 +88,11 @@ async function pick(folder: string, name: string): Promise<HTMLElement> {
 }
 
 /** What the bar names Enter does, `null` when it names nothing. */
-const primary = (): HTMLElement | null => within(bar()).queryByRole("button");
+const primary = (): HTMLElement | null =>
+  // The bar also holds the button of the Actions panel, which Enter does not run.
+  within(bar())
+    .queryAllByRole("button")
+    .find((button) => button.getAttribute("aria-keyshortcuts") === "Enter") ?? null;
 
 /** A copy of the recorded answer that `change` has altered. */
 function altered(change: (worktrees: StatusReport["repositories"][number]["worktrees"]) => void): Response {
