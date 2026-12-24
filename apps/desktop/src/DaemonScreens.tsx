@@ -4,9 +4,9 @@ import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
 import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
-import { useDoctor, type DoctorStore } from "./doctor";
+import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
-import { DaemonLine, daemonVersionOf } from "./SidebarFooter";
+import { formatMoment } from "./time";
 
 /** The command that has a session manager keep the Daemon running, which the developer runs in a terminal. */
 const INSTALL_UNIT = "procly unit install";
@@ -111,8 +111,8 @@ function StateScreen({
 
 /**
  * The Daemon gave an error or an answer this app cannot read. The poller keeps asking, and the window recovers on the
- * next Status. The line of the Daemon keeps the time of the last Status that answered, without the glyph that says it
- * answers.
+ * next Status. The screen keeps the time of the last Status that answered, without the glyph of the bottom bar that says
+ * the Daemon answers, since it no longer does.
  */
 function DaemonDidNotAnswer({
   message,
@@ -127,7 +127,11 @@ function DaemonDidNotAnswer({
   return (
     <StateScreen title="The Daemon did not answer">
       <p className="muted">{message}</p>
-      {lastAnswer === null ? null : <DaemonLine version={version} updatedAt={lastAnswer} answering={false} />}
+      {lastAnswer === null ? null : (
+        <p className="caption">
+          {`Daemon${version === null ? "" : ` ${version}`}, updated at ${formatMoment(lastAnswer, lastAnswer)}`}
+        </p>
+      )}
     </StateScreen>
   );
 }

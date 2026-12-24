@@ -103,9 +103,74 @@ body {
 
 .window {
   display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 36px;
   grid-template-columns: 236px minmax(0, 1fr);
   height: 100%;
+}
+
+/* The bar across the bottom of the window: the Daemon under the sidebar, what Enter does under the screen. */
+.action-bar {
+  display: flex;
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+  color: var(--muted);
+  font-size: var(--size-small);
+}
+
+.action-bar-daemon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  width: 236px;
+  padding: 0 16px;
+  border-right: 1px solid var(--line);
+}
+
+.action-bar-daemon .glyph {
+  color: var(--ok);
+}
+
+.action-bar-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px 0 14px;
+  white-space: nowrap;
+}
+
+/* What Enter does, at the end of the bar: the name of what it acts on gives way, its button never does. */
+.action-bar-primary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.action-bar-target {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  text-overflow: ellipsis;
+}
+
+/* Both classes, to weigh more than the rules of a button and of its keys, which come later. */
+.button.action-bar-run {
+  flex: none;
+  padding: 1px 8px;
+}
+
+.button.action-bar-run kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--brand-lime);
+  color: var(--brand-ink);
 }
 
 /* The screen, and the Output drawer docked under it: the center gives the drawer its height and scrolls in the rest. */
@@ -126,7 +191,7 @@ body {
   background: var(--side);
   border-right: 1px solid var(--line);
   /* The drag strip starts at the top edge of the window, under the traffic lights. The sidebar keeps 8px at its sides as
-     the mockup does, a row adds its own 8px, so the Daemon line has the 204px it needs to hold on one row. */
+     the mockup does, a row adds its own 8px. */
   padding: 0 8px 8px;
 }
 
@@ -1253,52 +1318,6 @@ body {
   white-space: nowrap;
 }
 
-/* The Daemon answers: a quiet dot and when the last Status was read. */
-.daemon-line {
-  display: flex;
-  /* The glyph stays beside the first line when the time wraps under the words. */
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  margin: 0;
-  /* 8px at the start, none at the end: the line needs 214px (glyph, gap, words, time) and has 220px in the 236px sidebar,
-     which 8px at each end left 204px for. Its time is the part that must show, so it may reach the end of the row. */
-  padding: 6px 0 2px 8px;
-  color: var(--muted);
-  font-size: var(--size-small);
-}
-
-.daemon-line .glyph {
-  /* Centered on the first line: 16px of line (11px at 1.45) and a 12px glyph leave 2px. */
-  margin-top: 2px;
-  color: var(--ok);
-}
-
-/* The line shows whole whatever the font. It needs 214px of the 220px the 236px sidebar gives it in the system font of
-   macOS, and the font of another platform is wider (WebKitGTK overflowed by 10px), so it has no budget to hold on one row
-   for every font. The time wraps under the words when it does not fit beside them, in a font 15 percent wider it is
-   the 2nd line, and in the system font of macOS nothing wraps and the look is the same. The words are cut with an
-   ellipsis only when they alone do not fit, which takes a font about 40 percent wider. */
-.daemon-line-text {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 0.3em;
-  min-width: 0;
-}
-
-.daemon-line-words {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.daemon-line-time {
-  flex: none;
-  white-space: nowrap;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -2087,11 +2106,6 @@ body {
 .state-column > :not(.overlay) {
   width: 100%;
   margin: 0;
-}
-
-/* The line of a Daemon that no longer answers well, centered as the text around it. */
-.state-column > .daemon-line {
-  justify-content: center;
 }
 
 .state-column > .brand-mark {

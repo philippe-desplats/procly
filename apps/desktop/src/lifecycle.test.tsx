@@ -10,7 +10,6 @@ import machine from "./fixtures/doctor.json";
 import gc from "./fixtures/gc.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
-import { daemonLine } from "./test-rows";
 
 const status: Response = recorded as Response;
 
@@ -114,20 +113,18 @@ describe("a Daemon that does not answer well", () => {
     expect(screen.getByText("unreadable answer from the daemon")).toBeInTheDocument();
   });
 
-  it("keeps the Daemon line with the time of the last Status that answered, and no quiet glyph", async () => {
+  it("keeps the Daemon release with the time of the last Status that answered, and no quiet glyph", async () => {
     rust(answered(), { doctor: () => machine, list_orphans: () => gc });
     render(<App store={createDaemonStore()} />);
-    const sidebar = await screen.findByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
+    await within(await screen.findByRole("contentinfo", { name: "Action bar" })).findByText("Daemon 0.5.0");
 
     await tick({ ...failed(UNREADABLE), at_ms: AT + 60_000 });
 
-    const line = await screen.findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
-    expect(within(screen.getByRole("main")).getByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"))).toBe(
-      line,
-    );
-    // The quiet glyph says the Daemon answers, which it no longer does.
-    expect(line.parentElement?.querySelector("[data-glyph]")).toBeNull();
+    const column = await screen.findByRole("main");
+    expect(within(column).getByText("Daemon 0.5.0, updated at 19:35:00")).toBeInTheDocument();
+    // The quiet glyph says the Daemon answers, which it no longer does, and the bar that holds it is gone.
+    expect(column.querySelector('[data-glyph="healthy"]')).toBeNull();
+    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
   });
 
   it("names no time at all when no Status ever answered", async () => {

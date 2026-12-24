@@ -1,0 +1,551 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { App } from "./App";
+import { createDaemonStore, type FailureKey, type NeedsYou, type Update } from "./daemon";
+import machine from "./fixtures/doctor.json";
+import reworded from "./fixtures/doctor-daemon-reworded.json";
+import drift from "./fixtures/doctor-release-drift.json";
+import gc from "./fixtures/gc.json";
+import recorded from "./fixtures/status-tiles.json";
+import type { Response } from "./protocol/Response";
+import type { StatusReport } from "./protocol/StatusReport";
+
+/** 4 Worktrees with a Service in every state, a Compose service, a Job, and a Foreign process. */
+const tiled = recorded as unknown as StatusReport & { response: "status" };
+
+/** When the poller read the answer. */
+const AT = Date.UTC(2026, 10, 5, 19, 35, 0);
+
+function answered(
+  response: Response = tiled,
+  attention: { needsYou?: NeedsYou[]; seen?: FailureKey[] } = {},
+): Update {
+  return { at_ms: AT, response, needs_you: attention.needsYou ?? [], seen: attention.seen ?? [] };
+}
+
+/** A command the window sent, with what it sent along. */
+interface Sent {
+  command: string;
+  args: unknown;
+}
+
+/**
+ * Plays the Rust side: `last` is what the poller has already answered, `handlers` answer a command of their own, and
+ * every command the window sends is kept.
+ */
+function rust(last: Update | null, handlers: Record<string, (args: unknown) => unknown> = {}): Sent[] {
+  const sent: Sent[] = [];
+  mockIPC(
+    (command, args) => {
+      sent.push({ command, args });
+      const handler = handlers[command];
+      if (handler !== undefined) {
+        return handler(args);
+      }
+      switch (command) {
+        case "last_update":
+          return last;
+        case "doctor":
+          return machine;
+        case "list_orphans":
+          return gc;
+        case "refresh":
+        case "stop_follow":
+        case "set_menu_context":
+          return undefined;
+        // The drawer follows what is picked: it waits for output that never comes.
+        case "follow_logs":
+          return new Promise<void>(() => undefined);
+        default:
+          return Promise.reject(new Error(`unexpected command ${command}`));
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  return sent;
+}
+
+async function tick(update: Update): Promise<void> {
+  await act(async () => {
+    await emit("daemon-update", update);
+  });
+}
+
+const bar = (): HTMLElement => screen.getByRole("contentinfo", { name: "Action bar" });
+const sidebar = (): HTMLElement => screen.getByRole("navigation", { name: "Worktrees" });
+
+/** Picks the tile named `name` in the group of the Worktree whose folder is `folder`, on the Overview. */
+async function pick(folder: string, name: string): Promise<HTMLElement> {
+  const overview = await screen.findByRole("region", { name: "Overview" });
+  const heading = within(overview).getByRole("heading", { name: folder, level: 3 });
+  const group = within(heading.closest("section") as HTMLElement);
+  const picker = group.getByText(name, { selector: ".tile-name" }).closest("button") as HTMLElement;
+  fireEvent.click(picker);
+  return picker;
+}
+
+/** What the bar names Enter does, `null` when it names nothing. */
+const primary = (): HTMLElement | null => within(bar()).queryByRole("button");
+
+/** A copy of the recorded answer that `change` has altered. */
+function altered(change: (worktrees: StatusReport["repositories"][number]["worktrees"]) => void): Response {
+  const answer = structuredClone(tiled);
+  change(answer.repositories.flatMap((repository) => repository.worktrees));
+  return answer;
+}
+
+/** The `build` Job of the `web-login` Worktree ended with a code 3, which Rust lists in Needs you until it is Seen. */
+const failedBuild = altered((worktrees) => {
+  const job = worktrees[1]?.jobs[0];
+  if (job?.state === "ended") {
+    job.end = { kind: "exited", code: 3 };
+  }
+});
+const buildFailure: NeedsYou = {
+  kind: "job",
+  worktree: "/p/work/acme/web-login",
+  id: "e5f6a7b8",
+  command: "bun run build",
+  end: { kind: "exited", code: 3 },
+};
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+describe("the primary action the bar names for the selection", () => {
+  it.each([
+    ["web", "api", "Open localhost:18731", "a healthy Service that listens"],
+    ["web-login", "api", "Restart", "a failed Service the Daemon can restart"],
+    ["web", "worker", "Restart", "a Service the Daemon can restart that has no port"],
+    ["web", "cron", "Copy Up Command", "a Service that never started"],
+    ["web-old", "site", "Copy Restart Command", "an ended Service the app cannot restart"],
+    ["web", "db", "Copy port 24050", "a Compose service with a port"],
+    ["web", "node server.js", "Copy kill 4242", "a Foreign process"],
+  ])("names, for %s %s, %s: %s", async (folder, name, action) => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+
+    await pick(folder, name);
+
+    expect(primary()).toHaveAccessibleName(action);
+    expect(primary()).toHaveTextContent(`${action}↵`);
+    expect(primary()).toHaveAttribute("aria-keyshortcuts", "Enter");
+    // What Enter acts on is named beside it.
+    expect(within(bar()).getByText(name)).toBeVisible();
+  });
+
+  it("names Mark as Seen for a Job whose failure is not Seen", async () => {
+    rust(answered(failedBuild, { needsYou: [buildFailure] }));
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web-login", "bun run build");
+
+    expect(primary()).toHaveAccessibleName("Mark as Seen");
+  });
+
+  it("names nothing for a Job whose failure is Seen", async () => {
+    rust(answered(failedBuild, { seen: [{ kind: "job", id: "e5f6a7b8" }] }));
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web-login", "bun run build");
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["web", "bun test --watch", "a running Job"],
+    ["web-login", "bun run build", "a Job that ended on its own"],
+  ])("names nothing for %s %s, %s", async (folder, name) => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+
+    await pick(folder, name);
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it("names nothing while nothing is selected, on the Overview as on a Worktree", async () => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("region", { name: "Overview" });
+    expect(primary()).not.toBeInTheDocument();
+
+    await pick("web", "api");
+    fireEvent.click(within(sidebar()).getByTitle(/Folder: web-login/));
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it("names nothing for a Compose service without a port, nor for a Foreign container", async () => {
+    rust(
+      answered(
+        altered(([web]) => {
+          if (web !== undefined) {
+            web.containers = [{ service: "db", project: "acme-web", compose: "postgres", port: null }];
+            web.foreign = [
+              { kind: "container", name: "old-redis", project: "old", service: "redis", ports: [] },
+            ];
+          }
+        }),
+      ),
+    );
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web", "db");
+    expect(primary()).not.toBeInTheDocument();
+    await pick("web", "old-redis");
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it("names nothing for a Service that runs, listens nowhere and cannot be restarted", async () => {
+    rust(
+      answered(
+        altered(([web]) => {
+          const worker = web?.services[1];
+          if (worker !== undefined) {
+            worker.restartable = false;
+          }
+        }),
+      ),
+    );
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web", "worker");
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it("goes with the selection when the Daemon stops reporting it", async () => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+    expect(primary()).toHaveAccessibleName("Restart");
+
+    await tick(answered(altered((worktrees) => worktrees[1]?.services.splice(0))));
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+});
+
+/** A clipboard that keeps what is written to it. */
+function clipboard(): string[] {
+  const written: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: (text: string) => {
+        written.push(text);
+        return Promise.resolve();
+      },
+    },
+  });
+  return written;
+}
+
+/** The toast over the window, empty while there is none. */
+const toast = (): HTMLElement => document.querySelector(".toast-region") as HTMLElement;
+
+/** Presses Enter on what has the focus, or on nothing, and lets what it starts run. */
+async function enter(
+  target: Element = document.body,
+  held: Partial<KeyboardEventInit> = {},
+): Promise<boolean> {
+  let notPrevented = true;
+  await act(async () => {
+    notPrevented = fireEvent.keyDown(target, { key: "Enter", ...held });
+    await Promise.resolve();
+  });
+  return notPrevented;
+}
+
+/** The commands that act on something, among all the window sent. */
+function actions(sent: Sent[]): Sent[] {
+  const acting = ["restart_service", "stop_service", "open_localhost", "mark_seen"];
+  return sent.filter(({ command }) => acting.includes(command));
+}
+
+const RESTARTED = { restart_service: () => ({ response: "up", services: [] }) };
+
+const RESTART_API = {
+  command: "restart_service",
+  args: { service: "api", cwd: "/p/work/acme/web-login" },
+};
+
+describe("Enter", () => {
+  it("restarts the Service through the command of the Restart button", async () => {
+    const sent = rust(answered(), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await enter();
+
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("shows why a Restart was refused as the button does, in the drawer it opens", async () => {
+    rust(answered(), { restart_service: () => ({ response: "error", message: "port 18742 is taken" }) });
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await enter();
+
+    const drawer = screen.getByRole("region", { name: "Output" });
+    expect(await within(drawer).findByRole("alert")).toHaveTextContent("port 18742 is taken");
+    expect(within(drawer).getByRole("button", { name: "Hide Output" })).toBeInTheDocument();
+  });
+
+  it("restarts once while a Restart is under way, its button disabled", async () => {
+    const sent = rust(answered(), { restart_service: () => new Promise(() => undefined) });
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await enter();
+    await enter();
+
+    expect(actions(sent)).toEqual([RESTART_API]);
+    expect(primary()).toBeDisabled();
+  });
+
+  it("runs the same action as a click on the button of the bar", async () => {
+    const sent = rust(answered(), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await act(async () => {
+      fireEvent.click(primary() as HTMLElement);
+      await Promise.resolve();
+    });
+
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("opens the address of a healthy Service", async () => {
+    const sent = rust(answered(), { open_localhost: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await pick("web", "api");
+
+    await enter();
+
+    expect(actions(sent)).toEqual([{ command: "open_localhost", args: { url: "http://localhost:18731" } }]);
+  });
+
+  it("shows why the address could not be opened as the button does, in the drawer it opens", async () => {
+    rust(answered(), {
+      open_localhost: () => Promise.reject({ kind: "task", message: "no browser answered" }),
+    });
+    render(<App store={createDaemonStore()} />);
+    await pick("web", "api");
+
+    await enter();
+
+    const drawer = screen.getByRole("region", { name: "Output" });
+    expect(await within(drawer).findByRole("alert")).toHaveTextContent("no browser answered");
+    expect(within(drawer).getByRole("button", { name: "Hide Output" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["web", "node server.js", "kill 4242", "Copied kill 4242"],
+    ["web", "cron", "(cd /p/work/acme/web && procly up cron)", "Copied the up command"],
+    ["web-old", "site", "(cd /p/work/acme/web-old && procly restart site)", "Copied the restart command"],
+    ["web", "db", "24050", "Copied port 24050"],
+  ])("on %s %s copies %s and says so, sending nothing to the Daemon", async (folder, name, text, said) => {
+    const written = clipboard();
+    const sent = rust(answered());
+    render(<App store={createDaemonStore()} />);
+    await pick(folder, name);
+
+    await enter();
+
+    expect(written).toEqual([text]);
+    expect(toast()).toHaveTextContent(said);
+    expect(actions(sent)).toEqual([]);
+  });
+
+  it("marks the failure of a Job as Seen", async () => {
+    const sent = rust(answered(failedBuild, { needsYou: [buildFailure] }), { mark_seen: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "bun run build");
+
+    await enter();
+
+    expect(actions(sent)).toEqual([{ command: "mark_seen", args: { key: { kind: "job", id: "e5f6a7b8" } } }]);
+  });
+
+  it("runs the action from the picked tile, which holds the focus after the arrows", async () => {
+    const sent = rust(answered(), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    const picked = await pick("web-login", "api");
+
+    const notPrevented = await enter(picked);
+
+    expect(notPrevented).toBe(false);
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("leaves Enter to any other control, to a field, and to a held or repeated key", async () => {
+    const sent = rust(answered(), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    const other = await pick("web", "worker");
+    await pick("web-login", "api");
+    const drawer = screen.getByRole("region", { name: "Output" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Show Output" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Find" }));
+
+    for (const control of [
+      other,
+      screen.getByRole("button", { name: "Refresh" }),
+      within(drawer).getByRole("button", { name: "Wrap" }),
+      within(sidebar()).getByRole("button", { name: /^Settings/ }),
+      within(drawer).getByRole("searchbox", { name: "Find in output" }),
+    ]) {
+      await enter(control);
+    }
+    for (const held of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      await enter(document.body, held);
+    }
+    await enter(document.body, { repeat: true });
+
+    expect(actions(sent)).toEqual([]);
+    // The same window does run the action on a bare Enter.
+    await enter();
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("is left to a sheet while one is open", async () => {
+    const sent = rust(answered(), {
+      ...RESTARTED,
+      release_preview: () => new Promise(() => undefined),
+    });
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+    const sheet = document.createElement("div");
+    sheet.setAttribute("role", "dialog");
+    document.body.append(sheet);
+
+    await enter();
+    expect(actions(sent)).toEqual([]);
+
+    sheet.remove();
+    await enter();
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("copies the prompt of the Doctor screen and says so", async () => {
+    const written = clipboard();
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Doctor/ }));
+    await within(bar()).findByRole("button", { name: "Copy the prompt" });
+
+    await enter();
+
+    expect(written).toEqual([machine.prompt]);
+    expect(toast()).toHaveTextContent("Copied the prompt");
+  });
+
+  it("names nothing on the Doctor screen when there is no prompt to copy", async () => {
+    rust(answered(), { doctor: () => ({ ...machine, prompt: null }) });
+    render(<App store={createDaemonStore()} />);
+
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Doctor/ }));
+    await screen.findByRole("region", { name: "Doctor" });
+
+    expect(primary()).not.toBeInTheDocument();
+  });
+
+  it("looks again once on the Orphans screen, which handles the key itself", async () => {
+    const sent = rust(answered());
+    const scans = (): number => sent.filter(({ command }) => command === "list_orphans").length;
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Orphans/ }));
+    await screen.findByRole("button", { name: /^Delete .+…$/ });
+    expect(primary()).toHaveAccessibleName("Look Again");
+    // The scan of the launch, then the one of the screen.
+    expect(scans()).toBe(2);
+
+    await enter();
+    expect(scans()).toBe(3);
+
+    await act(async () => {
+      fireEvent.click(primary() as HTMLElement);
+      await Promise.resolve();
+    });
+    expect(scans()).toBe(4);
+  });
+
+  it("does nothing while nothing is selected", async () => {
+    const sent = rust(answered(), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("region", { name: "Overview" });
+
+    const notPrevented = await enter();
+
+    expect(notPrevented).toBe(true);
+    expect(actions(sent)).toEqual([]);
+  });
+});
+
+describe("the Daemon status of the bottom bar", () => {
+  it("names the version the Daemon runs and when the last Status was read, which the sidebar no longer says", async () => {
+    rust(answered());
+
+    render(<App store={createDaemonStore()} />);
+
+    expect(await within(bar()).findByText("Daemon 0.5.0")).toBeVisible();
+    expect(within(bar()).getByText("Status read at 19:35:00")).toBeVisible();
+    expect(sidebar()).not.toHaveTextContent(/Daemon|Status read|updated at/);
+    expect(screen.getAllByText(/^Daemon \d/)).toHaveLength(1);
+  });
+
+  it.each<[string, object, string]>([
+    ["is another release than this app", drift, "Daemon 0.4.0"],
+    ["is not named by the message of the daemon check", reworded, "Daemon 0.5.0"],
+  ])("takes the version from the field of the run when it %s", async (_case, run, words) => {
+    rust(answered(), { doctor: () => run });
+
+    render(<App store={createDaemonStore()} />);
+
+    expect(await within(bar()).findByText(words)).toBeVisible();
+  });
+
+  it("leaves the version out while doctor has named none", async () => {
+    rust(answered(), { doctor: () => new Promise(() => undefined) });
+
+    render(<App store={createDaemonStore()} />);
+
+    expect(await within(bar()).findByText("Daemon")).toBeVisible();
+    expect(within(bar()).getByText("Status read at 19:35:00")).toBeVisible();
+  });
+
+  it("says the Daemon answers with a quiet glyph", async () => {
+    rust(answered());
+
+    render(<App store={createDaemonStore()} />);
+
+    await within(bar()).findByText("Daemon 0.5.0");
+    expect(bar().querySelector('[data-glyph="healthy"]')).not.toBeNull();
+  });
+
+  it("follows the poller: a later Status moves the time it was read", async () => {
+    rust(answered());
+    render(<App store={createDaemonStore()} />);
+    await within(bar()).findByText("Status read at 19:35:00");
+
+    await tick({ ...answered(), at_ms: AT + 2_000 });
+
+    expect(within(bar()).getByText("Status read at 19:35:02")).toBeVisible();
+  });
+
+  it("names no Daemon before the first answer", () => {
+    rust(null);
+
+    render(<App store={createDaemonStore()} />);
+
+    expect(bar()).not.toHaveTextContent(/Daemon|Status read/);
+  });
+});

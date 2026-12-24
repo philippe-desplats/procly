@@ -1,0 +1,90 @@
+import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createPortal } from "react-dom";
+
+/** Where the bottom bar draws the primary action, `null` while there is no bar. */
+export const PrimaryActionSlot = createContext<HTMLElement | null>(null);
+
+/** What answers Enter itself, so that the primary action leaves it the key. */
+const OWN_ENTER = "input, textarea, select, button, a[href]";
+/** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
+const PICKED = '[data-picker][aria-pressed="true"]';
+
+/**
+ * The primary action of what is on show, drawn in the bottom bar with what it acts on and its `↵` keycap, and run by
+ * Enter. What owns the action renders it, so that what it starts, and how it goes, stay where they are drawn. At most
+ * one is rendered. A screen that handles Enter itself gives `listens={false}`, so that the key runs it once.
+ */
+export function PrimaryAction({
+  label,
+  target,
+  disabled = false,
+  listens = true,
+  run,
+}: {
+  label: string;
+  /** The name of what the action acts on, when it acts on the selection. */
+  target?: string;
+  disabled?: boolean;
+  listens?: boolean;
+  run: () => void;
+}) {
+  const slot = useContext(PrimaryActionSlot);
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+    // A sheet takes the keys.
+    if (
+      event.key !== "Enter" ||
+      modified ||
+      event.repeat ||
+      document.querySelector('[role="dialog"]') !== null
+    ) {
+      return;
+    }
+    const control = event.target instanceof Element ? event.target.closest(OWN_ENTER) : null;
+    if (control !== null && !control.matches(PICKED)) {
+      return;
+    }
+    // Or the picked button would be pressed too.
+    event.preventDefault();
+    if (!disabled) {
+      run();
+    }
+  });
+  useEffect(() => {
+    if (!listens) {
+      return undefined;
+    }
+    const listen = (event: KeyboardEvent): void => {
+      onKey(event);
+    };
+    window.addEventListener("keydown", listen);
+    return () => {
+      window.removeEventListener("keydown", listen);
+    };
+  }, [listens]);
+
+  if (slot === null) {
+    return null;
+  }
+  return createPortal(
+    <>
+      {target === undefined ? null : (
+        <span className="action-bar-target mono" title={target}>
+          {target}
+        </span>
+      )}
+      <button
+        type="button"
+        className="button action-bar-run"
+        aria-keyshortcuts="Enter"
+        disabled={disabled}
+        onClick={run}
+      >
+        {label}
+        <kbd aria-hidden="true">↵</kbd>
+      </button>
+    </>,
+    slot,
+  );
+}

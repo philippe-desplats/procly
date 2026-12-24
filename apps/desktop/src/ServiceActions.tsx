@@ -4,8 +4,10 @@ import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
 import { useTauriEvent } from "./doctor";
 import { MENU_CHOICE } from "./menu";
+import { PrimaryAction } from "./PrimaryAction";
 import type { MenuChoice } from "./protocol/MenuChoice";
 import { commandIn, restartService, stopService } from "./services";
+import { useCopy } from "./Toast";
 
 /**
  * Runs the actions of one item on the Daemon: whether one is under way, why the last one failed, and `run`. Every action
@@ -33,7 +35,8 @@ export function useServiceAction(onChanged: () => void, onRefused: () => void = 
 /**
  * Stop and Restart of one Service, or a command to copy when the app cannot restart it. A failure stays under the
  * buttons, and every action ends in a refresh, since the Daemon may have changed whatever the answer says. `children`
- * are the other buttons of the item, drawn before these.
+ * are the other buttons of the item, drawn before these. With `primary`, the bottom bar names Restart, or the copy of
+ * the command when the app cannot restart what is stopped.
  */
 export function ServiceActions({
   name,
@@ -43,6 +46,7 @@ export function ServiceActions({
   neverStarted = false,
   onChanged,
   onRefused,
+  primary = false,
   children,
 }: {
   name: string;
@@ -56,9 +60,16 @@ export function ServiceActions({
   onChanged: () => void;
   /** Told when an action failed, so that what holds these buttons shows why: the menu bar acts while it is hidden. */
   onRefused: () => void;
+  /** Whether what Enter does on the item is among these actions, rather than a button of `children`. */
+  primary?: boolean;
   children?: ReactNode;
 }) {
   const { busy, error, run } = useServiceAction(onChanged, onRefused);
+  const copy = useCopy();
+  const command = commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
+  const restart = (): void => {
+    run(restartService(name, cwd));
+  };
 
   // Restart and Stop of the menu bar act on the selection, which is this Service, as these buttons do.
   useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
@@ -66,7 +77,7 @@ export function ServiceActions({
       return;
     }
     if (choice === "restart" && restartable) {
-      run(restartService(name, cwd));
+      restart();
     } else if (choice === "stop" && running) {
       run(stopService(name, cwd));
     }
@@ -95,20 +106,30 @@ export function ServiceActions({
             className="button"
             aria-label={`Restart ${name}`}
             disabled={busy}
-            onClick={() => {
-              run(restartService(name, cwd));
-            }}
+            onClick={restart}
           >
             Restart
           </button>
         ) : null}
       </div>
-      {restartable ? null : <CopyBox text={commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`)} />}
+      {restartable ? null : <CopyBox text={command} />}
       {error === null ? null : (
         <p role="alert" className="error">
           {error}
         </p>
       )}
+      {primary && restartable ? (
+        <PrimaryAction label="Restart" target={name} disabled={busy} run={restart} />
+      ) : null}
+      {primary && !restartable && !running ? (
+        <PrimaryAction
+          label={neverStarted ? "Copy Up Command" : "Copy Restart Command"}
+          target={name}
+          run={() => {
+            copy(command, neverStarted ? "Copied the up command" : "Copied the restart command");
+          }}
+        />
+      ) : null}
     </div>
   );
 }

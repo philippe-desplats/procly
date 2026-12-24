@@ -63,6 +63,8 @@ export function SelectableRow({
       <button
         type="button"
         className={picker}
+        // Tells a picker from the other buttons that stay pressed: Enter on the picked one runs its primary action.
+        data-picker
         aria-pressed={picked}
         onClick={() => {
           select(target);

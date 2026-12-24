@@ -19,6 +19,7 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { useOutput, type OutputTarget } from "./output";
 import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
+import { PrimaryAction } from "./PrimaryAction";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
@@ -26,6 +27,7 @@ import { inWorktree } from "./shell";
 import { runs, type StateWord } from "./state";
 import { State, StateGlyph } from "./StateMark";
 import { formatMoment } from "./time";
+import { useCopy } from "./Toast";
 
 /** What to follow or read for the selection. A Service or a Job is followed, a Compose service is read once. */
 function targetOf(selected: Followed): OutputTarget {
@@ -284,6 +286,16 @@ function FollowedPanel({
         />
       }
     >
+      {/* A failure of a Job has no other action than the mark, which is what Enter does on it. */}
+      {selected.kind === "job" && markSeen !== null && key !== null ? (
+        <PrimaryAction
+          label="Mark as Seen"
+          target={naming.name}
+          run={() => {
+            onMarkSeen(key);
+          }}
+        />
+      ) : null}
       <Header
         state={statement.state}
         naming={naming}
@@ -331,9 +343,12 @@ function Actions({
   onRefused: () => void;
   children: ReactNode;
 }) {
+  const copy = useCopy();
   switch (selected.kind) {
     case "service": {
       const { service } = selected;
+      // Enter opens a healthy Service that listens. On any other it is the Restart, or the command, of ServiceActions.
+      const opens = service.state === "healthy" && service.port !== null;
       return (
         <ServiceActions
           name={service.service}
@@ -343,19 +358,26 @@ function Actions({
           neverStarted={service.state === "stopped"}
           onChanged={onChanged}
           onRefused={onRefused}
+          primary={!opens}
         >
           {children}
           {service.port !== null && runs(service) ? (
-            <OpenLocalhost port={service.port} url={leaseUrl(service, service.port)} />
+            <OpenLocalhost
+              port={service.port}
+              url={leaseUrl(service, service.port)}
+              primaryOf={opens ? service.service : null}
+              onRefused={onRefused}
+            />
           ) : null}
         </ServiceActions>
       );
     }
-    case "compose":
+    case "compose": {
+      const { service, port } = selected.container;
       // The status lists the containers that run, and does not tell whether the Daemon holds their environment.
       return (
         <ServiceActions
-          name={selected.container.service}
+          name={service}
           cwd={selected.worktree.path}
           running
           restartable={false}
@@ -363,8 +385,18 @@ function Actions({
           onRefused={onRefused}
         >
           {children}
+          {port === null ? null : (
+            <PrimaryAction
+              label={`Copy port ${String(port)}`}
+              target={service}
+              run={() => {
+                copy(String(port), `Copied port ${String(port)}`);
+              }}
+            />
+          )}
         </ServiceActions>
       );
+    }
     case "job":
       return (
         <div className="controls">
@@ -419,8 +451,18 @@ function ForeignPanel({
   const statement = foreignStatement();
   const stop = stopCommand(process);
   const name = process.kind === "process" ? process.command : process.name;
+  const copy = useCopy();
   return (
     <DrawerContent drawer={drawer} label={<Label state={statement.state} name={name} worktree={worktree} />}>
+      {stop === null ? null : (
+        <PrimaryAction
+          label={`Copy ${stop}`}
+          target={name}
+          run={() => {
+            copy(stop, `Copied ${stop}`);
+          }}
+        />
+      )}
       <Header
         state={statement.state}
         naming={{ name, mono: true, where: `Foreign ${process.kind} in ${worktreeLabel(worktree)}` }}
@@ -480,23 +522,36 @@ function leaseUrl(service: ServiceStatus, port: number): string {
   );
 }
 
-/** Opens the Lease of a Service in the browser at `url`. A failure of Rust to open it stays under the buttons. */
-function OpenLocalhost({ port, url }: { port: number; url: string }) {
+/**
+ * Opens the Lease of a Service in the browser at `url`. A failure of Rust to open it stays under the buttons, and
+ * `onRefused` is told. `primaryOf` names the Service when this is what Enter does on it, which the bottom bar then says.
+ */
+function OpenLocalhost({
+  port,
+  url,
+  primaryOf,
+  onRefused,
+}: {
+  port: number;
+  url: string;
+  primaryOf: string | null;
+  onRefused: () => void;
+}) {
   const [error, setError] = useState<string | null>(null);
+  const label = `Open localhost:${String(port)}`;
+  const open = (): void => {
+    setError(null);
+    openLocalhost(url).catch((reason: unknown) => {
+      setError(failureOf(reason).message);
+      onRefused();
+    });
+  };
   return (
     <>
-      <button
-        type="button"
-        className="button"
-        onClick={() => {
-          setError(null);
-          openLocalhost(url).catch((reason: unknown) => {
-            setError(failureOf(reason).message);
-          });
-        }}
-      >
-        {`Open localhost:${String(port)}`}
+      <button type="button" className="button" onClick={open}>
+        {label}
       </button>
+      {primaryOf === null ? null : <PrimaryAction label={label} target={primaryOf} run={open} />}
       {error === null ? null : (
         <p role="alert" className="error">
           {error}
