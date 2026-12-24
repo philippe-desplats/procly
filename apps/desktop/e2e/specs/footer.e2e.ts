@@ -26,6 +26,9 @@ describe("the status of the Daemon in the bottom bar", () => {
     const version = (await procly(["--version"])).stdout.trim().split(" ").at(-1) ?? "";
     expect(version).not.toBe("");
 
+    // The bar may still show what the Daemon of the flow before said, its version and its time included, with no glyph
+    // when a tick met that Daemon stopping. Only the Daemon of this flow knows this scene's folder.
+    await showingText('nav[aria-label="Worktrees"]', [scene.folder]);
     await showingText(DAEMON, [`Daemon ${version}`]);
 
     // An absolute time of day, never an age that would drift between two ticks.
