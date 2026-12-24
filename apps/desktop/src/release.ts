@@ -94,7 +94,7 @@ export function lossOf(report: ReleaseReport): { button: string; callout: string
 }
 
 /** "a", "a and b", "a, b and c". */
-function listOf(words: string[]): string {
+export function listOf(words: string[]): string {
   const last = words.at(-1) ?? "";
   return words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${last}` : last;
 }

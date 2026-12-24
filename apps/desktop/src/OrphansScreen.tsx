@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
+import { GlyphMark } from "./Glyph";
 import {
   collectionEffects,
   COLLECT_COMMAND,
   deleteOrphans,
+  deletionLabel,
   describeOrphan,
   groupByWorktree,
+  lossSentence,
+  orphanKey,
   removedWorktreeLabel,
 } from "./orphans";
 import { reportOfScan, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
@@ -16,20 +20,91 @@ import type { Orphan } from "./protocol/Orphan";
 import { StateGlyph } from "./StateMark";
 import { TitleBar } from "./TitleBar";
 
+/** Where keys write text, and where Enter already does something of its own. */
+const TYPED_IN = "input:not([type=checkbox]), textarea, select";
+const PRESSED = "button, a[href]";
+
 /**
  * The Orphans the Daemon found, grouped by the removed Worktree that left them, each naming the data its deletion
- * drops. The screen shows the `orphans` of the last dry run, which it asks for when it opens, and the sheet deletes
- * those and nothing else.
+ * drops and holding a checkbox. The screen shows the `orphans` of the last dry run, which it asks for when it opens, and
+ * the sheet deletes the checked ones and nothing else.
  */
 export function OrphansScreen({ store }: { store: OrphanScanStore }) {
   const scan = useOrphanScan(store);
-  const [sheet, setSheet] = useState<"closed" | "confirm">("closed");
+  // The Orphans checked when the sheet opened, and how many were left, null while there is no sheet: a rescan does not
+  // change what it deletes.
+  const [sheet, setSheet] = useState<{ shown: Orphan[]; kept: number } | null>(null);
+  // What the developer checked or unchecked, by `orphanKey`, so that a rescan keeps it.
+  const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const deleteButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     void store.run();
   }, [store]);
 
   const report = reportOfScan(scan);
+  const isChecked = (orphan: Orphan): boolean =>
+    choices.get(orphanKey(orphan)) ?? !describeOrphan(orphan).loss;
+  const orphans = report?.orphans ?? [];
+  const checked = orphans.filter(isChecked);
+
+  function openSheet(): void {
+    if (checked.length > 0) {
+      setSheet({ shown: checked, kept: orphans.length - checked.length });
+    }
+  }
+
+  // Enter looks again and never deletes, on the button that opens the sheet included: the deletion goes through a click,
+  // Space or ⌘⌫. Every other control keeps its own Enter.
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const onDelete = target !== null && target === deleteButton.current;
+    if (onDelete && event.key === "Enter") {
+      event.preventDefault();
+    }
+    // A sheet, this one or one of the window, takes the keys.
+    if (event.repeat || document.querySelector('[role="dialog"]') !== null) {
+      return;
+    }
+    if (event.key === "Enter") {
+      const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+      if (!modified && (onDelete || (target?.closest(`${TYPED_IN}, ${PRESSED}`) ?? null) === null)) {
+        event.preventDefault();
+        void store.run();
+      }
+    } else if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
+      if ((target?.closest(TYPED_IN) ?? null) === null) {
+        event.preventDefault();
+        openSheet();
+      }
+    }
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent): void => {
+      onKey(event);
+    };
+    window.addEventListener("keydown", listen);
+    return () => {
+      window.removeEventListener("keydown", listen);
+    };
+  }, []);
+
+  function closeSheet(): void {
+    setSheet(null);
+    void store.run();
+  }
+
+  /** Once a deletion is over, what it sent goes back to its default: data still there is never left checked. */
+  function forget(sent: Orphan[]): void {
+    setChoices((previous) => {
+      const next = new Map(previous);
+      for (const orphan of sent) {
+        next.delete(orphanKey(orphan));
+      }
+      return next;
+    });
+    closeSheet();
+  }
 
   return (
     <section aria-label="Orphans">
@@ -37,39 +112,78 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
         title="Orphans"
         under="What removed Worktrees left behind, in every Repository."
         actions={
-          report === null || report.orphans.length === 0 ? undefined : (
+          orphans.length === 0 ? undefined : (
             <button
+              ref={deleteButton}
               type="button"
-              className="button"
-              onClick={() => {
-                setSheet("confirm");
-              }}
+              className="button danger delete-orphans"
+              disabled={checked.length === 0}
+              aria-keyshortcuts="Meta+Backspace"
+              onClick={openSheet}
             >
-              {`Delete ${orphansCount(report.orphans.length)}…`}
+              {`${deletionLabel(checked)}…`}
+              <kbd aria-hidden="true">⌘⌫</kbd>
             </button>
           )
         }
-      />
+      >
+        {scan.kind === "running" && report !== null ? (
+          <p className="caption">Looking for Orphans…</p>
+        ) : undefined}
+      </TitleBar>
+      {orphans.length === 0 ? null : (
+        <p className="orphan-selection">
+          <span>
+            <strong>{`${checked.length} of ${orphansCount(orphans.length)}`}</strong> checked. The ones that
+            lose data start unchecked.
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              const all = checked.length !== orphans.length;
+              setChoices(new Map(orphans.map((orphan) => [orphanKey(orphan), all])));
+            }}
+          >
+            {checked.length === orphans.length ? "Uncheck all" : "Check all"}
+          </button>
+        </p>
+      )}
       <ScanView
         scan={scan}
+        isChecked={isChecked}
+        onCheck={(orphan, checked) => {
+          setChoices((previous) => new Map(previous).set(orphanKey(orphan), checked));
+        }}
         onLook={() => {
           void store.run();
         }}
       />
-      {sheet === "confirm" && report !== null ? (
+      {sheet === null ? null : (
         <CollectSheet
-          shown={report.orphans}
-          onClose={() => {
-            setSheet("closed");
-            void store.run();
+          shown={sheet.shown}
+          kept={sheet.kept}
+          onClose={closeSheet}
+          onDone={() => {
+            forget(sheet.shown);
           }}
         />
-      ) : null}
+      )}
     </section>
   );
 }
 
-function ScanView({ scan, onLook }: { scan: OrphanScan; onLook: () => void }) {
+function ScanView({
+  scan,
+  isChecked,
+  onCheck,
+  onLook,
+}: {
+  scan: OrphanScan;
+  isChecked: (orphan: Orphan) => boolean;
+  onCheck: (orphan: Orphan, checked: boolean) => void;
+  onLook: () => void;
+}) {
   if (scan.kind === "failure") {
     return (
       <>
@@ -97,16 +211,16 @@ function ScanView({ scan, onLook }: { scan: OrphanScan; onLook: () => void }) {
             <h3 className="subtitle">{label}</h3>
             <p className="caption mono">{group.worktree}</p>
             <ul className="list">
-              {group.orphans.map((orphan, index) => {
-                const line = describeOrphan(orphan);
-                return (
-                  <li key={index} className="item item-orphan">
-                    <StateGlyph tone="ended" glyph="ended" />
-                    <span className="item-name">{line.what}</span>
-                    <span className={line.loss ? "loss" : "muted"}>{line.drops}</span>
-                  </li>
-                );
-              })}
+              {group.orphans.map((orphan) => (
+                <OrphanRow
+                  key={orphanKey(orphan)}
+                  orphan={orphan}
+                  checked={isChecked(orphan)}
+                  onCheck={(checked) => {
+                    onCheck(orphan, checked);
+                  }}
+                />
+              ))}
             </ul>
           </section>
         );
@@ -125,17 +239,62 @@ function ScanView({ scan, onLook }: { scan: OrphanScan; onLook: () => void }) {
   );
 }
 
+/** One Orphan and its checkbox. The label holds the whole row, so a click anywhere on it checks. */
+function OrphanRow({
+  orphan,
+  checked,
+  onCheck,
+}: {
+  orphan: Orphan;
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
+}) {
+  const line = describeOrphan(orphan);
+  return (
+    <li className="item item-orphan">
+      <label>
+        <input
+          type="checkbox"
+          aria-label={line.loss ? `Delete ${line.what}, its data is lost` : `Delete ${line.what}`}
+          checked={checked}
+          onChange={(event) => {
+            onCheck(event.target.checked);
+          }}
+        />
+        <StateGlyph tone="ended" glyph="ended" />
+        <span className="item-name">{line.what}</span>
+        <span className={line.loss ? "orphan-effect loss" : "orphan-effect muted"}>
+          {line.drops}
+          {checked ? null : <span className="orphan-kept">Kept</span>}
+        </span>
+      </label>
+    </li>
+  );
+}
+
 function orphansCount(count: number): string {
   return count === 1 ? "1 Orphan" : `${count} Orphans`;
 }
 
-/** The sheet before a collection, then its result: what it deletes, what it costs, the command it stands for. */
-function CollectSheet({ shown, onClose }: { shown: Orphan[]; onClose: () => void }) {
+/**
+ * The sheet before a collection, then its result: what it deletes, what it loses first, the command it stands for.
+ * Its body scrolls, so that a long list of lost data never pushes its buttons out of the window.
+ */
+function CollectSheet({
+  shown,
+  kept,
+  onClose,
+  onDone,
+}: {
+  shown: Orphan[];
+  /** How many Orphans of the screen were left unchecked. */
+  kept: number;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const [state, setState] = useState<
     { kind: "confirm"; error: string | null } | { kind: "deleting" } | { kind: "result"; report: GcReport }
   >({ kind: "confirm", error: null });
-  const label = `Delete ${orphansCount(shown.length)}`;
-  const question = `${label}?`;
 
   function collect(): void {
     setState({ kind: "deleting" });
@@ -151,14 +310,15 @@ function CollectSheet({ shown, onClose }: { shown: Orphan[]; onClose: () => void
   }
 
   if (state.kind === "result") {
-    return <ResultSheet report={state.report} onDone={onClose} />;
+    return <ResultSheet report={state.report} kept={kept} onDone={onDone} />;
   }
   const pending = state.kind === "deleting";
   const effects = collectionEffects(shown);
+  const loss = lossSentence(shown);
   return (
-    <div className="overlay">
+    <div className="overlay overlay-centered">
       <div
-        className="sheet"
+        className="sheet sheet-release"
         role="dialog"
         aria-modal="true"
         aria-labelledby="collect-title"
@@ -168,29 +328,43 @@ function CollectSheet({ shown, onClose }: { shown: Orphan[]; onClose: () => void
           }
         }}
       >
-        <h2 id="collect-title" className="title">
-          {question}
-        </h2>
-        <p>Each one is deleted from the Daemon and from disk:</p>
-        <ul aria-label="What it deletes" className="list">
-          {effects.map((effect) => (
-            <li key={effect.text} className={effect.loss ? "item loss" : "item"}>
-              {effect.text}
-            </li>
-          ))}
-        </ul>
-        <p className={effects.some((effect) => effect.loss) ? "loss" : undefined}>This cannot be undone.</p>
-        <p className="caption">From a terminal, which deletes every Orphan it finds, not only these:</p>
-        <CopyBox text={COLLECT_COMMAND} />
+        <div className="sheet-body">
+          <h2 id="collect-title" className="title">
+            {`Delete ${orphansCount(shown.length)}?`}
+          </h2>
+          {loss === null ? null : (
+            <p role="alert" className="callout">
+              <GlyphMark glyph="failure" />
+              <span>{loss}</span>
+            </p>
+          )}
+          <p>Each one is deleted from the Daemon and from disk:</p>
+          <ul aria-label="What it deletes" className="list">
+            {effects.map((effect) => (
+              <li key={effect.text} className={effect.loss ? "item loss" : "item"}>
+                {effect.text}
+              </li>
+            ))}
+          </ul>
+          <p className={loss === null ? undefined : "loss"}>This cannot be undone.</p>
+          <p className="caption">From a terminal, which deletes every Orphan it finds, not only these:</p>
+          <CopyBox text={COLLECT_COMMAND} />
+        </div>
         {state.kind === "confirm" && state.error !== null ? (
-          <p role="alert" className="error">
+          <p role="alert" className="error sheet-error">
             {state.error}
           </p>
         ) : null}
-        {pending ? <p className="caption">Deleting…</p> : null}
         <div className="actions">
-          <button type="button" className="button" disabled={pending} onClick={collect}>
-            {label}
+          <button
+            type="button"
+            className="button danger"
+            disabled={pending}
+            aria-busy={pending || undefined}
+            onClick={collect}
+          >
+            {pending ? <GlyphMark glyph="busy" /> : null}
+            {pending ? "Deleting…" : deletionLabel(shown)}
           </button>
           {/* Cancel sits on the right and takes the focus, so that Enter never deletes by reflex. */}
           <button type="button" className="button default" autoFocus disabled={pending} onClick={onClose}>
@@ -203,31 +377,35 @@ function CollectSheet({ shown, onClose }: { shown: Orphan[]; onClose: () => void
 }
 
 /** What the collection did, item by item: the Orphans not deleted come with their reason. */
-function ResultSheet({ report, onDone }: { report: GcReport; onDone: () => void }) {
+function ResultSheet({ report, kept, onDone }: { report: GcReport; kept: number; onDone: () => void }) {
+  const deleted = report.orphans.filter((orphan) => orphan.deleted).length;
   return (
-    <div className="overlay">
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="result-title">
-        <h2 id="result-title" className="title">
-          Result
-        </h2>
-        <ul className="list">
-          {report.orphans.map((orphan, index) => (
-            <li key={index} className="item item-block">
-              <span className="item-name">{describeOrphan(orphan).what}</span>
-              <span className="caption">{removedWorktreeLabel(orphan.worktree)}</span>
-              {orphan.deleted ? (
-                <span className="muted">Deleted</span>
-              ) : (
-                <span className="error">{`Not deleted: ${orphan.error ?? "the Daemon gave no reason"}`}</span>
-              )}
-            </li>
+    <div className="overlay overlay-centered">
+      <div className="sheet sheet-release" role="dialog" aria-modal="true" aria-labelledby="result-title">
+        <div className="sheet-body">
+          <h2 id="result-title" className="title">
+            {`Deleted ${orphansCount(deleted)}`}
+          </h2>
+          <ul className="list">
+            {report.orphans.map((orphan) => (
+              <li key={orphanKey(orphan)} className="item item-block">
+                <span className="item-name">{describeOrphan(orphan).what}</span>
+                <span className="caption">{removedWorktreeLabel(orphan.worktree)}</span>
+                {orphan.deleted ? (
+                  <span className="muted">Deleted</span>
+                ) : (
+                  <span className="error">{`Not deleted: ${orphan.error ?? "the Daemon gave no reason"}`}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {report.warnings.map((warning) => (
+            <p key={warning} className="caption">
+              {warning}
+            </p>
           ))}
-        </ul>
-        {report.warnings.map((warning) => (
-          <p key={warning} className="caption">
-            {warning}
-          </p>
-        ))}
+          {kept === 0 ? null : <p className="caption">{`${orphansCount(kept)} kept, unchecked`}</p>}
+        </div>
         <div className="actions">
           <button type="button" className="button default" autoFocus onClick={onDone}>
             Done

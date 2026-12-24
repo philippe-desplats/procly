@@ -45,10 +45,19 @@ describe("the pid of a Foreign process", () => {
 });
 
 describe("an Orphan row", () => {
-  it("is one line of 3 columns: its glyph, what it is, and what deleting it does", () => {
+  it("is one line of 4 columns: its checkbox, its glyph, what it is, and what deleting it does", () => {
     const row = declarations(".item-orphan");
     expect(row).toMatch(/display:\s*grid\s*;/);
-    expect(row).toMatch(/grid-template-columns:\s*14px minmax\(0, 1fr\) minmax\(0, 1\.5fr\)\s*;/);
+    expect(row).toMatch(/grid-template-columns:\s*14px 14px minmax\(0, 1fr\) minmax\(0, 1\.5fr\)\s*;/);
+    // The label wraps the 4 of them for the click, and leaves them the columns of the row.
+    expect(declarations(".item-orphan > label")).toMatch(/display:\s*contents\s*;/);
+    expect(declarations(".orphan-effect")).toMatch(/text-align:\s*right\s*;/);
+  });
+
+  it("lets the button that names every checked kind wrap rather than leave its line", () => {
+    const button = declarations(".title-bar .button.delete-orphans");
+    expect(button).toMatch(/flex:\s*0 1 auto\s*;/);
+    expect(button).toMatch(/min-width:\s*0\s*;/);
   });
 });
 
