@@ -9,7 +9,10 @@ export function basename(path: string): string {
 
 type Named = Pick<WorktreeStatus, "path" | "slug" | "branch">;
 
-/** A Worktree is named by its branch, or by the basename of its path when it has none. Nothing marks a detached `HEAD`. */
+/**
+ * What the drawer header calls a Worktree: its branch, or the basename of its path when it has none. Nothing marks a
+ * detached `HEAD`. The bars name it by `worktreeName`.
+ */
 export function worktreeLabel(worktree: Named): string {
   const branch = worktree.branch ?? "";
   return branch === "" ? basename(worktree.path) : branch;
