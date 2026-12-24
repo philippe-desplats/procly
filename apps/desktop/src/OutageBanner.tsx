@@ -12,8 +12,11 @@ export function OutageBanner({ outage, onRetry }: { outage: Outage; onRetry: () 
       <span className="tone-fail">
         <GlyphMark glyph="failure" />
       </span>
-      <p>
-        <b role="alert">The Daemon did not answer</b>
+      {/* Tauri drags the window only by an element that says so itself, not by its ancestors. */}
+      <p data-tauri-drag-region>
+        <b role="alert" data-tauri-drag-region>
+          The Daemon did not answer
+        </b>
         {` for ${outage.seconds} s: ${outage.message}. Last Status at ${formatMoment(outage.lastStatusAt, outage.lastStatusAt)}.`}
       </p>
       <button type="button" className="button" onClick={onRetry}>

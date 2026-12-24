@@ -169,7 +169,12 @@ export function CheckList({
   const ordered = problemsFirst(checks);
   const upfront = fold || problemsOnly ? ordered.filter(isProblem) : ordered;
   if (problemsOnly && upfront.length === 0) {
-    return <p className="caption">No problem found.</p>;
+    return (
+      <div className="checks-none">
+        <StatusGlyph status="passed" />
+        <p>No problem found.</p>
+      </div>
+    );
   }
   const folded = fold ? ordered.filter((check) => !isProblem(check)) : [];
   return (

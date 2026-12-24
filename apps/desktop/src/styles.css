@@ -2032,8 +2032,15 @@ body {
 }
 
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
+/* The empty Overview sits in the middle of what the pane leaves under the title line. */
+.center > section:has(> .overview-empty) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
 .state-column.overview-empty {
-  margin-top: 50px;
+  margin-block: auto;
 }
 
 /* What the drawer says when it has no output, in the middle of its body. */
@@ -2449,7 +2456,23 @@ body {
   color: var(--muted);
 }
 
-/* The checks of the Doctor screen, in a card. */
+.checks-none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.checks-none p {
+  margin: 0;
+}
+
+/* The checks of the Doctor screen and of the Daemon not running one, in a card. */
+.state-screen .checks,
 .doctor .checks {
   padding: 0 12px;
   border: 1px solid var(--line);

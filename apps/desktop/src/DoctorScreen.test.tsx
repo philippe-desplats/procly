@@ -974,6 +974,8 @@ describe("Daemon not running", () => {
 
     expect(await within(checks).findByText("No problem found.")).toBeInTheDocument();
     expect(checks.querySelectorAll("li")).toHaveLength(0);
+    const card = checks.querySelector(".checks-none");
+    expect(card?.querySelector("svg")).toHaveAttribute("data-glyph", "passed");
   });
 
   it("heads the checks with the time they ran at, once they ran", async () => {

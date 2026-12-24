@@ -274,6 +274,33 @@ describe("a Daemon that stops answering", () => {
     expect(screen.queryByRole("region", { name: "Overview" })).not.toBeInTheDocument();
   });
 
+  it("gives Try Again the focus on the blocking screen, and runs it on an Enter nothing takes", async () => {
+    const commands = rust(failed(UNANSWERED), { refresh: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+    const again = screen.getByRole("button", { name: "Try Again" });
+
+    expect(again).toHaveFocus();
+
+    again.blur();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+
+    expect(commands).toEqual(["last_update", "refresh"]);
+  });
+
+  it("lets the window be dragged by the words of the banner", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+
+    const banner = screen.getByRole("alert").closest(".outage-banner") as HTMLElement;
+
+    expect(banner).toHaveAttribute("data-tauri-drag-region");
+    for (const words of banner.querySelectorAll("p, p b")) {
+      expect(words).toHaveAttribute("data-tauri-drag-region");
+    }
+    expect(within(banner).getByRole("button")).not.toHaveAttribute("data-tauri-drag-region");
+  });
+
   it("asks for a tick from the blocking screen, and says that Services may still run", async () => {
     const commands = rust(failed(UNANSWERED), { refresh: () => undefined });
     render(<App store={createDaemonStore()} />);
@@ -394,6 +421,8 @@ describe("a Daemon that does not run", () => {
     const starting = screen.getByRole("button", { name: "Starting…" });
     expect(starting).toBeDisabled();
     expect(starting).toHaveAttribute("aria-busy", "true");
+    // The `↵` goes while nothing answers it.
+    expect(starting).not.toHaveClass("enter-hint");
     fireEvent.click(starting);
     expect(commands).toEqual(["start_daemon"]);
   });
@@ -485,6 +514,9 @@ describe("a Daemon of another protocol version", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Or stop it yourself from a terminal")).toBeInTheDocument();
+    expect(
+      screen.getByText("This window then offers Start the Daemon, on the new version."),
+    ).toBeInTheDocument();
   });
 
   it("names the release the new Daemon runs inside the box of an older Daemon", async () => {

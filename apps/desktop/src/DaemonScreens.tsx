@@ -151,6 +151,15 @@ function DaemonDidNotAnswer({
   lastAnswer: number | null;
 }) {
   const version = daemonVersionOf(useDoctor(doctor, null));
+  const again = useRef<HTMLButtonElement>(null);
+  const retry = (): void => {
+    void store.refresh();
+  };
+  // Try Again is the default of the screen: it takes the focus, and an Enter nothing else takes.
+  useEffect(() => {
+    again.current?.focus();
+  }, []);
+  useEnterOnNothing(retry);
   return (
     <StateScreen title="The Daemon did not answer">
       <p className="muted">
@@ -163,13 +172,7 @@ function DaemonDidNotAnswer({
         </p>
       )}
       <p>
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            void store.refresh();
-          }}
-        >
+        <button ref={again} type="button" className="button" onClick={retry}>
           Try Again
         </button>
       </p>
@@ -228,7 +231,7 @@ function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: Docto
         <button
           ref={button}
           type="button"
-          className="button brand enter-hint"
+          className={start.pending ? "button brand" : "button brand enter-hint"}
           disabled={start.pending}
           aria-busy={start.pending || undefined}
           onClick={start.start}
@@ -292,6 +295,7 @@ function DaemonOfAnotherVersion({ daemon, app, store }: { daemon: number; app: n
           </p>
           <p className="caption">Or stop it yourself from a terminal</p>
           <CopyBox text={STOP_DAEMON} />
+          <p className="caption">This window then offers Start the Daemon, on the new version.</p>
           {confirming ? (
             <RestartSheet
               store={store}
