@@ -1130,6 +1130,16 @@ describe("the header of the Worktree screen", () => {
     expect(fact("Branch").parentElement).not.toHaveClass("worktree-path");
   });
 
+  it("keeps room for the whole folder name in the path, up to a long one", async () => {
+    const center = await open();
+
+    const title = within(center).getByRole("heading", { level: 2, name: "web-fix" });
+    const facts = (title.closest("header") as HTMLElement).querySelector<HTMLElement>(".worktree-facts");
+
+    // `web-fix` and the ellipsis, 8 characters of the monospace face, after the icon.
+    expect(facts?.style.getPropertyValue("--path-floor")).toBe("76px");
+  });
+
   it("says in words that a Worktree on a detached HEAD has no branch", async () => {
     app({}, onBranch(""));
     render(<App store={createDaemonStore()} />);

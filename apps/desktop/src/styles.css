@@ -1431,10 +1431,11 @@ body {
   margin-left: auto;
 }
 
-/* The facts stay on their line: the path alone is cut, down to its icon and a few characters. */
+/* The facts stay on their line: the slug gives way, and the path down to the folder it ends with, whose width the
+   header says. */
 .title-bar.filterable .worktree-facts {
   display: grid;
-  grid-template-columns: max-content minmax(40px, max-content) max-content;
+  grid-template-columns: max-content minmax(var(--path-floor, 40px), max-content) minmax(40px, max-content);
   width: auto;
   min-width: 0;
 }
