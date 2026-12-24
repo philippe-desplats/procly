@@ -202,6 +202,28 @@ describe("Needs you on the Overview", () => {
     expect(sent).toContainEqual(["restart_service", { service: "api", cwd: "/p/work/acme/web-login" }]);
   });
 
+  it("holds the Restart of a line while it is under way", async () => {
+    mockIPC(
+      (command) => {
+        if (command === "last_update") {
+          return answered(tiles, { needsYou: [API_FAILURE] });
+        }
+        if (command === "restart_service") {
+          return new Promise<void>(() => undefined);
+        }
+        return Promise.reject(new Error(`unexpected command ${command}`));
+      },
+      { shouldMockEvents: true },
+    );
+    render(<App store={createDaemonStore()} />);
+    const pane = await screen.findByRole("region", { name: "Overview" });
+    const button = within(needsYouOf(pane)).getByRole("button", { name: "Restart api" });
+
+    fireEvent.click(button);
+
+    expect(button).toBeDisabled();
+  });
+
   it("says on the line why the Daemon refused a Restart", async () => {
     mockIPC(
       (command) => {
@@ -284,6 +306,24 @@ describe("Needs you on the Overview", () => {
     expect(line).toHaveTextContent("exited 2, seen");
     expect(within(needs).getByText(NOTHING)).toBeInTheDocument();
     expect(within(needs).queryByTitle(/need(s)? you$/)).not.toBeInTheDocument();
+  });
+
+  it("lists a Seen Job outside any Repository, saying so", async () => {
+    const ended = structuredClone(tiles);
+    if (ended.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const outside = ended.jobs_outside_repositories[0];
+    if (outside === undefined) {
+      throw new Error("the recorded answer holds a Job outside any Repository");
+    }
+    Object.assign(outside, { state: "ended", end: { kind: "exited", code: 3 } });
+
+    const pane = await overview(answered(ended, { seen: [{ kind: "job", id: "c0ffee01" }] }));
+
+    const line = within(within(needsYouOf(pane)).getByRole("list", { name: "Seen" })).getByRole("listitem");
+    expect(line).toHaveTextContent("make watch");
+    expect(line).toHaveTextContent("outside Repositories");
   });
 
   it("draws no separator while nothing is Seen", async () => {
@@ -479,6 +519,44 @@ describe("the tiles of the Overview", () => {
   });
 });
 
+describe("a group of tiles", () => {
+  it("is drawn for a Worktree that holds only a Job, and for one that holds only a Foreign process", async () => {
+    const sparse = structuredClone(tiles);
+    if (sparse.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const [web, login] = sparse.repositories[0]?.worktrees ?? [];
+    if (web === undefined || login === undefined) {
+      throw new Error("the recorded answer holds web and web-login");
+    }
+    Object.assign(web, { services: [], containers: [], jobs: [] });
+    Object.assign(login, { services: [] });
+
+    const pane = await overview(answered(sparse));
+
+    expect(groupNames(pane)).toEqual(["web", "web-login", "web-old", "Outside Repositories"]);
+  });
+
+  it("is drawn when a Job of a Worktree is the only thing that runs", async () => {
+    const lone = structuredClone(tiles);
+    if (lone.response !== "status") {
+      throw new Error("the recorded answer is a status");
+    }
+    const login = lone.repositories[0]?.worktrees[1];
+    if (login === undefined) {
+      throw new Error("the recorded answer holds web-login");
+    }
+    login.services = [];
+    lone.repositories = [{ git_common_dir: "/p/work/acme/web/.git", worktrees: [login] }];
+    lone.jobs_outside_repositories = [];
+
+    const pane = await overview(answered(lone));
+
+    expect(groupNames(pane)).toEqual(["web-login"]);
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
+  });
+});
+
 describe("copying from the Overview", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -525,6 +603,24 @@ describe("copying from the Overview", () => {
 
     expect(screen.getByText("Copied port 24050")).toBeInTheDocument();
     expect(screen.queryByText("Copied port 18731")).not.toBeInTheDocument();
+  });
+
+  it("gives the same message its whole time when the same port is copied again", async () => {
+    clipboard();
+    const pane = await overview();
+    const pill = within(group(pane, "web")).getByRole("button", { name: "Copy port 18731" });
+    vi.useFakeTimers();
+
+    for (let copy = 0; copy < 2; copy += 1) {
+      await act(async () => {
+        fireEvent.click(pill);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+    }
+
+    expect(screen.getByText("Copied port 18731")).toBeInTheDocument();
   });
 
   it("says nothing was copied when the clipboard refuses", async () => {
@@ -622,8 +718,18 @@ describe("the arrow keys on the tiles", () => {
     expect(document.activeElement).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("leaves the arrows with a modifier to the system", async () => {
-    expect(await pressing("ArrowRight", "api", "web", { metaKey: true })).toBe("api");
+  it.each(["metaKey", "ctrlKey", "altKey", "shiftKey"])("leaves an arrow with %s alone", async (modifier) => {
+    expect(await pressing("ArrowRight", "api", "web", { [modifier]: true })).toBe("api");
+  });
+
+  it("keeps the center from scrolling under an arrow on a tile, at an edge too, and leaves other keys be", async () => {
+    const pane = await overview();
+    laidOut(pane);
+    const first = pane.querySelector<HTMLElement>(".tile-select") as HTMLElement;
+
+    // `fireEvent` returns `false` for an event whose default was prevented.
+    expect(fireEvent.keyDown(first, { key: "ArrowLeft" })).toBe(false);
+    expect(fireEvent.keyDown(first, { key: "Tab" })).toBe(true);
   });
 
   it("does not move from a port pill, which is not a tile", async () => {
