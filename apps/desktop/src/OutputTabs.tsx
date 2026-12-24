@@ -46,10 +46,10 @@ export function OutputTabs({
     // The tab on show is pinned here, so there is no preview tab among its neighbours.
     const at = tabs.indexOf(tab);
     const next = tabs[at - 1] ?? tabs[at + 1];
-    // The cross goes with its tab, so the focus moves to the tab beside it in the bar. With none, it goes to the one that
-    // takes its place, from behind +N, or to the preview tab its item is left with.
+    // The cross goes with its tab, so the focus moves to the tab beside it in the bar. With none, it goes to the first one
+    // then drawn: the one that comes from behind +N, or the preview tab the item is left with.
     const place = visible.indexOf(tab);
-    focusOn.current = (visible[place - 1] ?? visible[place + 1] ?? next ?? tab).selection;
+    focusOn.current = (visible[place - 1] ?? visible[place + 1] ?? tab).selection;
     onClose(tab.selection);
     if (isActive(tab) && next !== undefined) {
       onOpen(next);
@@ -243,10 +243,7 @@ function MoreTabs({ tabs, onOpen }: { tabs: OutputTab[]; onOpen: (tab: OutputTab
   const failed = tabs.filter((tab) => tab.unseen).length;
   const count = `${String(tabs.length)} more ${tabs.length === 1 ? "tab" : "tabs"}`;
   // A failure the developer has not seen stays in sight while its tab is not.
-  const name =
-    failed === 0
-      ? count
-      : `${count}, ${String(failed)} with ${failed === 1 ? "an unseen failure" : "unseen failures"}`;
+  const name = failed === 0 ? count : `${count}, ${String(failed)} with an unseen failure`;
   return (
     <div ref={box} className="drawer-more">
       <button

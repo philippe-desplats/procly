@@ -348,6 +348,21 @@ describe("the other items a tab holds", () => {
     expect(labels()).toEqual(["node server.js · main"]);
   });
 
+  it("counts a pinned Foreign process of Needs you as no unseen failure behind +N", async () => {
+    const foreign = changed((status) => {
+      worktreeAt(status, webMain).foreign = [NODE];
+    });
+    await open(answered(foreign, [{ kind: "foreign", worktree: webMain, process: NODE }]));
+    doubleClick(within(screen.getByRole("main")).getByRole("button", { name: /node server\.js/ }));
+    doubleClick(row("api", "web"));
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(46 + 138);
+
+    fireEvent(window, new Event("resize"));
+
+    expect(within(drawer()).getByRole("button", { name: "1 more tab" })).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
   it("pins a failed Job, and stays on the Overview, which lists it in Needs you", async () => {
     const ended = { id: "j-7", command: "make test", cwd: webMain };
     const end = { kind: "exited" as const, code: 2 };
@@ -561,9 +576,10 @@ describe("a label cut short", () => {
   it("cuts nothing from a tab whose name no other one has", async () => {
     await open();
 
-    fireEvent.click(row("api", "web"));
+    doubleClick(row("api", "web"));
+    fireEvent.click(row("site", "docs-preview"));
 
-    expect(kept()).toEqual([""]);
+    expect(kept()).toEqual(["", ""]);
     expect(tabs()[0]?.querySelector(".drawer-tab-name")).not.toHaveClass("drawer-tab-twin");
   });
 
@@ -842,6 +858,14 @@ describe("the tabs past the width of the bar", () => {
 
     expect(labels()).toEqual(["worker · main"]);
     expect(tabs()[0]).toHaveFocus();
+
+    // Given once: the next answer does not take the focus back from where the developer went.
+    const show = within(drawer()).getByRole("button", { name: "Show Output" });
+    act(() => {
+      show.focus();
+    });
+    await tick(answered(overview, [LOGIN_FAILURE]));
+    expect(show).toHaveFocus();
   });
 
   it("move the focus between the entries of the menu with the arrows", async () => {
@@ -996,6 +1020,17 @@ describe("a double click on a row the drawer would cover", () => {
 
     expect(drawerTop()).toBe(WINDOW - 200);
     expect(rows()[4]?.getBoundingClientRect().bottom).toBe(drawerTop());
+  });
+
+  it("stays open when a row it covers in part is picked", async () => {
+    // The last row straddles the top edge of the open drawer.
+    middles = [102, 182, 214, 246, 290];
+    await openFailing();
+    press(246, 1);
+
+    press(275, 1);
+
+    expect(drawerTop()).toBe(WINDOW - 200);
   });
 
   it("opens at once on a row it does not cover", async () => {
