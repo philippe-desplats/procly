@@ -122,7 +122,8 @@ describe("the window", () => {
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("button", { name: "web-fix" });
 
-    expect(commands).toEqual(["last_update", "doctor", "list_orphans"]);
+    // The menu bar is told that the Overview draws the Output drawer, which asks the Daemon nothing.
+    expect(commands).toEqual(["last_update", "doctor", "list_orphans", "set_menu_context"]);
   });
 
   it("follows the poller: a new answer replaces the one on screen without a request", async () => {
@@ -179,7 +180,15 @@ describe("the window", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(commands).toEqual(["last_update", "doctor", "list_orphans", "refresh", "doctor", "list_orphans"]);
+    expect(commands).toEqual([
+      "last_update",
+      "doctor",
+      "list_orphans",
+      "set_menu_context",
+      "refresh",
+      "doctor",
+      "list_orphans",
+    ]);
   });
 });
 

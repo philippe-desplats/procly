@@ -17,7 +17,7 @@ import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { useOutput, type OutputTarget } from "./output";
-import { OutputLines, OutputTools, useOutputReading } from "./OutputReader";
+import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
@@ -144,8 +144,14 @@ function Label({
   return (
     <>
       <StateGlyph {...state} />
-      <span className="drawer-name mono">{name}</span>
-      {worktree === null ? null : <span className="drawer-where">{worktreeLabel(worktree)}</span>}
+      <span className="drawer-name mono" title={name}>
+        {name}
+      </span>
+      {worktree === null ? null : (
+        <span className="drawer-where" title={worktreeLabel(worktree)}>
+          {worktreeLabel(worktree)}
+        </span>
+      )}
     </>
   );
 }
@@ -172,10 +178,14 @@ function Header({
       <div className="drawer-about">
         <header className="drawer-title">
           <State {...state} />
-          <h2 className={naming.mono ? "title mono" : "title"}>{naming.name}</h2>
-          <p className="caption">{naming.where}</p>
+          <h2 className={naming.mono ? "title mono" : "title"} title={naming.name}>
+            {naming.name}
+          </h2>
+          <p className="caption" title={naming.where}>
+            {naming.where}
+          </p>
         </header>
-        <div className="drawer-phrases">{children}</div>
+        {children}
       </div>
       <dl className="facts">{facts}</dl>
       <div className="drawer-actions">{actions}</div>
@@ -299,6 +309,7 @@ function FollowedPanel({
           ) : null}
         </div>
       ) : null}
+      <OutputFind reading={reading} />
       <OutputLines reading={reading} open={drawer.open} />
     </DrawerContent>
   );

@@ -28,6 +28,7 @@ const NOTHING: MenuContext = {
   stop_command: null,
   text_selected: false,
   find: false,
+  drawer: false,
 };
 
 /** The port the selection listens on, the first one of a Foreign process that holds several. */
@@ -83,14 +84,16 @@ export function logsCommand(selected: Selected): string | null {
  * What the menu bar may do with what is on show: `selected`, or the Worktree `current` when nothing is picked.
  * Restart and Stop follow the buttons of the Output drawer, Mark as Seen needs a failure of "Needs you", whose keys are
  * `needsYou`, and the Worktree menu acts on the Worktree of the selection. `⌘C` copies the main value of
- * the selection unless `textSelected` says text is selected in the window, which the standard Copy copies.
+ * the selection unless `textSelected` says text is selected in the window, which the standard Copy copies. `drawer`
+ * says whether the screen draws the Output drawer, which Show Output needs.
  */
 export function menuContext(
   selected: Selected | null,
   current: WorktreeStatus | null,
   failure: FailureKey | null,
   needsYou: FailureKey[],
-  textSelected = false,
+  textSelected: boolean,
+  drawer: boolean,
 ): MenuContext {
   if (selected === null) {
     return {
@@ -98,6 +101,7 @@ export function menuContext(
       worktree: current?.path ?? null,
       slug: current?.slug ?? null,
       text_selected: textSelected,
+      drawer,
     };
   }
   return {
@@ -112,6 +116,7 @@ export function menuContext(
     text_selected: textSelected,
     // A Foreign process has no output of Procly's to find in.
     find: selected.kind !== "foreign",
+    drawer,
   };
 }
 

@@ -104,7 +104,7 @@ function boxesOf(drawer: HTMLElement): { output: HTMLElement; box: HTMLElement; 
  * Putting the `pre` back in the flow, or giving its box a content-sized basis, fails one of the assertions below.
  */
 describe("the output of a Service in the drawer", () => {
-  it("is out of the flow and scrolls inside a box that asks for a floor and grows into what is left", async () => {
+  it("is out of the flow and scrolls inside a box that never goes under 2 lines and grows into what is left", async () => {
     const { output, box } = boxesOf(await openLongOutput());
 
     expect(computed(output).position).toBe("absolute");
@@ -112,10 +112,10 @@ describe("the output of a Service in the drawer", () => {
     expect(computed(box).position).toBe("relative");
     expect(computed(box).flexBasis).toBe("0px");
     expect(computed(box).flexGrow).toBe("1");
-    expect(computed(box).minHeight).toBe("96px");
+    expect(computed(box).minHeight).toBe("48px");
   });
 
-  it("sits in a body that scrolls when the header leaves it no room, and never makes the drawer taller", async () => {
+  it("sits in a body that never makes the drawer taller", async () => {
     const drawer = await openLongOutput();
     const { body } = boxesOf(drawer);
 
@@ -124,9 +124,28 @@ describe("the output of a Service in the drawer", () => {
       expect(computed(column).display).toBe("flex");
       expect(computed(column).flexDirection).toBe("column");
     }
-    expect(computed(body).overflow).toBe("auto");
     expect(computed(body).minHeight).toMatch(/^0(px)?$/);
     expect(computed(body).flexGrow).toBe("1");
+  });
+
+  it("keeps its box whole in the body, so that the line Follow scrolls to is in view however low the drawer is", async () => {
+    const drawer = await openLongOutput();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Find" }));
+    const { box, body } = boxesOf(drawer);
+
+    // The body never scrolls: what is under its bottom edge would be out of view, the last line first.
+    expect(computed(body).overflow).toBe("hidden");
+    expect(computed(box).flexShrink).toBe("0");
+    expect(body.lastElementChild).toBe(box);
+    // The header is what gives its height, and scrolls. The line of Find keeps its own.
+    const header = within(drawer).getByRole("region", { name: "Selection" });
+    expect(header.parentElement).toBe(body);
+    expect(computed(header).flexShrink).toBe("1");
+    expect(computed(header).minHeight).toMatch(/^0(px)?$/);
+    expect(computed(header).overflowY).toBe("auto");
+    const others = [...body.children].filter((part) => part !== header && part !== box);
+    expect(others).toHaveLength(1);
+    expect(computed(others[0] as Element).flexShrink).toBe("0");
   });
 
   it("stays bounded with Find revealed and Wrap on", async () => {
@@ -140,7 +159,7 @@ describe("the output of a Service in the drawer", () => {
     expect(within(drawer).getByRole("searchbox", { name: "Find in output" })).toBeInTheDocument();
     expect(computed(output).position).toBe("absolute");
     expect(computed(box).flexBasis).toBe("0px");
-    expect(computed(box).minHeight).toBe("96px");
+    expect(computed(box).minHeight).toBe("48px");
   });
 
   it("leaves nothing but the bar of a collapsed drawer, though its body lays itself out as a column", async () => {

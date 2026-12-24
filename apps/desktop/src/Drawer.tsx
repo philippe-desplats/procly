@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 /** The height of a collapsed drawer, which is its bar alone, as the stylesheet draws it. */
 const BAR = 38;
@@ -10,20 +10,41 @@ const CENTER = 200;
 const COLLAPSES = 100;
 /** How far one press of an arrow key moves the edge. */
 const STEP = 24;
+/**
+ * The part of the window an open drawer takes until the developer sizes it: about a third for its header and its
+ * output, and the rest for its bar. Measured so that the output keeps the height the right inspector gave it.
+ */
+const SHARE = 0.4;
 
-function highest(): number {
-  return Math.max(LEAST, window.innerHeight - CENTER);
+function followResize(changed: () => void): () => void {
+  window.addEventListener("resize", changed);
+  return () => {
+    window.removeEventListener("resize", changed);
+  };
 }
 
-function bounded(height: number): number {
-  return Math.round(Math.min(highest(), Math.max(LEAST, height)));
+/** The height of the window, which the drawer is drawn again for when it changes. */
+function useWindowHeight(): number {
+  return useSyncExternalStore(followResize, () => window.innerHeight);
+}
+
+/** The most an open drawer takes of a window `within` px high. */
+function highest(within: number): number {
+  return Math.max(LEAST, within - CENTER);
+}
+
+/** `height` within the bounds of an open drawer in a window `within` px high. */
+function bounded(height: number, within: number): number {
+  return Math.round(Math.min(highest(within), Math.max(LEAST, height)));
 }
 
 /** Whether the Output drawer is open and how tall, and what changes it. */
 export interface DrawerControl {
   open: boolean;
-  /** The height the developer gave it, `null` while it takes a third of the window. */
-  height: number | null;
+  /** The height it is drawn at while it is open, in the window as it is now. */
+  height: number;
+  /** The most it can be given in the window as it is now. */
+  highest: number;
   show: () => void;
   hide: () => void;
   toggle: () => void;
@@ -38,7 +59,10 @@ export interface DrawerControl {
  */
 export function useDrawer(item: string | null, failing: boolean): DrawerControl {
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const [height, setHeight] = useState<number | null>(null);
+  // What the developer gave it, kept as it is when the window gets too low for it.
+  const [given, setGiven] = useState<number | null>(null);
+  const within = useWindowHeight();
+  const height = bounded(given ?? within * SHARE, within);
   const [openedOn, setOpenedOn] = useState<string | null>(null);
   // Kept while rendering, as React advises for state that follows a prop.
   const next = item !== null && (failing || openedOn === item) ? item : null;
@@ -54,18 +78,19 @@ export function useDrawer(item: string | null, failing: boolean): DrawerControl 
     setChosen(false);
   }, []);
   const resize = useCallback((asked: number) => {
-    setHeight(bounded(asked));
+    setGiven(bounded(asked, window.innerHeight));
   }, []);
   return useMemo(
     () => ({
       open,
       height,
+      highest: highest(within),
       show,
       hide,
       toggle: open ? hide : show,
       resize,
     }),
-    [open, height, show, hide, resize],
+    [open, height, within, show, hide, resize],
   );
 }
 
@@ -74,8 +99,8 @@ export function Drawer({ drawer, children }: { drawer: DrawerControl; children: 
   return (
     <section
       aria-label="Output"
-      className={drawer.open ? "drawer drawer-open" : "drawer"}
-      style={drawer.open && drawer.height !== null ? { height: drawer.height } : undefined}
+      className="drawer"
+      style={drawer.open ? { height: drawer.height } : undefined}
     >
       <ResizeHandle drawer={drawer} />
       {children}
@@ -86,7 +111,7 @@ export function Drawer({ drawer, children }: { drawer: DrawerControl; children: 
 /** The top edge of the drawer, which the pointer drags and the arrow keys move. */
 function ResizeHandle({ drawer }: { drawer: DrawerControl }) {
   const drag = useRef<{ from: number; height: number } | null>(null);
-  const height = drawer.open ? bounded(drawer.height ?? window.innerHeight / 3) : BAR;
+  const height = drawer.open ? drawer.height : BAR;
   const release = (): void => {
     drag.current = null;
   };
@@ -96,7 +121,7 @@ function ResizeHandle({ drawer }: { drawer: DrawerControl }) {
       aria-orientation="horizontal"
       aria-label="Resize Output"
       aria-valuemin={BAR}
-      aria-valuemax={highest()}
+      aria-valuemax={drawer.highest}
       aria-valuenow={height}
       tabIndex={0}
       className="drawer-handle"

@@ -191,16 +191,11 @@ impl Choice {
     }
 
     /// Whether the item can be chosen with what the window has selected. The items of the Procly and View menus always
-    /// can.
+    /// can, but Show Output, which needs the window to draw the drawer.
     fn enabled(self, context: &MenuContext) -> bool {
         match self {
-            Self::Settings
-            | Self::Overview
-            | Self::Doctor
-            | Self::Orphans
-            | Self::ShowOutput
-            | Self::Refresh
-            | Self::Help => true,
+            Self::Settings | Self::Overview | Self::Doctor | Self::Orphans | Self::Refresh | Self::Help => true,
+            Self::ShowOutput => context.drawer,
             Self::CopyLogsCommand => context.logs_command.is_some(),
             Self::Restart => context.restart,
             Self::Stop => context.stop,
@@ -369,7 +364,7 @@ const BAR: [Submenu; 8] = [
 ];
 
 /// What the selection of the window allows, which the window sends each time it changes. The default is what holds
-/// while nothing is selected: every item of Actions and Worktree is disabled.
+/// before the window says anything: every item of Actions and Worktree is disabled, and so is Show Output.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[expect(
@@ -398,6 +393,8 @@ pub(crate) struct MenuContext {
     pub(crate) text_selected: bool,
     /// Whether the selection has an output to find in, which a Foreign process does not.
     pub(crate) find: bool,
+    /// Whether the screen of the window draws the Output drawer, which Settings, Doctor and the Orphans do not.
+    pub(crate) drawer: bool,
 }
 
 impl MenuContext {
@@ -632,6 +629,7 @@ mod tests {
             slug: Some("acme_web".to_owned()),
             port: Some(4101),
             find: true,
+            drawer: true,
             ..MenuContext::default()
         }
     }
@@ -868,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_selected_only_the_procly_and_view_items_are_enabled() {
+    fn before_the_window_says_anything_only_the_items_that_need_no_selection_and_no_drawer_are_enabled() {
         let enabled: Vec<_> = CHOICES
             .into_iter()
             .filter(|choice| choice.enabled(&MenuContext::default()))
@@ -877,16 +875,25 @@ mod tests {
 
         assert_eq!(
             enabled,
-            [
-                "Settings…",
-                "Overview",
-                "Doctor",
-                "Orphans",
-                "Show Output",
-                "Refresh",
-                "Procly Help"
-            ]
+            ["Settings…", "Overview", "Doctor", "Orphans", "Refresh", "Procly Help"]
         );
+    }
+
+    #[test]
+    fn show_output_is_enabled_only_while_the_window_draws_the_drawer_whatever_is_selected() {
+        let drawn = MenuContext {
+            drawer: true,
+            ..MenuContext::default()
+        };
+        // Settings, Doctor and the Orphans draw no drawer, and Settings keeps nothing selected.
+        let not_drawn = MenuContext {
+            drawer: false,
+            ..service_on_4101()
+        };
+
+        assert!(Choice::ShowOutput.enabled(&drawn));
+        assert!(!Choice::ShowOutput.enabled(&MenuContext::default()));
+        assert!(!Choice::ShowOutput.enabled(&not_drawn));
     }
 
     #[test]
