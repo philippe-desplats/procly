@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
 import { useTauriEvent } from "./doctor";
+import { basename } from "./labels";
 import { MENU_CHOICE } from "./menu";
 import { PrimaryAction } from "./PrimaryAction";
 import type { MenuChoice } from "./protocol/MenuChoice";
@@ -35,8 +36,10 @@ export function useServiceAction(onChanged: () => void, onRefused: () => void = 
 /**
  * Stop and Restart of one Service, or a command to copy when the app cannot restart it. A failure stays under the
  * buttons, and every action ends in a refresh, since the Daemon may have changed whatever the answer says. `children`
- * are the other buttons of the item, drawn before these. With `primary`, the bottom bar names Restart, or the copy of
- * the command when the app cannot restart what is stopped.
+ * are the other buttons of the item, drawn before these.
+ *
+ * The bottom bar names Restart only for a failure, so that Enter never restarts what runs or what ended on its own. For
+ * a failure the app cannot restart, and for a Service that never started, it names the copy of the command.
  */
 export function ServiceActions({
   name,
@@ -44,9 +47,9 @@ export function ServiceActions({
   running,
   restartable,
   neverStarted = false,
+  failed = false,
   onChanged,
   onRefused,
-  primary = false,
   children,
 }: {
   name: string;
@@ -57,16 +60,17 @@ export function ServiceActions({
   restartable: boolean;
   /** Whether the Service is declared and has no row of its own, so that the command to copy starts it with `up`. */
   neverStarted?: boolean;
+  /** Whether it ended in a failure, as Rust said it. */
+  failed?: boolean;
   onChanged: () => void;
   /** Told when an action failed, so that what holds these buttons shows why: the menu bar acts while it is hidden. */
   onRefused: () => void;
-  /** Whether what Enter does on the item is among these actions, rather than a button of `children`. */
-  primary?: boolean;
   children?: ReactNode;
 }) {
   const { busy, error, run } = useServiceAction(onChanged, onRefused);
   const copy = useCopy();
   const command = commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
+  const target = { name, where: basename(cwd) };
   const restart = (): void => {
     run(restartService(name, cwd));
   };
@@ -118,13 +122,13 @@ export function ServiceActions({
           {error}
         </p>
       )}
-      {primary && restartable ? (
-        <PrimaryAction label="Restart" target={name} disabled={busy} run={restart} />
+      {failed && restartable ? (
+        <PrimaryAction label="Restart" target={target} disabled={busy} run={restart} />
       ) : null}
-      {primary && !restartable && !running ? (
+      {(failed || neverStarted) && !restartable ? (
         <PrimaryAction
           label={neverStarted ? "Copy Up Command" : "Copy Restart Command"}
-          target={name}
+          target={target}
           run={() => {
             copy(command, neverStarted ? "Copied the up command" : "Copied the restart command");
           }}

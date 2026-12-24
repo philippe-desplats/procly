@@ -10,7 +10,7 @@ import {
   serviceStatement,
   type Statement,
 } from "./inspect";
-import { worktreeLabel, worktreeNames } from "./labels";
+import { basename, worktreeLabel, worktreeNames } from "./labels";
 import { logsCommand, stopCommand } from "./menu";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
@@ -19,7 +19,7 @@ import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { useOutput, type OutputTarget } from "./output";
 import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
-import { PrimaryAction } from "./PrimaryAction";
+import { PrimaryAction, type ActionTarget } from "./PrimaryAction";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
@@ -131,6 +131,15 @@ function namingOf(selected: Followed): Naming {
       throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
     }
   }
+}
+
+/** Where the selection runs, as the bottom bar names it: the folder of its Worktree, else the directory of the Job. */
+function placeOf(selected: Followed): string {
+  // Only a Job runs outside any Repository.
+  if (selected.kind === "job") {
+    return selected.worktree === null ? selected.job.cwd : basename(selected.worktree.path);
+  }
+  return basename(selected.worktree.path);
 }
 
 /** Whose output the bar of the drawer holds: the glyph of its state, its name, and its Worktree when it has one. */
@@ -290,7 +299,7 @@ function FollowedPanel({
       {selected.kind === "job" && markSeen !== null && key !== null ? (
         <PrimaryAction
           label="Mark as Seen"
-          target={naming.name}
+          target={{ name: naming.name, where: placeOf(selected) }}
           run={() => {
             onMarkSeen(key);
           }}
@@ -301,7 +310,7 @@ function FollowedPanel({
         naming={naming}
         facts={<Facts selected={selected} at={at} />}
         actions={
-          <Actions selected={selected} onChanged={onChanged} onRefused={drawer.show}>
+          <Actions selected={selected} failed={failed} onChanged={onChanged} onRefused={drawer.show}>
             {markSeen}
           </Actions>
         }
@@ -334,11 +343,14 @@ function FollowedPanel({
  */
 function Actions({
   selected,
+  failed,
   onChanged,
   onRefused,
   children,
 }: {
   selected: Followed;
+  /** Whether the item ended in a failure. */
+  failed: boolean;
   onChanged: () => void;
   onRefused: () => void;
   children: ReactNode;
@@ -347,7 +359,8 @@ function Actions({
   switch (selected.kind) {
     case "service": {
       const { service } = selected;
-      // Enter opens a healthy Service that listens. On any other it is the Restart, or the command, of ServiceActions.
+      // Enter opens a healthy Service that listens. What it does on another one is the Restart or the command of
+      // ServiceActions, when it names any.
       const opens = service.state === "healthy" && service.port !== null;
       return (
         <ServiceActions
@@ -358,14 +371,14 @@ function Actions({
           neverStarted={service.state === "stopped"}
           onChanged={onChanged}
           onRefused={onRefused}
-          primary={!opens}
+          failed={failed}
         >
           {children}
           {service.port !== null && runs(service) ? (
             <OpenLocalhost
               port={service.port}
               url={leaseUrl(service, service.port)}
-              primaryOf={opens ? service.service : null}
+              primaryOf={opens ? { name: service.service, where: placeOf(selected) } : null}
               onRefused={onRefused}
             />
           ) : null}
@@ -388,7 +401,7 @@ function Actions({
           {port === null ? null : (
             <PrimaryAction
               label={`Copy port ${String(port)}`}
-              target={service}
+              target={{ name: service, where: placeOf(selected) }}
               run={() => {
                 copy(String(port), `Copied port ${String(port)}`);
               }}
@@ -457,7 +470,7 @@ function ForeignPanel({
       {stop === null ? null : (
         <PrimaryAction
           label={`Copy ${stop}`}
-          target={name}
+          target={{ name, where: basename(worktree.path) }}
           run={() => {
             copy(stop, `Copied ${stop}`);
           }}
@@ -524,7 +537,7 @@ function leaseUrl(service: ServiceStatus, port: number): string {
 
 /**
  * Opens the Lease of a Service in the browser at `url`. A failure of Rust to open it stays under the buttons, and
- * `onRefused` is told. `primaryOf` names the Service when this is what Enter does on it, which the bottom bar then says.
+ * `onRefused` is told. `primaryOf` is the Service when this is what Enter does on it, which the bottom bar then says.
  */
 function OpenLocalhost({
   port,
@@ -534,7 +547,7 @@ function OpenLocalhost({
 }: {
   port: number;
   url: string;
-  primaryOf: string | null;
+  primaryOf: ActionTarget | null;
   onRefused: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);

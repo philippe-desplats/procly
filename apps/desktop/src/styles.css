@@ -153,11 +153,18 @@ body {
   min-width: 0;
 }
 
+/* 2 tracks that grow together, each up to its text: a long command never takes the room of its Worktree. */
 .action-bar-target {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
   min-width: 0;
-  overflow: hidden;
   color: var(--faint);
+}
+
+.action-bar-target > span {
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: pre;
 }
 
 /* Both classes, to weigh more than the rules of a button and of its keys, which come later. */

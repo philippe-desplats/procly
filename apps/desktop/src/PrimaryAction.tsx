@@ -4,15 +4,22 @@ import { createPortal } from "react-dom";
 /** Where the bottom bar draws the primary action, `null` while there is no bar. */
 export const PrimaryActionSlot = createContext<HTMLElement | null>(null);
 
-/** What answers Enter itself, so that the primary action leaves it the key. */
-const OWN_ENTER = "input, textarea, select, button, a[href]";
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
 const PICKED = '[data-picker][aria-pressed="true"]';
+
+/** What a primary action acts on: the name of the item and where it runs, the folder of its Worktree. */
+export interface ActionTarget {
+  name: string;
+  where: string;
+}
 
 /**
  * The primary action of what is on show, drawn in the bottom bar with what it acts on and its `↵` keycap, and run by
  * Enter. What owns the action renders it, so that what it starts, and how it goes, stay where they are drawn. At most
  * one is rendered. A screen that handles Enter itself gives `listens={false}`, so that the key runs it once.
+ *
+ * Enter runs it only while nothing has the focus, or the picked row or tile: whatever else has it, a button, a field or
+ * the resize handle of the drawer, keeps the key.
  */
 export function PrimaryAction({
   label,
@@ -22,8 +29,8 @@ export function PrimaryAction({
   run,
 }: {
   label: string;
-  /** The name of what the action acts on, when it acts on the selection. */
-  target?: string;
+  /** What the action acts on, when it acts on the selection. */
+  target?: ActionTarget;
   disabled?: boolean;
   listens?: boolean;
   run: () => void;
@@ -41,8 +48,8 @@ export function PrimaryAction({
     ) {
       return;
     }
-    const control = event.target instanceof Element ? event.target.closest(OWN_ENTER) : null;
-    if (control !== null && !control.matches(PICKED)) {
+    const focused = event.target;
+    if (focused !== document.body && !(focused instanceof Element && focused.matches(PICKED))) {
       return;
     }
     // Or the picked button would be pressed too.
@@ -70,8 +77,9 @@ export function PrimaryAction({
   return createPortal(
     <>
       {target === undefined ? null : (
-        <span className="action-bar-target mono" title={target}>
-          {target}
+        <span className="action-bar-target mono" title={`${target.name} · ${target.where}`}>
+          <span>{target.name}</span>
+          <span>{` · ${target.where}`}</span>
         </span>
       )}
       <button

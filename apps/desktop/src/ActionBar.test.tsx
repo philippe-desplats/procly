@@ -112,6 +112,43 @@ const buildFailure: NeedsYou = {
   end: { kind: "exited", code: 3 },
 };
 
+/** The `api` Service of the `web-login` Worktree, which ended with a code 1, and the `site` one of `web-old`. */
+const apiKey: FailureKey = {
+  kind: "service",
+  worktree: "/p/work/acme/web-login",
+  service: "api",
+  started_at: 1_793_820_682_000,
+};
+const siteKey: FailureKey = {
+  kind: "service",
+  worktree: "/p/work/acme/web-old",
+  service: "site",
+  started_at: 1_793_907_000_000,
+};
+const apiFailure: NeedsYou = { ...apiKey, end: { kind: "exited", code: 1 } };
+const siteFailure: NeedsYou = { ...siteKey, end: { kind: "exited", code: 1 } };
+
+/** The answer in which `site`, which the app cannot restart, ended with a code 1 rather than on a stop. */
+const failedSite = altered((worktrees) => {
+  const site = worktrees[2]?.services[0];
+  if (site?.state === "ended") {
+    site.end = { kind: "exited", code: 1 };
+  }
+});
+
+/** A failure of `api` that is Seen: still a failure, and the drawer does not open by itself for it. */
+const SEEN_API = { seen: [apiKey] };
+
+/** A change of one Service of the recorded answer, which `state` replaces the state of. */
+function inState(worktree: number, service: number, state: object): Response {
+  return altered((worktrees) => {
+    const changed = worktrees[worktree]?.services[service];
+    if (changed !== undefined) {
+      Object.assign(changed, state);
+    }
+  });
+}
+
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -121,13 +158,12 @@ describe("the primary action the bar names for the selection", () => {
   it.each([
     ["web", "api", "Open localhost:18731", "a healthy Service that listens"],
     ["web-login", "api", "Restart", "a failed Service the Daemon can restart"],
-    ["web", "worker", "Restart", "a Service the Daemon can restart that has no port"],
     ["web", "cron", "Copy Up Command", "a Service that never started"],
-    ["web-old", "site", "Copy Restart Command", "an ended Service the app cannot restart"],
+    ["web-old", "site", "Copy Restart Command", "a failed Service the app cannot restart"],
     ["web", "db", "Copy port 24050", "a Compose service with a port"],
     ["web", "node server.js", "Copy kill 4242", "a Foreign process"],
   ])("names, for %s %s, %s: %s", async (folder, name, action) => {
-    rust(answered());
+    rust(answered(failedSite, { needsYou: [apiFailure, siteFailure] }));
     render(<App store={createDaemonStore()} />);
 
     await pick(folder, name);
@@ -135,61 +171,77 @@ describe("the primary action the bar names for the selection", () => {
     expect(primary()).toHaveAccessibleName(action);
     expect(primary()).toHaveTextContent(`${action}↵`);
     expect(primary()).toHaveAttribute("aria-keyshortcuts", "Enter");
-    // What Enter acts on is named beside it.
-    expect(within(bar()).getByText(name)).toBeVisible();
+    // What Enter acts on is named beside it, with its Worktree.
+    expect(within(bar()).getByTitle(`${name} · ${folder}`)).toHaveTextContent(`${name} · ${folder}`);
+  });
+
+  it("names the Worktree beside the item, which tells 2 Services of one name apart", async () => {
+    rust(answered(tiled, SEEN_API));
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web", "api");
+    expect(within(bar()).getByTitle("api · web")).toBeVisible();
+
+    await pick("web-login", "api");
+    expect(within(bar()).getByTitle("api · web-login")).toBeVisible();
+  });
+
+  it("names the directory of a Job started outside any Repository", async () => {
+    const answer = structuredClone(tiled);
+    Object.assign(answer.jobs_outside_repositories[0] ?? {}, {
+      state: "ended",
+      end: { kind: "exited", code: 2 },
+    });
+    const failure: NeedsYou = {
+      kind: "job",
+      worktree: null,
+      id: "c0ffee01",
+      command: "make watch",
+      end: { kind: "exited", code: 2 },
+    };
+    rust(answered(answer, { needsYou: [failure] }));
+    render(<App store={createDaemonStore()} />);
+
+    await pick("Outside Repositories", "make watch");
+
+    expect(within(bar()).getByTitle("make watch · /p/tmp/scratch")).toBeVisible();
   });
 
   it("names Restart, not Mark as Seen, for a Service whose failure is not Seen", async () => {
-    const failure: NeedsYou = {
-      kind: "service",
-      worktree: "/p/work/acme/web-login",
-      service: "api",
-      started_at: 1_793_820_682_000,
-      end: { kind: "exited", code: 1 },
-    };
-    rust(answered(tiled, { needsYou: [failure] }));
+    rust(answered(tiled, { needsYou: [apiFailure] }));
     render(<App store={createDaemonStore()} />);
 
     await pick("web-login", "api");
 
-    expect(screen.getByRole("button", { name: "Mark as Seen", hidden: false })).toBeInTheDocument();
+    const drawer = screen.getByRole("region", { name: "Output" });
+    expect(within(drawer).getByRole("button", { name: "Mark as Seen" })).toBeInTheDocument();
     expect(primary()).toHaveAccessibleName("Restart");
   });
 
-  it("names Restart, not Open, for a Service that has not become healthy yet", async () => {
-    rust(
-      answered(
-        altered(([web]) => {
-          const api = web?.services[0];
-          if (api !== undefined) {
-            Object.assign(api, { state: "starting" });
-          }
-        }),
-      ),
-    );
+  it.each([
+    ["a healthy Service that listens nowhere", "web", "worker", inState(0, 1, { state: "healthy" })],
+    ["a starting Service that listens nowhere", "web", "worker", inState(0, 1, { state: "starting" })],
+    ["a restarting Service", "web", "worker", tiled],
+    ["a Service that has not become healthy yet", "web", "api", inState(0, 0, { state: "starting" })],
+    ["a restarting Service that has a port", "web", "api", inState(0, 0, { state: "restarting" })],
+    [
+      "a Service that ended with a code 0",
+      "web-login",
+      "api",
+      inState(1, 0, { end: { kind: "exited", code: 0 } }),
+    ],
+    ["a Service that was stopped", "web-login", "api", inState(1, 0, { end: { kind: "stopped" } })],
+    ["a stopped Service the app cannot restart", "web-old", "site", tiled],
+  ])("names nothing for %s, and Enter sends nothing", async (_case, folder, name, response) => {
+    const sent = rust(answered(response), RESTARTED);
     render(<App store={createDaemonStore()} />);
 
-    await pick("web", "api");
+    await pick(folder, name);
+    const notPrevented = await enter();
 
-    expect(primary()).toHaveAccessibleName("Restart");
-  });
-
-  it("names Restart for a healthy Service that listens nowhere", async () => {
-    rust(
-      answered(
-        altered(([web]) => {
-          const worker = web?.services[1];
-          if (worker !== undefined) {
-            Object.assign(worker, { state: "healthy" });
-          }
-        }),
-      ),
-    );
-    render(<App store={createDaemonStore()} />);
-
-    await pick("web", "worker");
-
-    expect(primary()).toHaveAccessibleName("Restart");
+    expect(primary()).not.toBeInTheDocument();
+    expect(notPrevented).toBe(true);
+    expect(actions(sent)).toEqual([]);
   });
 
   it("names Mark as Seen for a Job whose failure is not Seen", async () => {
@@ -255,31 +307,18 @@ describe("the primary action the bar names for the selection", () => {
     expect(primary()).not.toBeInTheDocument();
   });
 
-  it("names nothing for a Service that runs, listens nowhere and cannot be restarted", async () => {
-    rust(
-      answered(
-        altered(([web]) => {
-          const worker = web?.services[1];
-          if (worker !== undefined) {
-            worker.restartable = false;
-          }
-        }),
-      ),
-    );
-    render(<App store={createDaemonStore()} />);
-
-    await pick("web", "worker");
-
-    expect(primary()).not.toBeInTheDocument();
-  });
-
   it("goes with the selection when the Daemon stops reporting it", async () => {
-    rust(answered());
+    rust(answered(tiled, SEEN_API));
     render(<App store={createDaemonStore()} />);
     await pick("web-login", "api");
     expect(primary()).toHaveAccessibleName("Restart");
 
-    await tick(answered(altered((worktrees) => worktrees[1]?.services.splice(0))));
+    await tick(
+      answered(
+        altered((worktrees) => worktrees[1]?.services.splice(0)),
+        SEEN_API,
+      ),
+    );
 
     expect(primary()).not.toBeInTheDocument();
   });
@@ -331,7 +370,7 @@ const RESTART_API = {
 
 describe("Enter", () => {
   it("restarts the Service through the command of the Restart button", async () => {
-    const sent = rust(answered(), RESTARTED);
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
     render(<App store={createDaemonStore()} />);
     await pick("web-login", "api");
 
@@ -341,7 +380,9 @@ describe("Enter", () => {
   });
 
   it("shows why a Restart was refused as the button does, in the drawer it opens", async () => {
-    rust(answered(), { restart_service: () => ({ response: "error", message: "port 18742 is taken" }) });
+    rust(answered(tiled, SEEN_API), {
+      restart_service: () => ({ response: "error", message: "port 18742 is taken" }),
+    });
     render(<App store={createDaemonStore()} />);
     await pick("web-login", "api");
 
@@ -353,7 +394,7 @@ describe("Enter", () => {
   });
 
   it("restarts once while a Restart is under way, its button disabled", async () => {
-    const sent = rust(answered(), { restart_service: () => new Promise(() => undefined) });
+    const sent = rust(answered(tiled, SEEN_API), { restart_service: () => new Promise(() => undefined) });
     render(<App store={createDaemonStore()} />);
     await pick("web-login", "api");
 
@@ -365,7 +406,7 @@ describe("Enter", () => {
   });
 
   it("runs the same action as a click on the button of the bar", async () => {
-    const sent = rust(answered(), RESTARTED);
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
     render(<App store={createDaemonStore()} />);
     await pick("web-login", "api");
 
@@ -408,7 +449,7 @@ describe("Enter", () => {
     ["web", "db", "24050", "Copied port 24050"],
   ])("on %s %s copies %s and says so, sending nothing to the Daemon", async (folder, name, text, said) => {
     const written = clipboard();
-    const sent = rust(answered());
+    const sent = rust(answered(failedSite, { seen: [siteKey] }));
     render(<App store={createDaemonStore()} />);
     await pick(folder, name);
 
@@ -430,7 +471,7 @@ describe("Enter", () => {
   });
 
   it("runs the action from the picked tile, which holds the focus after the arrows", async () => {
-    const sent = rust(answered(), RESTARTED);
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
     render(<App store={createDaemonStore()} />);
     const picked = await pick("web-login", "api");
 
@@ -440,8 +481,19 @@ describe("Enter", () => {
     expect(actions(sent)).toEqual([RESTART_API]);
   });
 
+  it("runs nothing from the resize handle of the drawer, which holds the focus after a drag", async () => {
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    const notPrevented = await enter(screen.getByRole("separator", { name: "Resize Output" }));
+
+    expect(notPrevented).toBe(true);
+    expect(actions(sent)).toEqual([]);
+  });
+
   it("leaves Enter to any other control, to a field, and to a held or repeated key", async () => {
-    const sent = rust(answered(), RESTARTED);
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
     render(<App store={createDaemonStore()} />);
     const other = await pick("web", "worker");
     await pick("web-login", "api");
@@ -486,7 +538,7 @@ describe("Enter", () => {
   });
 
   it("is left to a sheet while one is open", async () => {
-    const sent = rust(answered(), {
+    const sent = rust(answered(tiled, SEEN_API), {
       ...RESTARTED,
       release_preview: () => new Promise(() => undefined),
     });
