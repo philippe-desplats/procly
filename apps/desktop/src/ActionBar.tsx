@@ -11,6 +11,7 @@ export function ActionBar({
   version,
   updatedAt,
   answering,
+  held,
   primarySlot,
   panelOpen,
   onActions,
@@ -18,6 +19,8 @@ export function ActionBar({
   version: string | null;
   updatedAt: number | null;
   answering: boolean;
+  /** Whether the actions wait for a Daemon that stopped answering, which the bar says in place of the primary one. */
+  held: boolean;
   /** Told the element the primary action is drawn in, which `PrimaryActionSlot` hands to what owns the action. */
   primarySlot: (element: HTMLElement | null) => void;
   panelOpen: boolean;
@@ -36,7 +39,9 @@ export function ActionBar({
       </div>
       <div className="action-bar-main">
         {updatedAt === null ? null : <span>{`Status read at ${formatMoment(updatedAt, updatedAt)}`}</span>}
-        <div className="action-bar-primary" ref={primarySlot} />
+        <div className="action-bar-primary" ref={primarySlot}>
+          {held ? <span>Actions wait for the Daemon</span> : null}
+        </div>
         {/* The panel leaves a press here to the click, which toggles it. */}
         <button
           type="button"

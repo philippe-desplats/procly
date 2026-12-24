@@ -2120,9 +2120,16 @@ body {
   padding: 8px 10px 8px 12px;
 }
 
-/* A row whose text holds a button is tall, so its control stays beside the label. */
+/* A row that holds a button under its text is tall: the button takes a line of its own, and the control stays beside the
+   label. */
 .settings-row:has(.button) {
+  flex-wrap: wrap;
   align-items: flex-start;
+  row-gap: 0;
+}
+
+.settings-extra {
+  flex-basis: 100%;
 }
 
 /* The line between 2 rows starts where their words do. */
@@ -2158,11 +2165,11 @@ body {
   text-wrap: pretty;
 }
 
-.settings-text .error {
+.settings-extra .error {
   margin: 6px 0 0;
 }
 
-.settings-text .button {
+.settings-extra .button {
   margin-top: 8px;
 }
 

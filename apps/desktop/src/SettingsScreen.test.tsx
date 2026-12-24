@@ -513,7 +513,11 @@ describe("the Notifications section of Settings", () => {
     render(<App store={createDaemonStore()} />);
     await openSettings();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open notification settings" }));
+    const open = await screen.findByRole("button", { name: "Open notification settings" });
+    // Tab follows the document: the switch of the row comes before what is under its text.
+    const notify = screen.getByRole("switch", { name: "Notify on failure" });
+    expect(notify.compareDocumentPosition(open)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(open);
 
     await waitFor(() => {
       expect(calls.filter((call) => call.command === "open_notification_settings")).toHaveLength(1);

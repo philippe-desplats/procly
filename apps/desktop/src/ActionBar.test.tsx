@@ -651,6 +651,46 @@ describe("Enter", () => {
     expect(primary()).toHaveAccessibleName("Look Again");
   });
 
+  const silent: Update = {
+    at_ms: AT + 2_000,
+    failure: { kind: "no_response", message: "the daemon closed the connection without answering" },
+    needs_you: [],
+    seen: [],
+  };
+
+  it("holds the action while the Daemon does not answer, and says so", async () => {
+    const sent = rust(answered(tiled, SEEN_API), RESTARTED);
+    render(<App store={createDaemonStore()} />);
+    await pick("web-login", "api");
+
+    await tick(silent);
+    await enter();
+
+    expect(within(bar()).getByText("Actions wait for the Daemon")).toBeVisible();
+    expect(primary()).not.toBeInTheDocument();
+    expect(within(bar()).queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
+    expect(actions(sent)).toEqual([]);
+
+    await tick({ ...answered(tiled, SEEN_API), at_ms: AT + 4_000 });
+    expect(within(bar()).queryByText("Actions wait for the Daemon")).not.toBeInTheDocument();
+    await enter();
+    expect(actions(sent)).toEqual([RESTART_API]);
+  });
+
+  it("holds the Enter of the Orphans screen while the Daemon does not answer", async () => {
+    const sent = rust(answered());
+    const scans = (): number => sent.filter(({ command }) => command === "list_orphans").length;
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await within(sidebar()).findByRole("button", { name: /^Orphans/ }));
+    await screen.findByRole("button", { name: /^Delete .+…$/ });
+
+    await tick(silent);
+    const before = scans();
+    await enter();
+
+    expect(scans()).toBe(before);
+  });
+
   it("starts a Daemon that stopped running, and restarts nothing that was picked before", async () => {
     const sent = rust(answered(tiled, SEEN_API), {
       ...RESTARTED,

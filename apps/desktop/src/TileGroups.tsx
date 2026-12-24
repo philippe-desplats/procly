@@ -1,5 +1,3 @@
-import { useRef } from "react";
-
 import type { FailureKey, NeedsYou } from "./daemon";
 import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
@@ -17,7 +15,6 @@ import { foreignId } from "./selection";
 import { foreignWord, jobWord, serviceWord } from "./state";
 import { Tile } from "./Tile";
 import { leaseFact, serviceFacts } from "./tile-facts";
-import { useTileArrows } from "./useTileArrows";
 
 /**
  * Every item of the answer as tiles, grouped by Worktree, the Worktrees that need the developer first, in the order the
@@ -36,8 +33,6 @@ export function TileGroups({
   /** When the answer was read, the day the times are compared with. */
   at: number;
 }) {
-  const groups = useRef<HTMLDivElement>(null);
-  useTileArrows(groups);
   const { query } = useFilter();
   const needy = new Set(needsYou.map((line) => line.worktree));
   const worktrees = report.repositories
@@ -51,7 +46,7 @@ export function TileGroups({
     return <NoMatch />;
   }
   return (
-    <div className="tile-groups" ref={groups}>
+    <div className="tile-groups">
       {query === "" ? null : (
         <p role="status" className="filter-count">
           {`${String(matched)} matching "${query}"`}

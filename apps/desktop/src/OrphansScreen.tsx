@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
@@ -15,7 +15,7 @@ import {
   removedWorktreeLabel,
 } from "./orphans";
 import { reportOfScan, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
-import { PrimaryAction } from "./PrimaryAction";
+import { PrimaryAction, PrimaryActionHidden } from "./PrimaryAction";
 import type { GcReport } from "./protocol/GcReport";
 import type { Orphan } from "./protocol/Orphan";
 import { Sheet, useReturnFocus } from "./Sheet";
@@ -39,6 +39,8 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
   // What the developer checked or unchecked, by `orphanKey`, so that a rescan keeps it.
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
   const deleteButton = useRef<HTMLButtonElement>(null);
+  // Whether the actions wait for the Daemon, which Enter then does not ask to look again.
+  const held = useContext(PrimaryActionHidden);
 
   useEffect(() => {
     void store.run();
@@ -72,7 +74,7 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
     }
     if (event.key === "Enter") {
       const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-      if (!modified && (target === null || looksAt(target))) {
+      if (!modified && !held && (target === null || looksAt(target))) {
         event.preventDefault();
         void store.run();
       }

@@ -277,12 +277,8 @@ function WorktreeEntry({
     <button
       type="button"
       className="row row-worktree"
-      // The line of the reason is cut where the row ends, so the tooltip holds the whole of it.
-      title={
-        reason === null
-          ? worktreeTooltip(worktree)
-          : `${worktreeTooltip(worktree)}\nNeeds you: ${reason.text}`
-      }
+      // Read as the description of the entry, so it leaves out the reason, which the name says.
+      title={worktreeTooltip(worktree)}
       aria-label={spokenName(worktree, items, reason)}
       aria-current={current ? "true" : undefined}
       onClick={() => {
@@ -306,7 +302,8 @@ function WorktreeEntry({
         </span>
       )}
       {reason === null ? null : (
-        <span className={`row-reason tone-${reason.tone}`}>
+        // The line is cut where the row ends, so its tooltip holds the whole of it.
+        <span className={`row-reason tone-${reason.tone}`} title={`Needs you: ${reason.text}`}>
           <GlyphMark glyph={reason.glyph} />
           <span className="row-reason-text">{reason.text}</span>
         </span>

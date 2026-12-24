@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
@@ -10,6 +10,7 @@ import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { TileGroups } from "./TileGroups";
 import { TitleBar } from "./TitleBar";
+import { useTileArrows } from "./useTileArrows";
 
 /**
  * Whether the Overview has nothing to list: no line of Needs you, and no Service, Isolated Compose service or Job
@@ -56,8 +57,10 @@ export function Overview({
   const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
   const nothingRuns = overviewIsEmpty(needsYou, worktrees, report.jobs_outside_repositories);
   const counts = overviewSummary(report);
+  const items = useRef<HTMLElement>(null);
+  useTileArrows(items);
   return (
-    <section aria-label="Overview">
+    <section aria-label="Overview" ref={items}>
       <TitleBar
         title="Overview"
         className="overview-bar"

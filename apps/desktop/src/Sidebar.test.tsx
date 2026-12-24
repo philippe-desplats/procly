@@ -210,7 +210,7 @@ describe("a sidebar of 7 Worktrees or more", () => {
 });
 
 describe("a Worktree of the sidebar", () => {
-  it("gives its whole reason in its tooltip, after its names, since the line of the reason is cut", async () => {
+  it("gives its whole reason in the tooltip of its line, which is cut, and reads it once", async () => {
     const long: NeedsYou = {
       kind: "job",
       worktree: "/p/work/acme/web-checkout",
@@ -221,9 +221,13 @@ describe("a Worktree of the sidebar", () => {
 
     const nav = await sidebar(many, [long]);
 
-    expect(entry(nav, "web-checkout")).toHaveAttribute(
+    const checkout = entry(nav, "web-checkout");
+    expect(within(checkout).getByTitle(`Needs you: ${long.command} exited 101`)).toBeInTheDocument();
+    // The name says the reason, so the description, which the tooltip of the entry is, does not say it again.
+    expect(checkout).toHaveAccessibleName(new RegExp(`Needs you: ${long.command} exited 101$`));
+    expect(checkout).toHaveAttribute(
       "title",
-      `Branch: feat/checkout\nFolder: web-checkout\nSlug: web_checkout\nNeeds you: ${long.command} exited 101`,
+      "Branch: feat/checkout\nFolder: web-checkout\nSlug: web_checkout",
     );
     expect(entry(nav, "web-login")).toHaveAttribute(
       "title",
