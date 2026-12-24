@@ -66,6 +66,8 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
             };
             RepositoryStatus {
                 git_common_dir: git_common_dir.clone(),
+                // Left empty when the Leases cannot be read, which the other checks report.
+                pinned_leases: registry.leases.pinned(git_common_dir).unwrap_or_default(),
                 worktrees: worktrees
                     .into_iter()
                     .map(|placed| WorktreeStatus {

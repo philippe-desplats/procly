@@ -1318,6 +1318,45 @@ fn a_foreign_process_on_the_lease_of_a_pinned_branch_is_a_problem_that_names_the
 }
 
 #[test]
+fn the_status_lists_the_lease_of_a_pinned_branch_no_worktree_has_checked_out() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    git(
+        &setup.main_worktree,
+        &["worktree", "remove", "--force", &develop.to_string_lossy()],
+    );
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+    let output = setup.run(&setup.main_worktree, &["status", "--all", "--json"]);
+    assert_success(&output);
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the status is JSON");
+
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+    let repository = &report["repositories"][0];
+    assert_eq!(
+        repository["pinned_leases"],
+        json!([{ "service": "web", "port_name": "http", "port": port }]),
+        "{report}"
+    );
+    // No Worktree holds the Lease of the branch, and the Foreign process that holds its port is listed.
+    let worktrees = repository["worktrees"].as_array().expect("the status lists Worktrees");
+    let held: Vec<&Value> = worktrees
+        .iter()
+        .flat_map(|worktree| worktree["leases"].as_array().into_iter().flatten())
+        .filter(|lease| lease["port"] == json!(port))
+        .collect();
+    assert_eq!(held, Vec::<&Value>::new(), "{report}");
+    assert!(
+        worktrees
+            .iter()
+            .flat_map(|worktree| worktree["foreign"].as_array().into_iter().flatten())
+            .any(|process| process["ports"] == json!([port])),
+        "{report}"
+    );
+}
+
+#[test]
 fn the_lease_of_a_pinned_branch_held_by_the_service_of_a_worktree_on_that_branch_is_no_problem() {
     let setup = Setup::healthy();
     let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));

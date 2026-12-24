@@ -265,6 +265,39 @@ describe("the Actions panel", () => {
     expect(Object.keys(sections())).toEqual(["Worktree web-fix", "Procly", "Go to"]);
     expect(sections()["Worktree web-fix"]).toEqual(WORKTREE);
   });
+
+  it("tells 2 Worktrees of one folder name apart, as the bars do", async () => {
+    const twin = (repository: string) => ({
+      git_common_dir: `/p/work/${repository}/web/.git`,
+      worktrees: [
+        {
+          path: `/p/work/${repository}/web`,
+          slug: "web",
+          main: true,
+          branch: "main",
+          listed: true,
+          services: [],
+          jobs: [],
+          containers: [],
+        },
+      ],
+    });
+    rust({
+      response: "status",
+      repositories: [twin("acme"), twin("globex")],
+      jobs_outside_repositories: [],
+    });
+    await open();
+    const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
+    // Each sits under the name of its Repository, `acme` first.
+    fireEvent.click(within(sidebar).getAllByRole("button", { name: /^web,/ })[1] as HTMLElement);
+
+    await choose("actions");
+
+    // Both Repositories read `web` too, so the path is what is left to tell them apart.
+    expect(sections()["Go to"]).toEqual(["web (/p/work/acme/web)main", "web (/p/work/globex/web)main"]);
+    expect(Object.keys(sections())).toContain("Worktree web (/p/work/globex/web)");
+  });
 });
 
 /** Types `query` in the field of the panel, in the place of what it held. */

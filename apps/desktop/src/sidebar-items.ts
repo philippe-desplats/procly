@@ -3,6 +3,7 @@ import { isSeen, sameFailure } from "./needs-you";
 import type { JobStatus } from "./protocol/JobStatus";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
+import { foreignName } from "./Rows";
 import { foreignId } from "./selection";
 import { foreignWord, jobWord, serviceWord, type Glyph, type Tone } from "./state";
 
@@ -77,12 +78,7 @@ export function sidebarItems(
     ),
     ...worktree.jobs.map(job),
     ...(worktree.foreign ?? []).map((process) =>
-      item(
-        `foreign:${foreignId(process)}`,
-        process.kind === "process" ? process.command : process.name,
-        foreignWord(),
-        false,
-      ),
+      item(`foreign:${foreignId(process)}`, foreignName(process), foreignWord(), false),
     ),
   ];
 }

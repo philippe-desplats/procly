@@ -1,0 +1,66 @@
+{
+  "response": "status",
+  "repositories": [
+    {
+      "git_common_dir": "/p/work/acme/web/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/web",
+          "slug": "web",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [
+            {
+              "service": "web",
+              "port": null,
+              "reattached": false,
+              "started_at": 0,
+              "restartable": false,
+              "state": "stopped"
+            }
+          ],
+          "jobs": [],
+          "foreign": [
+            {
+              "kind": "process",
+              "pid": 96683,
+              "command": "procly-test-server",
+              "ports": [23280]
+            }
+          ],
+          "leases": []
+        },
+        {
+          "path": "/p/work/acme/web-develop",
+          "slug": "web_develop",
+          "main": false,
+          "listed": false,
+          "services": [
+            {
+              "service": "web",
+              "port": 23280,
+              "reattached": false,
+              "started_at": 1798150474422,
+              "restartable": true,
+              "state": "ended",
+              "end": {
+                "kind": "stopped"
+              }
+            }
+          ],
+          "jobs": [],
+          "leases": []
+        }
+      ],
+      "pinned_leases": [
+        {
+          "service": "web",
+          "port_name": "http",
+          "port": 23280
+        }
+      ]
+    }
+  ],
+  "jobs_outside_repositories": []
+}

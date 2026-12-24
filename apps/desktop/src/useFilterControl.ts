@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { flushSync } from "react-dom";
 
 import type { FilterControl } from "./filter";
+import { PICKER } from "./selectable";
 import { useDrawerPress } from "./useDrawerPress";
-
-/** The buttons of the list that pick an item, the tiles and the rows. */
-const PICKERS = "[data-picker]";
 
 /** Whether `target` takes what is typed for itself, so that a letter there is not for the filter. */
 function isField(target: EventTarget | null): boolean {
@@ -45,7 +43,7 @@ export function useFilterControl(list: RefObject<HTMLElement | null>): FilterCon
   }, [reset, picked]);
 
   const enterList = useCallback(() => {
-    const item = picked() ?? list.current?.querySelector<HTMLElement>(PICKERS);
+    const item = picked() ?? list.current?.querySelector<HTMLElement>(PICKER);
     item?.focus();
     item?.click();
   }, [list, picked]);

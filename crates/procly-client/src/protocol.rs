@@ -868,6 +868,11 @@ pub struct StatusReport {
 pub struct RepositoryStatus {
     pub git_common_dir: PathBuf,
     pub worktrees: Vec<WorktreeStatus>,
+    /// Every Lease bound to a Pinned branch of the Repository, whether a Worktree has that branch checked out or not,
+    /// so that its port is known once no Worktree does. Left out when empty, so that the status of a Repository without
+    /// any reads as it did before the key, when the Leases cannot be read, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_leases: Vec<LeaseHeld>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1719,14 +1724,55 @@ mod tests {
     }
 
     fn status_line(worktree: WorktreeStatus) -> String {
+        pinned_status_line(worktree, Vec::new())
+    }
+
+    fn pinned_status_line(worktree: WorktreeStatus, pinned_leases: Vec<LeaseHeld>) -> String {
         encode(Response::Status(StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
                 worktrees: vec![worktree],
+                pinned_leases,
             }],
             jobs_outside_repositories: Vec::new(),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_leases_of_the_pinned_branches_are_additive_in_both_directions() {
+        /// The status of a Repository as a client older than the key reads it.
+        #[derive(Deserialize)]
+        struct RepositoryStatusBefore {
+            git_common_dir: PathBuf,
+        }
+        let pinned = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "http".to_owned(),
+            port: 24001,
+        }];
+
+        let line = pinned_status_line(worktree_status(None, true), pinned.clone());
+
+        assert!(
+            line.contains(r#""pinned_leases":[{"service":"web","port_name":"http","port":24001}]"#),
+            "{line}"
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let before: RepositoryStatusBefore = serde_json::from_value(envelope["repositories"][0].clone()).unwrap();
+        assert_eq!(before.git_common_dir, PathBuf::from("/src/app/.git"));
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.repositories[0].pinned_leases, pinned);
+
+        // A Daemon older than the key sends none, which a Repository without a Pinned branch Lease reads as too.
+        let older = status_line(worktree_status(None, true));
+        assert!(!older.contains("pinned_leases"), "{older}");
+        let Ok(Response::Status(report)) = decode::<Response>(&older) else {
+            panic!("the line decodes to a status report: {older}");
+        };
+        assert_eq!(report.repositories[0].pinned_leases, Vec::new());
     }
 
     #[test]

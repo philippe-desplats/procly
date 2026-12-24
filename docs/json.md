@@ -239,6 +239,14 @@ A Worktree lists under `leases` every Lease it holds, main and secondary Port na
 
 A Worktree on a Pinned branch also lists the Leases of that branch, which the Main worktree never does. The list is `[]` for a Worktree that holds no Lease. The key is left out when the Leases cannot be read, and a Daemon older than the key sends none. It was added without a change of the schema version. The text of `procly status` does not show the Leases. The status lists a Repository for what the Daemon ran in it, as before: with `--all`, a Repository that only holds Leases is not listed, unless it holds the current directory.
 
+A Repository lists under `pinned_leases` every Lease bound to one of its Pinned branches, in the shape of `leases`, whether a Worktree has that branch checked out or not, so the port of a branch Lease stays known once its Worktree is removed:
+
+```json
+"pinned_leases":[{"service":"web","port_name":"http","port":24001}]
+```
+
+A Lease of a Worktree on that branch is listed both there and under the `leases` of the Worktree. The key is left out when there is none, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
+
 ### Services that never ran
 
 A Service the `procly.toml` of a Worktree declares, and that has no row, is listed with a `state` of `stopped`, so that a Worktree whose Services are all stopped does not read as one that declares none. That includes a Service whose row was forgotten, by a [Worktree release](worktree-release.md) or by a stop of the Daemon. The rows come after the others, by name:

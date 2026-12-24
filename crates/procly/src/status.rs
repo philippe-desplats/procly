@@ -314,6 +314,7 @@ mod tests {
         let report = StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
+                pinned_leases: Vec::new(),
                 worktrees: vec![
                     WorktreeStatus {
                         worktree: Worktree {
@@ -415,6 +416,7 @@ mod tests {
         let report = StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
+                pinned_leases: Vec::new(),
                 worktrees: vec![WorktreeStatus {
                     worktree: Worktree {
                         path: PathBuf::from("/src/app-gone"),
