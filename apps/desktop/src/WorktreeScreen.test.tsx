@@ -775,6 +775,19 @@ describe("the Checks of a Worktree", () => {
     expect(checks).toHaveTextContent(/configuration, Guard and Worktrunk hooks, at \d\d:\d\d/);
   });
 
+  it.each([
+    ["warning", "1 warning"],
+    ["failed", "1 failed"],
+  ])("counts no zero beside the only %s check", async (status, spoken) => {
+    const [checks] = await openChecks(scene, () => ({
+      ...checkStates,
+      checks: checkStates.checks.filter((check) => check.status === status),
+    }));
+
+    expect(await within(checks).findByText(spoken)).toBeInTheDocument();
+    expect(within(checks).queryByText("0")).not.toBeInTheDocument();
+  });
+
   it("counts no problem when every check passed or was skipped", async () => {
     const [checks] = await openChecks(scene, () => ({
       ...checkStates,
