@@ -562,6 +562,30 @@ impl Leases {
         })
     }
 
+    /// The Leases the Worktree `worktree` of the Repository `repository` holds, in the order of the document: those bound
+    /// to it, and those of the Pinned branch `branch` when it is set. Blocking: it reads the document on the first
+    /// request.
+    pub(super) fn held_by(
+        &self,
+        repository: &Path,
+        worktree: &Path,
+        branch: Option<&str>,
+    ) -> Result<Vec<LeaseHeld>, StoreError> {
+        self.with_table(|table| {
+            table
+                .iter()
+                .filter(|(key, _)| {
+                    key.repository == repository
+                        && match &key.scope {
+                            Scope::Worktree(path) => path == worktree,
+                            Scope::Branch(pinned) => Some(pinned.as_str()) == branch,
+                        }
+                })
+                .map(|(key, granted)| lease_held(key, granted))
+                .collect()
+        })
+    }
+
     /// Runs `read` on the Leases, reading the document first if no request did.
     fn with_table<T>(&self, read: impl FnOnce(&Table) -> T) -> Result<T, StoreError> {
         let mut table = self
@@ -704,6 +728,15 @@ fn expire(table: &mut Table, request: &LeaseRequest<'_>, running: &BTreeSet<(Pat
     });
 }
 
+/// The Lease of `key` as the protocol reports it.
+fn lease_held(key: &LeaseKey, granted: &Granted) -> LeaseHeld {
+    LeaseHeld {
+        service: key.service.clone(),
+        port_name: key.port_name.clone(),
+        port: granted.port,
+    }
+}
+
 /// Drops the Leases of `worktree` in the Repository `repository` from `table`, apart from those a Service of `running`
 /// uses, and returns them, then the Leases kept: those still used, and those of the Pinned branch `branch`.
 fn release_in(
@@ -713,11 +746,6 @@ fn release_in(
     branch: Option<&str>,
     running: &BTreeSet<(PathBuf, String)>,
 ) -> (Vec<LeaseHeld>, Vec<KeptLease>) {
-    let held = |key: &LeaseKey, granted: &Granted| LeaseHeld {
-        service: key.service.clone(),
-        port_name: key.port_name.clone(),
-        port: granted.port,
-    };
     let (mut released, mut kept) = (Vec::new(), Vec::new());
     table.retain(|key, granted| {
         if key.repository != repository {
@@ -727,17 +755,17 @@ fn release_in(
             Scope::Worktree(path) if path == worktree => {
                 if running.contains(&(path.clone(), key.service.clone())) {
                     kept.push(KeptLease {
-                        lease: held(key, granted),
+                        lease: lease_held(key, granted),
                         reason: KeptBecause::ContainerRunning,
                     });
                     return true;
                 }
-                released.push(held(key, granted));
+                released.push(lease_held(key, granted));
                 false
             }
             Scope::Branch(pinned) if Some(pinned.as_str()) == branch => {
                 kept.push(KeptLease {
-                    lease: held(key, granted),
+                    lease: lease_held(key, granted),
                     reason: KeptBecause::PinnedBranch { branch: pinned.clone() },
                 });
                 true

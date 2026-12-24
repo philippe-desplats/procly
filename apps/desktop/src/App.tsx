@@ -452,7 +452,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     ) : null;
   const doctorRun = useDoctor(doctor, null);
   // Where the Doctor takes the developer from a failed check: the Orphans, and, when the `leased_ports` check fails, a
-  // Foreign process the Status reports on a port of a Service of its own Worktree.
+  // Foreign process the Status reports on a leased port, see `foreignToShow`.
   const leasedPortsFailed =
     (doctorRun.kind === "report" || doctorRun.kind === "running") &&
     doctorRun.document?.checks.some((check) => check.name === "leased_ports" && check.status === "failed") ===

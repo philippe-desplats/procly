@@ -37,13 +37,18 @@ export function foreignId(process: ForeignProcess): string {
 
 /**
  * The Foreign process the Doctor takes the developer to from a failed `leased_ports` check, chosen from the Status
- * alone: the first, in Status order, that holds a port a Service of its own Worktree has, and `null` when none does.
- * The message of the check is text for a person and is never parsed (ADR 0009).
+ * alone: the first, in Status order, that holds the port of a Lease of any Worktree, since the check fails whoever
+ * holds it, and `null` when none does. A Worktree that comes without `leases`, from a Daemon older than the key, also
+ * counts the ports of its own Services for its own processes. The message of the check is text for a person and is
+ * never parsed (ADR 0009).
  */
 export function foreignToShow(report: StatusReport): Selection | null {
-  for (const worktree of report.repositories.flatMap((repository) => repository.worktrees)) {
+  const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
+  const leased = worktrees.flatMap((worktree) => worktree.leases ?? []).map((lease) => lease.port);
+  for (const worktree of worktrees) {
+    const own = worktree.leases ? [] : worktree.services.map((service) => service.port);
     const chosen = (worktree.foreign ?? []).find((process) =>
-      process.ports.some((port) => worktree.services.some((service) => service.port === port)),
+      process.ports.some((port) => leased.includes(port) || own.includes(port)),
     );
     if (chosen !== undefined) {
       return { kind: "foreign", worktree: worktree.path, process: foreignId(chosen) };
