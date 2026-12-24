@@ -96,14 +96,14 @@ function tabs(): HTMLElement[] {
 /** The label of each tab, in the order they are drawn. */
 const labels = (): string[] => tabs().map((tab) => tab.textContent);
 
-/** The row of the center that picks `name` in the Worktree whose folder is `folder`. */
-function row(name: string, folder: string): HTMLElement {
+/** The row of the center that picks `name` in the Worktree whose folder is `folder`, the `nth` of that folder name. */
+function row(name: string, folder: string, nth = 0): HTMLElement {
   const found = within(screen.getByRole("main"))
     .getAllByRole("button", { name: new RegExp(`^${name}`) })
     // The first text of the column is the folder, which a Removed mark may follow.
     .filter((button) => button.querySelector(".item-where")?.firstChild?.textContent === folder);
-  expect(found).toHaveLength(1);
-  return found[0] as HTMLElement;
+  expect(found.length).toBeGreaterThan(nth);
+  return found[nth] as HTMLElement;
 }
 
 /** A double click as a browser sends it: the click that picks, then the second one and `dblclick`. */
@@ -488,6 +488,82 @@ describe("the label of a tab", () => {
     fireEvent.click(row("api", "docs"));
 
     expect(labels()).toEqual(["api · main (/p/work/acme/web)", "api · main (/p/work/acme/docs)"]);
+  });
+});
+
+describe("a label cut short", () => {
+  /** What stays of each label when it is cut: the end of where it runs, which no other tab of its name shares. */
+  const kept = (): (string | null)[] =>
+    tabs().map((tab) => tab.querySelector(".drawer-tab-tail")?.textContent ?? null);
+
+  async function openBranches(...branches: string[]): Promise<void> {
+    const paths = ["/p/work/acme/web", LOGIN, "/p/work/acme/docs"];
+    const named = changed((status) => {
+      branches.forEach((branch, index) => {
+        const worktree = worktreeAt(status, paths[index] as string);
+        worktree.branch = branch;
+        worktree.services = [API];
+      });
+    });
+    await open(answered(named));
+    for (const folder of ["web", "web-login", "docs"].slice(0, branches.length)) {
+      doubleClick(row("api", folder));
+    }
+  }
+
+  it("keeps the end that tells 2 branches of the same Service apart", async () => {
+    await openBranches("feat/checkout-shipping", "feat/checkout-payment");
+
+    expect(kept()).toEqual(["shipping", "payment"]);
+    expect(labels()).toEqual(["api · feat/checkout-shipping", "api · feat/checkout-payment"]);
+    expect(tabs()[0]).toHaveAttribute("title", "api · feat/checkout-shipping");
+  });
+
+  it("compares each branch with the one it shares the most with", async () => {
+    await openBranches("feat/checkout-shipping", "feat/checkout-payment", "feat/search");
+
+    expect(kept()).toEqual(["shipping", "payment", "search"]);
+  });
+
+  it("cuts where the branches part when no word ends near there", async () => {
+    await openBranches("feat/checkoutshipping", "feat/checkoutpayment");
+
+    expect(kept()).toEqual(["shipping", "payment"]);
+  });
+
+  it("keeps the whole word that differs rather than its last letters", async () => {
+    await openBranches("release-2026-01", "release-2026-02");
+
+    expect(kept()).toEqual(["01", "02"]);
+  });
+
+  it("keeps the folder that tells apart 2 Repositories of the same name", async () => {
+    const clients = changed((status) => {
+      const [web, docs] = status.repositories;
+      if (web !== undefined && docs !== undefined) {
+        web.git_common_dir = "/p/work/clients/acme/web/.git";
+        docs.git_common_dir = "/p/work/clients/globex/web/.git";
+        worktreeAt(status, "/p/work/acme/web").path = "/p/work/clients/acme/web";
+        const other = worktreeAt(status, "/p/work/acme/docs");
+        other.path = "/p/work/clients/globex/web";
+        other.services = [API];
+      }
+    });
+    await open(answered(clients));
+
+    doubleClick(row("api", "web"));
+    doubleClick(row("api", "web", 1));
+
+    expect(kept()).toEqual(["acme/web)", "globex/web)"]);
+    expect(tabs()[1]).toHaveAttribute("title", "api · main (/p/work/clients/globex/web)");
+  });
+
+  it("cuts nothing from a tab whose name no other one has", async () => {
+    await open();
+
+    fireEvent.click(row("api", "web"));
+
+    expect(kept()).toEqual([""]);
   });
 });
 

@@ -58,7 +58,7 @@ describe("the names in the drawer", () => {
   });
 
   it("cuts a name or a legend that does not fit with an ellipsis, on one line", () => {
-    for (const selector of [".drawer-title .title", ".drawer-title .caption", ".drawer-tab-label"]) {
+    for (const selector of [".drawer-title .title", ".drawer-title .caption", ".drawer-tab-label span"]) {
       expect(declarations(selector), selector).toMatch(/text-overflow:\s*ellipsis\s*;/);
       expect(declarations(selector), selector).toMatch(/overflow:\s*hidden\s*;/);
     }
@@ -87,6 +87,22 @@ describe("the tabs in the bar of the drawer", () => {
     // Room for the focus ring of the tabs at both ends, which the clipping would cut.
     expect(valueOf(".drawer-tablist", "margin")).toBe("0 -3px");
     expect(valueOf(".drawer-tablist", "padding")).toBe("0 3px");
+  });
+
+  it("cuts a label from the start of where it runs, then its name, and last the end that tells it apart", () => {
+    const shrink = (part: string): number => Number(valueOf(`.drawer-tab-${part}`, "flex").split(" ")[1]);
+
+    expect(shrink("head")).toBeGreaterThan(shrink("name") * 100);
+    expect(shrink("name")).toBeGreaterThan(shrink("tail") * 10);
+    expect(valueOf(".drawer-tab-dot", "flex")).toBe("none");
+    expect(valueOf(".drawer-tab-label", "display")).toBe("flex");
+    // The spaces of the separator are kept, which a flex item would otherwise lose.
+    expect(valueOf(".drawer-tab-label", "white-space")).toBe("pre");
+  });
+
+  it("gives a tab the width of its label, up to its most, while there is room", () => {
+    expect(valueOf(".drawer-tab", "max-width")).toBe("240px");
+    expect(valueOf(".drawer-tab .drawer-tab-main", "flex")).toBe("1 1 auto");
   });
 
   it("sets the preview tab in italics, and no pinned one", () => {

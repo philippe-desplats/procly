@@ -114,16 +114,27 @@ function useWidth(element: HTMLElement | null): number {
   return width;
 }
 
-/** The label of a tab: the glyph of its state, its name, then where it runs. */
+/**
+ * The label of a tab: the glyph of its state, its name, then where it runs. When it is cut, the start of where it runs
+ * goes first, so that the end that tells the tab apart stays.
+ */
 function Label({ tab }: { tab: OutputTab }) {
   const failed = useFailed(failureKeyOf(tab.item));
   const state = stateOf(tab.item, failed);
+  const head = tab.where.slice(0, tab.where.length - tab.tail.length);
   return (
     <>
       <StateGlyph tone={state.tone} glyph={state.glyph} />
       <span className="drawer-tab-label">
-        <span className="mono">{tab.name}</span>
-        <span className="drawer-tab-where">{` · ${tab.where}`}</span>
+        <span
+          className="mono drawer-tab-name"
+          style={{ minWidth: `${String(Math.min(tab.name.length, 4))}ch` }}
+        >
+          {tab.name}
+        </span>
+        <span className="drawer-tab-where drawer-tab-dot">{" · "}</span>
+        {head === "" ? null : <span className="drawer-tab-where drawer-tab-head">{head}</span>}
+        <span className="drawer-tab-where drawer-tab-tail">{tab.tail}</span>
       </span>
     </>
   );

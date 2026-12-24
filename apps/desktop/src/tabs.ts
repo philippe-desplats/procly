@@ -15,6 +15,8 @@ export interface OutputTab {
   name: string;
   /** The Worktree, or the directory of a Job outside Repositories, told apart from the other tabs of the same name. */
   where: string;
+  /** The end of `where` that stays on screen when the label is cut, nothing when no other tab has the name. */
+  tail: string;
 }
 
 export interface OutputTabsControl {
@@ -68,12 +70,14 @@ export function useOutputTabs(
         ? []
         : [{ selection, pinned: false }];
     const tabs = [...pinned.map((kept) => ({ selection: kept, pinned: true })), ...preview];
-    return toldApart(
-      report,
-      tabs.flatMap((tab) => {
-        const item = resolve(tab.selection, report);
-        return item === null ? [] : [{ ...tab, item, name: nameOf(item), where: whereOf(item) }];
-      }),
+    return withTails(
+      toldApart(
+        report,
+        tabs.flatMap((tab) => {
+          const item = resolve(tab.selection, report);
+          return item === null ? [] : [{ ...tab, item, name: nameOf(item), where: whereOf(item), tail: "" }];
+        }),
+      ),
     );
   };
   return { shown, pin, close };
@@ -115,6 +119,34 @@ function repositoryOf(report: StatusReport, directory: string): string | null {
     candidate.worktrees.some((worktree) => worktree.path === directory),
   );
   return repository === undefined ? null : repositoryLabel(repository.git_common_dir);
+}
+
+/** How long a word 2 places start with can be and still stay whole in the end that is kept. */
+const WHOLE_WORD = 6;
+
+/** How many characters `a` and `b` start with in common. */
+function shared(a: string, b: string): number {
+  let length = 0;
+  while (length < a.length && a[length] === b[length]) {
+    length += 1;
+  }
+  return length;
+}
+
+/**
+ * A tab is too narrow for 2 long branches, and those of one Repository often start alike: each tab of a name that
+ * another one has keeps the end of its `where`, from the word where it parts from the one it shares the most with.
+ */
+function withTails(tabs: OutputTab[]): OutputTab[] {
+  return tabs.map((tab) => {
+    const others = tabs.filter((other) => other.name === tab.name && other.where !== tab.where);
+    if (others.length === 0) {
+      return tab;
+    }
+    const common = tab.where.slice(0, Math.max(...others.map((other) => shared(tab.where, other.where))));
+    const word = common.search(/[^\s/(._-]*$/);
+    return { ...tab, tail: tab.where.slice(common.length - word > WHOLE_WORD ? common.length : word) };
+  });
 }
 
 /**
