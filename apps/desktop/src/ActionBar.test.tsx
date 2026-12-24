@@ -139,6 +139,41 @@ describe("the primary action the bar names for the selection", () => {
     expect(within(bar()).getByText(name)).toBeVisible();
   });
 
+  it("names Restart, not Mark as Seen, for a Service whose failure is not Seen", async () => {
+    const failure: NeedsYou = {
+      kind: "service",
+      worktree: "/p/work/acme/web-login",
+      service: "api",
+      started_at: 1_793_820_682_000,
+      end: { kind: "exited", code: 1 },
+    };
+    rust(answered(tiled, { needsYou: [failure] }));
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web-login", "api");
+
+    expect(screen.getByRole("button", { name: "Mark as Seen", hidden: false })).toBeInTheDocument();
+    expect(primary()).toHaveAccessibleName("Restart");
+  });
+
+  it("names Restart, not Open, for a Service that has not become healthy yet", async () => {
+    rust(
+      answered(
+        altered(([web]) => {
+          const api = web?.services[0];
+          if (api !== undefined) {
+            Object.assign(api, { state: "starting" });
+          }
+        }),
+      ),
+    );
+    render(<App store={createDaemonStore()} />);
+
+    await pick("web", "api");
+
+    expect(primary()).toHaveAccessibleName("Restart");
+  });
+
   it("names Mark as Seen for a Job whose failure is not Seen", async () => {
     rust(answered(failedBuild, { needsYou: [buildFailure] }));
     render(<App store={createDaemonStore()} />);
@@ -395,15 +430,28 @@ describe("Enter", () => {
     const drawer = screen.getByRole("region", { name: "Output" });
     fireEvent.click(within(drawer).getByRole("button", { name: "Show Output" }));
     fireEvent.click(within(drawer).getByRole("button", { name: "Find" }));
+    // A toggle that stays pressed is no picked row or tile.
+    const follow = within(drawer).getByRole("button", { name: "Follow" });
+    expect(follow).toHaveAttribute("aria-pressed", "true");
+    const fields = ["textarea", "select", "a"].map((tag) => {
+      const element = document.body.appendChild(document.createElement(tag));
+      element.setAttribute("href", "#");
+      return element;
+    });
 
     for (const control of [
       other,
+      follow,
       screen.getByRole("button", { name: "Refresh" }),
-      within(drawer).getByRole("button", { name: "Wrap" }),
       within(sidebar()).getByRole("button", { name: /^Settings/ }),
-      within(drawer).getByRole("searchbox", { name: "Find in output" }),
+      ...fields,
     ]) {
-      await enter(control);
+      expect(await enter(control)).toBe(true);
+    }
+    // The field of Find takes Enter for its next match.
+    await enter(within(drawer).getByRole("searchbox", { name: "Find in output" }));
+    for (const field of fields) {
+      field.remove();
     }
     for (const held of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
       await enter(document.body, held);
