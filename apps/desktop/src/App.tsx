@@ -25,6 +25,7 @@ import {
 } from "./doctor";
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
+import { FilterContext, keepsSelected } from "./filter";
 import { basename } from "./labels";
 import { chooseInWindow, menuContext, useMenuChoice, useMenuContext, useTextSelected } from "./menu";
 import { failureKey, FailuresContext, failuresOf, isSeen, sameFailure } from "./needs-you";
@@ -32,7 +33,7 @@ import { createOrphanScanStore, useOrphanScan, type OrphanScanStore } from "./or
 import { OrphansScreen } from "./OrphansScreen";
 import { OutputTabs } from "./OutputTabs";
 import { useOutputTabs, type OutputTab } from "./tabs";
-import { PrimaryActionSlot, type NamedAction } from "./PrimaryAction";
+import { PrimaryActionHidden, PrimaryActionSlot, type NamedAction } from "./PrimaryAction";
 import { endedItems, type EndedItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
 import { SelectionContext, useRowDoubleClick } from "./selectable";
@@ -57,6 +58,7 @@ import { runs } from "./state";
 import { formatMoment } from "./time";
 import { ToastProvider, useCopy } from "./Toast";
 import { OutageBanner } from "./OutageBanner";
+import { useFilterControl } from "./useFilterControl";
 import { useOpening } from "./useOpening";
 import { useOutage } from "./useOutage";
 import { OutsideRepositoriesScreen, worktreeIsEmpty, WorktreeScreen } from "./WorktreeScreen";
@@ -98,6 +100,10 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const { snapshot, outage } = useOutage(answer);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
+  // The pane of the items, and the filter typing on it drives.
+  const center = useRef<HTMLElement>(null);
+  const filter = useFilterControl(center);
+  const clearFilter = filter.reset;
   // A failure to open a Worktree from the menu bar or from the context menu of a Worktree, shown above the center.
   const {
     error: openingFailure,
@@ -129,8 +135,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
       setPanel(false);
       clearOpening();
       setStopError(null);
+      clearFilter();
     },
-    [clearOpening],
+    [clearOpening, clearFilter],
   );
   // The entry of the Jobs outside any Repository is only there while one runs. When the last one ends under its open
   // screen, the Overview takes its place, as it does for a Worktree that is no longer reported, and what was picked
@@ -256,12 +263,25 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   // A Worktree that is no longer reported leaves the Overview in its place.
   const current =
     view.kind === "worktree" ? (worktrees.find((worktree) => worktree.path === view.path) ?? null) : null;
+  // A filter belongs to the screen it was typed on, which the Worktree that is no longer reported also leaves. Kept
+  // while rendering, as React advises for state that follows a prop.
+  const screen = current?.path ?? view.kind;
+  const [filtered, setFiltered] = useState(screen);
+  if (filtered !== screen) {
+    setFiltered(screen);
+    clearFilter();
+  }
 
   // The Daemon may stop reporting what was picked, an ended Job it evicted for one.
   const selected = snapshot.kind === "status" ? resolve(selection, snapshot.report) : null;
+  // While the filter hides the item picked, nothing acts on it: the menu bar is told of no selection, and the Actions
+  // panel, which offers what that context allows, lists nothing of it. The drawer goes on telling about it, and it is
+  // acted on again once the screen draws it.
+  const hidden = selected !== null && !keepsSelected(selected, filter.query);
+  const acted = hidden ? null : selected;
   // The Worktree the Worktree menu acts on: the one of the item picked, else the one on screen.
-  const inspected = selected === null ? current : selected.worktree;
-  const failure = selected === null ? null : failureKeyOf(selected);
+  const inspected = acted === null ? current : acted.worktree;
+  const failure = acted === null ? null : failureKeyOf(acted);
   const unseen = needsYou.flatMap((line) => failureKey(line) ?? []);
   const drawer = useDrawer(selected === null ? null : selectedKey(selected), unseen.length > 0);
   const { keep, release: stopWaiting } = drawer;
@@ -299,7 +319,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const nothingToPick = emptyOverview || (current !== null && worktreeIsEmpty(current));
   const drawn = snapshot.kind === "status" && !settings && !orphans && !checking && !nothingToPick;
   const textSelected = useTextSelected();
-  const context = menuContext(selected, current, failure, unseen, textSelected, drawn);
+  const context = menuContext(acted, current, failure, unseen, textSelected, drawn);
   useMenuContext(context);
   const copy = useCopy();
   const release = (worktree: WorktreeStatus): void => {
@@ -569,172 +589,177 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   return (
     <SelectionContext.Provider value={control}>
       <FailuresContext.Provider value={failures}>
-        <PrimaryActionSlot.Provider value={primaryPlace}>
-          <div className="window">
-            <nav className="pane sidebar" aria-label="Worktrees">
-              <div className="drag-strip" data-tauri-drag-region />
-              <Sidebar
-                snapshot={snapshot}
-                repositories={repositories}
-                current={current}
-                settings={settings}
-                checking={checking}
-                orphans={orphans}
-                outside={outside}
-                outsideJobs={
-                  snapshot.kind === "status" ? snapshot.report.jobs_outside_repositories.length : 0
-                }
-                updatedAt={snapshot.kind === "status" ? snapshot.at : null}
-                doctor={doctorRun}
-                orphanScan={orphanDryRun}
-                needsYou={needsYou}
-                onSelect={(path) => {
-                  setView({ kind: "worktree", path });
-                }}
-                onWorktreeMenu={showWorktreeMenu}
-                onOverview={() => {
-                  setView({ kind: "overview" });
-                }}
-                onOrphans={() => {
-                  setView({ kind: "orphans" });
-                }}
-                onOutside={() => {
-                  setView({ kind: "outside" });
-                }}
-                onDoctor={() => {
-                  setView({ kind: "doctor" });
-                }}
-                onSettings={() => {
-                  setView({ kind: "settings", focusEditor: false });
-                }}
-              />
-            </nav>
-            {/* Greyed while the Daemon does not answer: what is on screen is the last thing it said. */}
-            <div className={outage === null ? "workspace" : "workspace stale"}>
-              {outage === null ? null : <OutageBanner outage={outage} onRetry={refresh} />}
-              <main className="pane center">
-                {openingError === null ? null : (
-                  <p role="alert" className="error">
-                    {openingError}
-                  </p>
-                )}
-                {view.kind === "settings" ? (
-                  <SettingsScreen focusEditor={view.focusEditor} />
-                ) : view.kind === "orphans" && snapshot.kind === "status" ? (
-                  <OrphansScreen store={orphanScan} />
-                ) : view.kind === "outside" && snapshot.kind === "status" ? (
-                  <OutsideRepositoriesScreen
-                    jobs={snapshot.report.jobs_outside_repositories}
-                    seen={snapshot.seen}
-                    controls={
-                      <RefreshControls
-                        snapshot={snapshot}
-                        store={store}
-                        doctor={doctor}
-                        orphans={orphanScan}
+        <FilterContext.Provider value={filter}>
+          <PrimaryActionSlot.Provider value={primaryPlace}>
+            <div className="window">
+              <nav className="pane sidebar" aria-label="Worktrees">
+                <div className="drag-strip" data-tauri-drag-region />
+                <Sidebar
+                  snapshot={snapshot}
+                  repositories={repositories}
+                  current={current}
+                  settings={settings}
+                  checking={checking}
+                  orphans={orphans}
+                  outside={outside}
+                  outsideJobs={
+                    snapshot.kind === "status" ? snapshot.report.jobs_outside_repositories.length : 0
+                  }
+                  updatedAt={snapshot.kind === "status" ? snapshot.at : null}
+                  doctor={doctorRun}
+                  orphanScan={orphanDryRun}
+                  needsYou={needsYou}
+                  onSelect={(path) => {
+                    setView({ kind: "worktree", path });
+                  }}
+                  onWorktreeMenu={showWorktreeMenu}
+                  onOverview={() => {
+                    setView({ kind: "overview" });
+                  }}
+                  onOrphans={() => {
+                    setView({ kind: "orphans" });
+                  }}
+                  onOutside={() => {
+                    setView({ kind: "outside" });
+                  }}
+                  onDoctor={() => {
+                    setView({ kind: "doctor" });
+                  }}
+                  onSettings={() => {
+                    setView({ kind: "settings", focusEditor: false });
+                  }}
+                />
+              </nav>
+              {/* Greyed while the Daemon does not answer: what is on screen is the last thing it said. */}
+              <div className={outage === null ? "workspace" : "workspace stale"}>
+                {outage === null ? null : <OutageBanner outage={outage} onRetry={refresh} />}
+                <main ref={center} className="pane center">
+                  {openingError === null ? null : (
+                    <p role="alert" className="error">
+                      {openingError}
+                    </p>
+                  )}
+                  {view.kind === "settings" ? (
+                    <SettingsScreen focusEditor={view.focusEditor} />
+                  ) : view.kind === "orphans" && snapshot.kind === "status" ? (
+                    <OrphansScreen store={orphanScan} />
+                  ) : view.kind === "outside" && snapshot.kind === "status" ? (
+                    <OutsideRepositoriesScreen
+                      jobs={snapshot.report.jobs_outside_repositories}
+                      seen={snapshot.seen}
+                      controls={
+                        <RefreshControls
+                          snapshot={snapshot}
+                          store={store}
+                          doctor={doctor}
+                          orphans={orphanScan}
+                        />
+                      }
+                    />
+                  ) : (
+                    <>
+                      {titled ? null : (
+                        <Toolbar snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
+                      )}
+                      {titled ? null : banner}
+                      {view.kind === "doctor" ? (
+                        <DoctorScreen
+                          store={doctor}
+                          controls={
+                            <RefreshControls
+                              snapshot={snapshot}
+                              store={store}
+                              doctor={doctor}
+                              orphans={orphanScan}
+                            />
+                          }
+                          banner={banner}
+                          onShowOrphans={() => {
+                            setView({ kind: "orphans" });
+                          }}
+                          onShowProcess={processToShow === null ? null : showProcess}
+                        />
+                      ) : (
+                        <Center
+                          snapshot={snapshot}
+                          current={current}
+                          doctor={doctor}
+                          banner={banner}
+                          controls={
+                            <RefreshControls
+                              snapshot={snapshot}
+                              store={store}
+                              doctor={doctor}
+                              orphans={orphanScan}
+                            />
+                          }
+                          onRelease={release}
+                          onNeedEditor={needEditor}
+                          onShowOrphans={() => {
+                            setView({ kind: "orphans" });
+                          }}
+                          onShowOutput={(target) => {
+                            setSelection(target);
+                            drawer.show();
+                          }}
+                          onMarkSeen={onMarkSeen}
+                          onMarkUnseen={onMarkUnseen}
+                          onChanged={refresh}
+                        />
+                      )}
+                    </>
+                  )}
+                </main>
+                {drawn ? (
+                  <Drawer
+                    drawer={drawer}
+                    tabs={
+                      <OutputTabs
+                        tabs={tabs.shown(snapshot.report, selection)}
+                        selection={selection}
+                        onOpen={openTab}
+                        onPin={tabs.pin}
+                        onClose={tabs.close}
                       />
                     }
-                  />
-                ) : (
-                  <>
-                    {titled ? null : (
-                      <Toolbar snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
-                    )}
-                    {titled ? null : banner}
-                    {view.kind === "doctor" ? (
-                      <DoctorScreen
-                        store={doctor}
-                        controls={
-                          <RefreshControls
-                            snapshot={snapshot}
-                            store={store}
-                            doctor={doctor}
-                            orphans={orphanScan}
-                          />
-                        }
-                        banner={banner}
-                        onShowOrphans={() => {
-                          setView({ kind: "orphans" });
-                        }}
-                        onShowProcess={processToShow === null ? null : showProcess}
-                      />
+                  >
+                    {selected === null ? (
+                      <DrawerContent drawer={drawer}>
+                        <p className="hint">
+                          {outside ? "Select a Job." : "Select a Service or a Job to see its output."}
+                        </p>
+                      </DrawerContent>
                     ) : (
-                      <Center
-                        snapshot={snapshot}
-                        current={current}
-                        doctor={doctor}
-                        banner={banner}
-                        controls={
-                          <RefreshControls
-                            snapshot={snapshot}
-                            store={store}
-                            doctor={doctor}
-                            orphans={orphanScan}
-                          />
-                        }
-                        onRelease={release}
-                        onNeedEditor={needEditor}
-                        onShowOrphans={() => {
-                          setView({ kind: "orphans" });
-                        }}
-                        onShowOutput={(target) => {
-                          setSelection(target);
-                          drawer.show();
-                        }}
-                        onMarkSeen={onMarkSeen}
-                        onMarkUnseen={onMarkUnseen}
-                        onChanged={refresh}
-                      />
+                      // The drawer goes on telling about an item the filter hides, but nothing runs on it from the bar.
+                      <PrimaryActionHidden.Provider value={hidden}>
+                        <SelectedPanel
+                          key={selectedKey(selected)}
+                          drawer={drawer}
+                          selected={selected}
+                          at={snapshot.at}
+                          seen={snapshot.seen}
+                          onMarkSeen={onMarkSeen}
+                          onChanged={refresh}
+                        />
+                      </PrimaryActionHidden.Provider>
                     )}
-                  </>
-                )}
-              </main>
-              {drawn ? (
-                <Drawer
-                  drawer={drawer}
-                  tabs={
-                    <OutputTabs
-                      tabs={tabs.shown(snapshot.report, selection)}
-                      selection={selection}
-                      onOpen={openTab}
-                      onPin={tabs.pin}
-                      onClose={tabs.close}
-                    />
-                  }
-                >
-                  {selected === null ? (
-                    <DrawerContent drawer={drawer}>
-                      <p className="hint">
-                        {outside ? "Select a Job." : "Select a Service or a Job to see its output."}
-                      </p>
-                    </DrawerContent>
-                  ) : (
-                    <SelectedPanel
-                      key={selectedKey(selected)}
-                      drawer={drawer}
-                      selected={selected}
-                      at={snapshot.at}
-                      seen={snapshot.seen}
-                      onMarkSeen={onMarkSeen}
-                      onChanged={refresh}
-                    />
-                  )}
-                </Drawer>
+                  </Drawer>
+                ) : null}
+              </div>
+              <ActionBar
+                version={daemonVersionOf(doctorRun)}
+                updatedAt={snapshot.kind === "status" ? snapshot.at : null}
+                answering={answering}
+                primarySlot={setPrimarySlot}
+                panelOpen={panel}
+                onActions={togglePanel}
+              />
+              {panel ? (
+                <ActionsPanel sections={sections} barActs={named !== null} onClose={closePanel} />
               ) : null}
             </div>
-            <ActionBar
-              version={daemonVersionOf(doctorRun)}
-              updatedAt={snapshot.kind === "status" ? snapshot.at : null}
-              answering={answering}
-              primarySlot={setPrimarySlot}
-              panelOpen={panel}
-              onActions={togglePanel}
-            />
-            {panel ? (
-              <ActionsPanel sections={sections} barActs={named !== null} onClose={closePanel} />
-            ) : null}
-          </div>
-        </PrimaryActionSlot.Provider>
+          </PrimaryActionSlot.Provider>
+        </FilterContext.Provider>
         {releasing === null ? null : (
           <ReleaseSheet
             path={releasing.path}

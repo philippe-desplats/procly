@@ -16,6 +16,12 @@ export const PrimaryActionSlot = createContext<{
   name: (named: NamedAction | null) => void;
 }>({ element: null, name: () => undefined });
 
+/**
+ * Whether what a primary action acts on is out of sight, so that there is no action: the bar names nothing and Enter
+ * runs nothing.
+ */
+export const PrimaryActionHidden = createContext(false);
+
 /** The button of a row or tile that is picked: Enter there runs the primary action of what it picked. */
 const PICKED = '[data-picker][aria-pressed="true"]';
 
@@ -48,12 +54,17 @@ export function PrimaryAction({
   run: () => void;
 }) {
   const { element: slot, name } = useContext(PrimaryActionSlot);
+  const hidden = useContext(PrimaryActionHidden);
   // The named action runs the newest `run`, which may be long after it was named.
   const latest = useRef(run);
   useEffect(() => {
     latest.current = run;
   });
   useEffect(() => {
+    // An action out of sight is named to nobody, so that the Actions panel does not offer it first.
+    if (hidden) {
+      return undefined;
+    }
     name({
       label,
       run: () => {
@@ -63,7 +74,7 @@ export function PrimaryAction({
     return () => {
       name(null);
     };
-  }, [name, label]);
+  }, [name, label, hidden]);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
@@ -87,7 +98,7 @@ export function PrimaryAction({
     }
   });
   useEffect(() => {
-    if (!listens) {
+    if (!listens || hidden) {
       return undefined;
     }
     const listen = (event: KeyboardEvent): void => {
@@ -97,9 +108,9 @@ export function PrimaryAction({
     return () => {
       window.removeEventListener("keydown", listen);
     };
-  }, [listens]);
+  }, [listens, hidden]);
 
-  if (slot === null) {
+  if (slot === null || hidden) {
     return null;
   }
   return createPortal(

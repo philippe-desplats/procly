@@ -376,6 +376,11 @@ body {
      height here, see `useClearance`, and this holds the one of a single line without one. */
   scroll-padding-top: 60px;
   background: var(--panel);
+  /* The room of the scrollbar is kept while there is none, so the title line is not laid out anew when a filter
+     leaves nothing to scroll. */
+  scrollbar-gutter: stable;
+  /* Holds the text placed out of the flow for a screen reader, which would otherwise make the page scroll. */
+  position: relative;
 }
 
 /* The output of the item picked, docked under the center. Collapsed, only its bar is left. Open, Drawer.tsx sizes it. */
@@ -1376,20 +1381,140 @@ body {
   white-space: nowrap;
 }
 
-/* The title bar of the Overview counts what the answer holds after its title, and cuts the counts before anything else. */
-.overview-bar .title-block {
-  flex: 1 1 0;
-  min-width: 80px;
+/* The title bar of the Overview counts what the answer holds after its title. The title keeps the width of its words in
+   the first column, the counts take what is left in the second, and are the ones cut. */
+.overview-bar .title-line {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content);
 }
 
 .overview-summary {
-  min-width: 0;
   overflow: hidden;
   color: var(--faint);
   font-size: var(--size-small);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The filter of the screen, on its title line before the controls. */
+.filter-field {
+  position: relative;
+  display: flex;
+}
+
+/* A title line with a filter breaks on the least widths: its title block asks for its title whole and its facts with the
+   path cut, the filter and the controls for the field at its floor beside them. What is left of the line goes to the
+   title block first, up to the width of its content, then to the filter, whose field gives way first. */
+.title-bar.filterable .title-block {
+  flex: 1000 1 auto;
+  width: min-content;
+  min-width: 0;
+  max-width: max-content;
+}
+
+.title-bar.filterable .title-block + .title-actions,
+.title-bar.filterable .title-block + .title-end {
+  margin-left: auto;
+}
+
+/* The facts stay on their line: the path alone is cut, down to its icon and a few characters. */
+.title-bar.filterable .worktree-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(40px, max-content) max-content;
+  width: auto;
+  min-width: 0;
+}
+
+/* The filter and the controls, which go down to a line of their own together. */
+.title-bar .title-end {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: min-content;
+  max-width: 420px;
+}
+
+.title-end .title-controls {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.title-end .filter-field {
+  flex: 1 1 140px;
+  width: 140px;
+  min-width: 140px;
+  max-width: 220px;
+}
+
+.filter-field input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--tile);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--size-small);
+}
+
+.filter-field input::placeholder {
+  color: var(--faint);
+}
+
+/* Room for the button that clears, while there is one. */
+.filter-field:has(.filter-clear) input {
+  padding-right: 28px;
+}
+
+.filter-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  cursor: default;
+}
+
+/* How many items the filter keeps, above the groups. */
+.filter-count {
+  margin: 12px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What stands for the lists when the filter keeps nothing, with the button that clears it. */
+.no-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.no-match p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
 }
 
 /* "Needs you", pinned on top: a list of one line per item in a card, its count beside its title. */
@@ -1756,6 +1881,12 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A path is cut from its start: its line runs from the right, so the ellipsis falls on the left. */
+.worktree-path .worktree-value {
+  direction: rtl;
+  text-align: left;
 }
 
 .fact-icon {

@@ -1,13 +1,14 @@
 import type { ReactNode } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
+import { matchedCount, matchesFilter, useFilter } from "./filter";
 import { ItemRow } from "./ItemRow";
 import { basename } from "./labels";
 import { stopCommand } from "./menu";
 import { failureKey, isSeen } from "./needs-you";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
-import { foreignDetail, worktreeWhere } from "./Rows";
+import { foreignDetail, foreignName, worktreeWhere } from "./Rows";
 import { foreignId, targetOfLine, type Selection } from "./selection";
 import { useServiceAction } from "./ServiceActions";
 import { restartService } from "./services";
@@ -69,6 +70,7 @@ function seenLines(report: StatusReport, seen: FailureKey[]): NeedsYou[] {
 /**
  * What the developer has to look at, pinned on top of the Overview: the lines of "Needs you" with their count, then,
  * under a separator and out of the count, the failures marked as Seen. It stays, and says so, when there is no line.
+ * While a filter is on, it draws and counts the lines the filter keeps, and is left out when it keeps none.
  */
 export function NeedsYouSection({
   lines,
@@ -76,29 +78,32 @@ export function NeedsYouSection({
   seen,
   ...acts
 }: { lines: NeedsYou[]; report: StatusReport; seen: FailureKey[] } & LineActs) {
+  const { query } = useFilter();
   const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
-  const marked = seenLines(report, seen);
+  const keeps = (line: NeedsYou): boolean => lineMatches(line, query, worktrees);
+  const shown = lines.filter(keeps);
+  const marked = seenLines(report, seen).filter(keeps);
+  if (query !== "" && shown.length === 0 && marked.length === 0) {
+    return null;
+  }
   return (
     <section aria-label="Needs you" className="needs-you">
       <div className="subtitle">
         <h3 className="needs-title">Needs you</h3>
-        {lines.length === 0 ? null : (
-          <span
-            className="needs-count"
-            title={lines.length === 1 ? "1 item needs you" : `${String(lines.length)} items need you`}
-          >
-            {lines.length}
+        {shown.length === 0 ? null : (
+          <span className="needs-count" title={countTitle(shown.length, lines.length, query)}>
+            {shown.length}
           </span>
         )}
       </div>
-      {lines.length === 0 ? (
+      {lines.length === 0 && query === "" ? (
         <p className="needs-empty">
           <StateGlyph tone="ok" glyph="passed" />
           Nothing needs you. Everything is running or ended on its own.
         </p>
-      ) : (
+      ) : shown.length === 0 ? null : (
         <ul className="list">
-          {lines.map((line) => (
+          {shown.map((line) => (
             <Line key={lineKey(line)} line={line} seen={false} worktrees={worktrees} {...acts} />
           ))}
         </ul>
@@ -117,6 +122,34 @@ export function NeedsYouSection({
       )}
     </section>
   );
+}
+
+/** "3 items need you", or, while a filter is on, how many of them it keeps. */
+function countTitle(shown: number, total: number, query: string): string {
+  if (query !== "") {
+    return `${matchedCount(shown, total)} items that need you`;
+  }
+  return total === 1 ? "1 item needs you" : `${String(total)} items need you`;
+}
+
+/** Whether a filter keeps a line: by its name, its Worktree or the ports of its item. */
+function lineMatches(line: NeedsYou, query: string, worktrees: WorktreeStatus[]): boolean {
+  switch (line.kind) {
+    case "service": {
+      const port = worktrees
+        .find((worktree) => worktree.path === line.worktree)
+        ?.services.find((service) => service.service === line.service)?.port;
+      return matchesFilter(query, line.service, line.worktree, typeof port === "number" ? [port] : []);
+    }
+    case "job":
+      return matchesFilter(query, line.command, line.worktree, []);
+    case "foreign":
+      return matchesFilter(query, foreignName(line.process), line.worktree, line.process.ports);
+    default: {
+      const unhandled: never = line;
+      throw new Error(`unhandled line: ${JSON.stringify(unhandled)}`);
+    }
+  }
 }
 
 function lineKey(line: NeedsYou): string {
@@ -198,7 +231,7 @@ function Line({
         <ItemRow
           {...row}
           state={foreignWord()}
-          name={line.process.kind === "process" ? line.process.command : line.process.name}
+          name={foreignName(line.process)}
           mono
           detail={foreignDetail(line.process)}
           detailWhole={line.process.kind === "process"}

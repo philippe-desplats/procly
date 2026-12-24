@@ -20,6 +20,7 @@ import { useOutput, type OutputTarget } from "./output";
 import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
 import { PrimaryAction, type ActionTarget } from "./PrimaryAction";
+import { foreignName } from "./Rows";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
@@ -442,7 +443,7 @@ function ForeignPanel({
 }) {
   const statement = foreignStatement();
   const stop = stopCommand(process);
-  const name = process.kind === "process" ? process.command : process.name;
+  const name = foreignName(process);
   const copy = useCopy();
   return (
     <DrawerContent drawer={drawer}>

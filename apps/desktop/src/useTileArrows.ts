@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from "react";
 
 import { isArrow, neighbour } from "./tile-grid";
+import { useDrawerPress } from "./useDrawerPress";
 
 /**
  * Moves from a tile of `groups` to the one an arrow key points at, picks it and gives it the focus, so that the
@@ -10,11 +11,8 @@ import { isArrow, neighbour } from "./tile-grid";
  * once the developer pressed in the Output drawer, where they scroll the output.
  */
 export function useTileArrows(groups: RefObject<HTMLElement | null>): void {
+  const inDrawer = useDrawerPress();
   useEffect(() => {
-    let inDrawer = false;
-    const pressed = (event: MouseEvent): void => {
-      inDrawer = event.target instanceof Element && event.target.closest(".drawer") !== null;
-    };
     const move = (event: KeyboardEvent): void => {
       if (!isArrow(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
         return;
@@ -23,7 +21,7 @@ export function useTileArrows(groups: RefObject<HTMLElement | null>): void {
         return;
       }
       const tiles = [...(groups.current?.querySelectorAll<HTMLButtonElement>(".tile-select") ?? [])];
-      const unfocused = event.target === document.body && !inDrawer;
+      const unfocused = event.target === document.body && !inDrawer.current;
       const from = tiles.find((tile) =>
         unfocused ? tile.getAttribute("aria-pressed") === "true" : tile === event.target,
       );
@@ -37,11 +35,9 @@ export function useTileArrows(groups: RefObject<HTMLElement | null>): void {
       to?.closest("li")?.scrollIntoView?.({ block: "nearest" });
       to?.click();
     };
-    window.addEventListener("mousedown", pressed, true);
     window.addEventListener("keydown", move);
     return () => {
-      window.removeEventListener("mousedown", pressed, true);
       window.removeEventListener("keydown", move);
     };
-  }, [groups]);
+  }, [groups, inDrawer]);
 }
