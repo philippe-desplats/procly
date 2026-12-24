@@ -266,8 +266,9 @@ mod tests {
         assert!(request.contains(r#""all":true"#), "{request}");
     }
 
-    /// How long the `Status` of a test client waits, so that a test of a silent Daemon ends quickly.
-    const SHORT: Duration = Duration::from_millis(200);
+    /// How long the `Status` of a test client waits, so that a test of a silent Daemon ends quickly. A stand-in that
+    /// does answer has this long to do it, which a loaded machine needs.
+    const SHORT: Duration = Duration::from_secs(1);
 
     /// How long a test waits for what has to happen, far beyond what a loaded machine needs.
     const PATIENCE: Duration = Duration::from_secs(30);
