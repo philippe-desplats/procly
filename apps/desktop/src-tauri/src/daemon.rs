@@ -291,7 +291,8 @@ mod tests {
     fn a_daemon_that_accepts_and_never_answers_fails_the_status_as_a_lost_connection() {
         let (_dir, state) = state();
         let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
-        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        // The client the app builds, with its real deadline.
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly"));
         // Held to the end of the test: the connection stays open and nothing is ever written on it.
         let held = thread::spawn(move || listener.accept().expect("the app connects"));
 
