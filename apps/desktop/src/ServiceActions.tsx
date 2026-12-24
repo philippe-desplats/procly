@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
+import { useMaySend } from "./daemon-gate";
 import { basename } from "./labels";
 import { useMenuChoice } from "./menu";
 import { PrimaryAction } from "./PrimaryAction";
@@ -69,8 +70,16 @@ export function ServiceActions({
   const copy = useCopy();
   const command = commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
   const target = { name, where: basename(cwd) };
+  const maySend = useMaySend();
   const restart = (): void => {
-    run(restartService(name, cwd));
+    if (maySend()) {
+      run(restartService(name, cwd));
+    }
+  };
+  const stop = (): void => {
+    if (maySend()) {
+      run(stopService(name, cwd));
+    }
   };
 
   // Restart and Stop of the menu bar act on the selection, which is this Service, as these buttons do.
@@ -81,7 +90,7 @@ export function ServiceActions({
     if (choice === "restart" && restartable) {
       restart();
     } else if (choice === "stop" && running) {
-      run(stopService(name, cwd));
+      stop();
     }
   });
 
@@ -90,15 +99,7 @@ export function ServiceActions({
       <div className="controls-buttons">
         {children}
         {running ? (
-          <button
-            type="button"
-            className="button"
-            aria-label={`Stop ${name}`}
-            disabled={busy}
-            onClick={() => {
-              run(stopService(name, cwd));
-            }}
-          >
+          <button type="button" className="button" aria-label={`Stop ${name}`} disabled={busy} onClick={stop}>
             Stop
           </button>
         ) : null}

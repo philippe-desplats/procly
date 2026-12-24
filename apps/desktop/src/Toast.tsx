@@ -34,6 +34,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Says `message` in the toast. */
+export function useToast(): (message: string) => void {
+  return useContext(ToastContext);
+}
+
 /** Copies `text` and says `message` once it is in the clipboard, nothing when the clipboard refuses it. */
 export function useCopy(): (text: string, message: string) => void {
   const show = useContext(ToastContext);

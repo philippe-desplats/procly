@@ -2,6 +2,7 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
+import { useMaySend } from "./daemon-gate";
 import { GlyphMark } from "./Glyph";
 import {
   collectionEffects,
@@ -39,6 +40,7 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
   // What the developer checked or unchecked, by `orphanKey`, so that a rescan keeps it.
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
   const deleteButton = useRef<HTMLButtonElement>(null);
+  const maySend = useMaySend();
   // Whether the actions wait for the Daemon, which Enter then does not ask to look again.
   const held = useContext(PrimaryActionHidden);
 
@@ -53,7 +55,8 @@ export function OrphansScreen({ store }: { store: OrphanScanStore }) {
   const checked = orphans.filter(isChecked);
 
   function openSheet(): void {
-    if (checked.length > 0) {
+    // A sheet whose Delete would send nothing is not opened.
+    if (checked.length > 0 && maySend()) {
       setSheet({ shown: checked, kept: orphans.length - checked.length });
     }
   }
@@ -311,6 +314,7 @@ function CollectSheet({
     { kind: "confirm"; error: string | null } | { kind: "deleting" } | { kind: "result"; report: GcReport }
   >({ kind: "confirm", error: null });
   const cancel = useRef<HTMLButtonElement>(null);
+  const maySend = useMaySend();
   useReturnFocus();
 
   // The buttons come back after a deletion that failed, and the focus goes to the one that does no harm.
@@ -322,6 +326,9 @@ function CollectSheet({
   }, [failed]);
 
   function collect(): void {
+    if (!maySend()) {
+      return;
+    }
     setState({ kind: "deleting" });
     // The Orphans are sent back as the dry run returned them, never a bare apply.
     deleteOrphans(shown).then(

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { failureMessage } from "./daemon";
+import { useMaySend } from "./daemon-gate";
 import { GlyphMark } from "./Glyph";
 import {
   composeLine,
@@ -227,6 +228,7 @@ export function ReleaseSheet({
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: "reading" });
   const cancel = useRef<HTMLButtonElement>(null);
+  const maySend = useMaySend();
   useReturnFocus();
 
   // The buttons come back after a release that failed, and the focus goes to the one that does no harm.
@@ -257,6 +259,9 @@ export function ReleaseSheet({
   }, [path]);
 
   function release(shown: ReleaseReport): void {
+    if (!maySend()) {
+      return;
+    }
     setPhase({ kind: "releasing", report: shown });
     releaseWorktree(path).then(
       (report) => {
