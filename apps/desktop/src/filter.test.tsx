@@ -370,28 +370,31 @@ function openWorktree(folder: string): HTMLElement {
   return screen.getByRole("main");
 }
 
-/** The names of the rows of a screen that lists rows, in order. */
-function rows(pane: HTMLElement): (string | null)[] {
-  return [...pane.querySelectorAll(".item-name")].map((name) => name.textContent);
-}
-
-/** The titles over the lists of a screen, with the count they say. The checks of a Worktree are no list of items. */
-function headings(pane: HTMLElement): (string | null)[] {
-  return [...pane.querySelectorAll("h3.caption")]
-    .map((heading) => heading.textContent)
-    .filter((title) => title !== "Doctor checks");
+/** The header of each section that lists items, as its title and what it says about them. */
+function headings(pane: HTMLElement): string[] {
+  return [...pane.querySelectorAll(".section")]
+    .filter((section) => section.querySelector(".tile") !== null)
+    .map((section) =>
+      [".section-title", ".section-meta"]
+        .map((part) => section.querySelector(`.section-head ${part}`)?.textContent)
+        .join(": "),
+    );
 }
 
 describe("the screen of a Worktree while a filter is on", () => {
   it("keeps the matching rows, and each title says how many of its list match", async () => {
     await overview();
     const center = openWorktree("web");
-    expect(headings(center)).toEqual(["Foreign processes", "Services", "Jobs"]);
+    expect(headings(center)).toEqual([
+      "Foreign processes: Procly never stops a process it did not start",
+      "Services: 4, Compose services included",
+      "Jobs: 1",
+    ]);
 
     type("er");
 
-    expect(rows(center)).toEqual(["node server.js", "worker"]);
-    expect(headings(center)).toEqual(["Foreign processes 1 of 1", "Services 1 of 4"]);
+    expect(names(center)).toEqual(["node server.js", "worker"]);
+    expect(headings(center)).toEqual(["Foreign processes: 1 of 1", "Services: 1 of 4"]);
   });
 
   it("keeps a Compose service by its port, among the Services", async () => {
@@ -400,8 +403,8 @@ describe("the screen of a Worktree while a filter is on", () => {
 
     type("24050");
 
-    expect(rows(center)).toEqual(["db"]);
-    expect(headings(center)).toEqual(["Services 1 of 4"]);
+    expect(names(center)).toEqual(["db"]);
+    expect(headings(center)).toEqual(["Services: 1 of 4"]);
   });
 
   it("keeps a Job by its command", async () => {
@@ -410,8 +413,8 @@ describe("the screen of a Worktree while a filter is on", () => {
 
     type("watch");
 
-    expect(rows(center)).toEqual(["bun test --watch"]);
-    expect(headings(center)).toEqual(["Jobs 1 of 1"]);
+    expect(names(center)).toEqual(["bun test --watch"]);
+    expect(headings(center)).toEqual(["Jobs: 1 of 1"]);
   });
 
   it("says when nothing matches", async () => {
@@ -420,7 +423,7 @@ describe("the screen of a Worktree while a filter is on", () => {
 
     type("zzz");
 
-    expect(rows(center)).toEqual([]);
+    expect(names(center)).toEqual([]);
     expect(headings(center)).toEqual([]);
     expect(center.textContent).toContain('Nothing on this screen matches "zzz".');
     expect(center.textContent).not.toContain("Nothing runs in this Worktree.");
@@ -461,8 +464,8 @@ describe("the screen of the Jobs outside any Repository while a filter is on", (
 
     type("make");
 
-    expect(rows(center)).toEqual(["make watch"]);
-    expect(headings(center)).toEqual(["Jobs started from a directory in no git Repository 1 of 1"]);
+    expect(names(center)).toEqual(["make watch"]);
+    expect(headings(center)).toEqual(["Jobs: 1 of 1"]);
   });
 
   it("says when nothing matches", async () => {
@@ -470,7 +473,7 @@ describe("the screen of the Jobs outside any Repository while a filter is on", (
 
     type("zzz");
 
-    expect(rows(center)).toEqual([]);
+    expect(names(center)).toEqual([]);
     expect(center.textContent).toContain('Nothing on this screen matches "zzz".');
   });
 });
@@ -871,7 +874,7 @@ describe("the primary action while a filter is on", () => {
   it("stays on a Worktree screen for a row that shows, and goes for one the filter hides", async () => {
     await overview(answered(tiles, [API_FAILURE]));
     const center = openWorktree("web-login");
-    fireEvent.click(center.querySelector<HTMLElement>(".item-select")!);
+    fireEvent.click(center.querySelector<HTMLElement>(".tile-select")!);
     expect(within(bar()).getByRole("button").textContent).toBe("Restart↵");
 
     fireEvent.change(field(), { target: { value: "build" } });

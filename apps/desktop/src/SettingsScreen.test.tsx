@@ -315,7 +315,7 @@ describe("the Settings screen", () => {
   it("opens when the native menu sends Settings, and ⌘, comes from there", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     await act(async () => {
       await emit("open-settings");
@@ -657,7 +657,7 @@ describe("a clicked banner", () => {
       ],
     });
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: /^main/ });
+    await screen.findByRole("button", { name: /^web,/ });
 
     await act(async () => {
       await emit("open-failure", { kind: "service", worktree: "/p/work/acme/web", service: "api" });
@@ -665,26 +665,26 @@ describe("a clicked banner", () => {
 
     const drawer = await screen.findByRole("region", { name: "Output" });
     expect(await within(drawer).findByRole("heading", { name: "api" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /^web,/ })).toHaveAttribute("aria-current", "true");
   });
 
   it("brings the window back on the Worktree of a Foreign process", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
     await act(async () => {
       await emit("open-failure", { kind: "worktree", worktree: "/p/work/acme/web-fix" });
     });
 
     expect(await within(screen.getByRole("main")).findByText("/p/work/acme/web-fix")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "web-fix" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: /^web-fix/ })).toHaveAttribute("aria-current", "true");
   });
 
   it("shows the Overview when the banner names no Worktree, as a grouped banner does", async () => {
     app();
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     await screen.findByRole("region", { name: "Output" });
 
     await act(async () => {
@@ -702,7 +702,7 @@ describe("opening a Worktree", () => {
   });
 
   async function selectWorktree(): Promise<void> {
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     await screen.findByRole("region", { name: "Output" });
   }
 
@@ -779,7 +779,7 @@ describe("opening a Worktree", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open in Terminal" }));
     await screen.findByRole("alert");
 
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
 
     await waitFor(() => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();

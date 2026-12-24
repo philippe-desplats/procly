@@ -202,24 +202,37 @@ body {
   /* The drag strip starts at the top edge of the window, under the traffic lights. The sidebar keeps 8px at its sides as
      the mockup does, a row adds its own 8px. */
   padding: 0 8px 8px;
+  /* Only the box of the entries scrolls, between the drag strip and the footer. */
+  overflow: hidden;
 }
 
 /* The overlay title bar leaves the top of the sidebar to the traffic lights. The strip clears them and moves the window. */
 .drag-strip {
-  position: sticky;
-  top: 0;
-  /* Above the rows that scroll under it, which are positioned to hold the bar of their selection. */
+  /* Above the rows under it, which are positioned to hold the bar of their selection. */
+  position: relative;
   z-index: 1;
   flex: none;
   height: 52px;
-  margin: 0 -8px 4px;
+  margin: 0 -8px;
   background: var(--side);
+}
+
+/* The entries, the only part of the sidebar that scrolls: an entry that takes the focus is then never under the drag
+   strip. The padding leaves the ring of the focus inside the box, which clips what overflows it. */
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  scroll-padding-block: 4px;
 }
 
 .center {
   flex: 1 1 0;
   min-height: 0;
-  /* A tile the arrow keys scroll to stays clear of the title bar that sticks over the top. */
+  /* A tile the arrow keys scroll to stays clear of the title bar that sticks over the top. A title line sets its own
+     height here, see `useClearance`, and this holds the one of a single line without one. */
   scroll-padding-top: 60px;
   background: var(--panel);
 }
@@ -496,7 +509,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* A Worktree of the sidebar: its label on the first line, and why it needs the developer under it, when it does. */
+/* A Worktree of the sidebar: its folder and the states of its items, its branch under them, and why it needs the
+   developer under that, when it does. */
 .row-worktree {
   flex-direction: column;
   align-items: stretch;
@@ -504,19 +518,123 @@ body {
   gap: 1px;
 }
 
-/* The label, then what is said of it beside it ("Main worktree", Removed), not pushed to the far end of the row. */
 .row-line {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
 }
 
-/* The legend of a Worktree keeps its words whole: the label gives way to it, never the other way round. */
+/* The name takes the room, so that the glyphs end at the right edge of the row. */
+.row-line .row-name {
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+
+.row-glyphs {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+.row-glyphs > span {
+  display: inline-flex;
+}
+
+.row-glyphs .glyph {
+  width: 10px;
+  height: 10px;
+}
+
+/* The count per state is longer than the glyphs it stands for: where it does not fit beside the name, it takes the
+   line under it, and wraps there, rather than cutting the name or a state. */
+.row-line:has(.row-summary) {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.row-summary {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  color: var(--faint);
+}
+
+.row-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The legend of a Worktree keeps its words whole: the branch gives way to it, never the other way round. */
 .row-legend {
   flex: none;
   white-space: nowrap;
+}
+
+.row-branch + .row-legend::before {
+  content: "· ";
+}
+
+/* The fold of the Removed Worktrees of a Repository, with a chevron that turns when it opens. */
+.row-fold {
+  align-items: center;
+  justify-content: flex-start;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 500;
+}
+
+.row-fold::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.row-fold[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.badges {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+/* A count, of the Doctor entry or of a section, tinted and written in the colour of what it counts. */
+.badge {
+  flex: none;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: var(--size-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.badge-fail {
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  color: var(--fail);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
 }
 
 .row-reason {
@@ -1001,10 +1119,6 @@ body {
   color: var(--muted);
 }
 
-.matched {
-  font-variant-numeric: tabular-nums;
-}
-
 /* "Needs you", pinned on top: a list of one line per item in a card, its count beside its title. */
 .needs-you .list {
   overflow: hidden;
@@ -1165,9 +1279,12 @@ body {
   gap: 8px;
 }
 
-/* A tile, which its button fills. Its port pills are buttons of their own, laid over the end of its first line. */
+/* A tile, which its button fills. Its port pills are buttons of their own: 1 is laid over the end of its first line,
+   several sit under the button. */
 .tile {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -1211,10 +1328,10 @@ body {
 
 .tile-select {
   display: flex;
+  flex: 1 0 auto;
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  height: 100%;
   padding: 9px 11px 8px 12px;
   border: 0;
   border-radius: 10px;
@@ -1252,6 +1369,19 @@ body {
   position: absolute;
   top: 7px;
   right: 9px;
+}
+
+/* Several pills, in the flow under the facts, where they cover nothing and make the tile as tall as they need. */
+.tile-ports-row {
+  position: static;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 11px 8px 12px;
+}
+
+.tile-ports-row .port + .port {
+  margin-left: 0;
 }
 
 .tile-kind {
@@ -1308,6 +1438,159 @@ body {
 .tile[data-seen="true"] .tile-name,
 .tile[data-seen="true"] .tile-kind .word {
   color: var(--muted);
+}
+
+/* The title line of a Worktree: its folder in the face of a path, and under it its branch, path and slug. They add
+   nothing to the width the title asks for, so a long path never pushes the actions to a line of their own. */
+.worktree-bar .title {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* Room to read a path in: rather than squeeze it, the line sends what follows the title down. */
+.worktree-bar .title-block {
+  min-width: min(100%, 360px);
+}
+
+.worktree-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: 0;
+  min-width: 100%;
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.worktree-fact {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.worktree-fact dd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+}
+
+.worktree-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--faint);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+}
+
+/* A section of a screen: its heading, what it says about what it holds, and an action at the end of the line. */
+.section {
+  margin-top: 20px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 22px;
+  margin-bottom: 8px;
+}
+
+.section-title {
+  flex: none;
+  margin: 0;
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.section-meta {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.section-action {
+  flex: none;
+  margin-left: auto;
+}
+
+.link-button {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--size-small);
+  cursor: default;
+}
+
+.link-button:hover {
+  color: var(--text);
+}
+
+/* The checks of a Worktree sit in one box, under their heading. */
+.worktree-checks .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.worktree-checks .checks > .item:last-child {
+  border-bottom: 0;
+}
+
+/* A Worktree where nothing runs, in one box where its tiles would be. */
+.worktree-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 28px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  text-align: center;
+}
+
+.worktree-empty .glyph {
+  width: 16px;
+  height: 16px;
+  color: var(--ended);
+}
+
+.worktree-empty .title,
+.worktree-empty p {
+  margin: 0;
+}
+
+.worktree-empty p {
+  max-width: 52ch;
+}
+
+.foot-note {
+  margin: 20px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The folder in front of the directory of a group of Jobs outside any Repository. */
+.tile-group-head .fact-icon {
+  align-self: center;
 }
 
 /* What the developer just did, under the title bar, over the middle of the center. */
@@ -2012,17 +2295,6 @@ body {
   .skel {
     animation: none;
   }
-}
-
-.actions-row {
-  display: flex;
-  gap: 8px;
-  margin: 12px 0;
-}
-
-/* Release… under the title line of a Worktree: 18px of air under the line, as the mockup leaves it. */
-.actions-row.release-row {
-  margin-top: 18px;
 }
 
 /* How many Orphans are checked, and the button that checks or unchecks them all. */

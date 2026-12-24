@@ -28,7 +28,7 @@ describe("the output of a Job followed in the drawer", () => {
     // Worktree is found by its folder: until its next answer, the window may still list the Worktree of the flow
     // before, whose Daemon is gone, and opening that one would show no Job.
     await openingWorktree(scene.folder);
-    await picking("main li.item button.item-select", "while [ ! -f go ]");
+    await picking("main li.tile button.tile-select", "while [ ! -f go ]");
     await openingDrawer();
 
     await showingText(OUTPUT, ["before"]);

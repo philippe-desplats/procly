@@ -31,6 +31,8 @@ export function useTileArrows(groups: RefObject<HTMLElement | null>): void {
       event.preventDefault();
       const to = neighbour(from, tiles, event.key);
       to?.focus();
+      // The focus brings the button into view, the whole tile holds its port pills under it.
+      to?.closest("li")?.scrollIntoView?.({ block: "nearest" });
       to?.click();
     };
     window.addEventListener("keydown", move);

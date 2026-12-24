@@ -34,6 +34,8 @@ export function Tile({
   /** Whether it ended in a failure that is not Seen. */
   failed?: boolean;
 }) {
+  // 1 pill is laid over the end of the name line. More would leave the name no width, so they take a line of their own.
+  const beside = ports.length === 1;
   return (
     <SelectableRow
       target={target}
@@ -42,14 +44,14 @@ export function Tile({
       tile
       trail={
         ports.length === 0 ? null : (
-          <span className="tile-ports">
+          <span className={beside ? "tile-ports" : "tile-ports tile-ports-row"}>
             <PortPills ports={ports} />
           </span>
         )
       }
     >
-      {/* The stylesheet keeps room for the port pills laid over the end of this line. */}
-      <span className="tile-line" style={{ "--ports": ports.length } as CSSProperties}>
+      {/* The stylesheet keeps room for the port pill laid over the end of this line. */}
+      <span className="tile-line" style={{ "--ports": beside ? 1 : 0 } as CSSProperties}>
         {/* A Seen failure keeps its shape and loses its red. */}
         <StateGlyph tone={seen ? "muted" : state.tone} glyph={state.glyph} />
         <span className="tile-name mono" title={name}>

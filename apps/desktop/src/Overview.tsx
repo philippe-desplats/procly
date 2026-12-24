@@ -60,6 +60,7 @@ export function Overview({
       <TitleBar
         title="Overview"
         className="overview-bar"
+        filterable={!nothingRuns}
         beside={nothingRuns ? null : <span className="overview-summary">{overviewSummary(report)}</span>}
       >
         {controls}

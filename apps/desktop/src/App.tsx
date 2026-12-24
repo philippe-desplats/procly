@@ -12,39 +12,22 @@ import {
 
 import { rowMenu, useContextMenu, worktreeMenu } from "./context-menu";
 import { DaemonStateScreen, isBlocking, type BlockingSnapshot } from "./DaemonScreens";
-import {
-  failureMessage,
-  type DaemonSnapshot,
-  type DaemonStore,
-  type FailureKey,
-  type NeedsYou,
-} from "./daemon";
+import { failureMessage, type DaemonSnapshot, type DaemonStore, type FailureKey } from "./daemon";
 import {
   createDoctorStore,
   daemonVersionOf,
   REFRESH_REQUESTED,
   useDoctor,
   useTauriEvent,
-  type DoctorState,
   type DoctorStore,
 } from "./doctor";
 import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
 import { FilterContext, keepsSelected } from "./filter";
-import { FilterField } from "./FilterField";
-import { GlyphMark } from "./Glyph";
-import { basename, repositoryLabel, worktreeLabel, worktreeTooltip } from "./labels";
+import { basename } from "./labels";
 import { MENU_CHOICE, menuContext, useMenuContext, useTextSelected } from "./menu";
-import {
-  failureKey,
-  FailuresContext,
-  failuresOf,
-  isSeen,
-  reasonOf,
-  sameFailure,
-  type Reason,
-} from "./needs-you";
-import { createOrphanScanStore, useOrphanScan, type OrphanScan, type OrphanScanStore } from "./orphan-scan";
+import { failureKey, FailuresContext, failuresOf, isSeen, sameFailure } from "./needs-you";
+import { createOrphanScanStore, useOrphanScan, type OrphanScanStore } from "./orphan-scan";
 import { OrphansScreen } from "./OrphansScreen";
 import { PrimaryActionHidden, PrimaryActionSlot } from "./PrimaryAction";
 import { endedItems, type EndedItem } from "./release";
@@ -54,15 +37,13 @@ import { foreignToShow, resolve, selectedKey, type Selection } from "./selection
 import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
 import { stopService } from "./services";
 import { SettingsScreen } from "./SettingsScreen";
-import { SidebarFooter } from "./SidebarFooter";
 import { OPEN_FAILURE, OPEN_SETTINGS, openWorktree, revealWorktree, type Place } from "./settings";
+import { Sidebar } from "./Sidebar";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { MenuChoice } from "./protocol/MenuChoice";
-import type { RepositoryStatus } from "./protocol/RepositoryStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { LineActs } from "./NeedsYou";
 import { Overview, overviewIsEmpty } from "./Overview";
-import { RemovedMark } from "./Rows";
 import { runs } from "./state";
 import { formatMoment } from "./time";
 import { ToastProvider } from "./Toast";
@@ -468,7 +449,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     ) : null;
   const doctorRun = useDoctor(doctor, null);
   // Where the Doctor takes the developer from a failed check: the Orphans, and, when the `leased_ports` check fails, a
-  // Foreign process the Status reports on a port of a Service of its own Worktree.
+  // Foreign process the Status reports on a leased port, see `foreignToShow`.
   const leasedPortsFailed =
     (doctorRun.kind === "report" || doctorRun.kind === "running") &&
     doctorRun.document?.checks.some((check) => check.name === "leased_ports" && check.status === "failed") ===
@@ -491,13 +472,6 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const needEditor = (): void => {
     setView({ kind: "settings", focusEditor: true });
   };
-  // The end of the title line of a screen that lists items. A screen with nothing to pick has nothing to filter.
-  const listControls = (
-    <>
-      {drawn ? <FilterField /> : null}
-      <RefreshControls snapshot={snapshot} store={store} doctor={doctor} orphans={orphanScan} />
-    </>
-  );
 
   // Without a Daemon to read there is nothing for a sidebar or a drawer to hold, so the window is one screen.
   if (isBlocking(snapshot)) {
@@ -565,7 +539,14 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                     <OutsideRepositoriesScreen
                       jobs={snapshot.report.jobs_outside_repositories}
                       seen={snapshot.seen}
-                      controls={listControls}
+                      controls={
+                        <RefreshControls
+                          snapshot={snapshot}
+                          store={store}
+                          doctor={doctor}
+                          orphans={orphanScan}
+                        />
+                      }
                     />
                   ) : (
                     <>
@@ -596,9 +577,19 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                           current={current}
                           doctor={doctor}
                           banner={banner}
-                          controls={listControls}
+                          controls={
+                            <RefreshControls
+                              snapshot={snapshot}
+                              store={store}
+                              doctor={doctor}
+                              orphans={orphanScan}
+                            />
+                          }
                           onRelease={release}
                           onNeedEditor={needEditor}
+                          onShowOrphans={() => {
+                            setView({ kind: "orphans" });
+                          }}
                           onShowOutput={(target) => {
                             setSelection(target);
                             drawer.show();
@@ -705,202 +696,6 @@ function Toolbar(props: RefreshProps) {
   );
 }
 
-/** "3 need you", "1 needs you": the size of Needs you, said on the Overview entry. */
-function needsYouCount(count: number): string {
-  return `${count} ${count === 1 ? "needs" : "need"} you`;
-}
-
-/** "1 Job", "2 Jobs": what the Outside Repositories entry holds, which is only drawn while a Job runs there. */
-function jobsOutside(count: number): string {
-  return `${count} ${count === 1 ? "Job" : "Jobs"}`;
-}
-
-function Sidebar({
-  snapshot,
-  repositories,
-  current,
-  settings,
-  checking,
-  orphans,
-  outside,
-  outsideJobs,
-  updatedAt,
-  doctor,
-  orphanScan,
-  needsYou,
-  onSelect,
-  onWorktreeMenu,
-  onOverview,
-  onOrphans,
-  onOutside,
-  onDoctor,
-  onSettings,
-}: {
-  snapshot: DaemonSnapshot;
-  repositories: RepositoryStatus[];
-  current: WorktreeStatus | null;
-  settings: boolean;
-  checking: boolean;
-  orphans: boolean;
-  outside: boolean;
-  /** How many Jobs started outside any Repository: the entry is drawn only when there is one. */
-  outsideJobs: number;
-  /** When the poller last read a Status, `null` while none was read. */
-  updatedAt: number | null;
-  /** The last run of doctor for the machine, which the footer counts the problems of. */
-  doctor: DoctorState;
-  /** The last dry run of `Gc`, which the footer counts the Orphans of. */
-  orphanScan: OrphanScan;
-  /** The items of Needs you, the same list the Overview pins on top. */
-  needsYou: NeedsYou[];
-  onSelect: (path: string) => void;
-  /** Shows the context menu of a Worktree, which a right-click on its entry asks for. */
-  onWorktreeMenu: (worktree: WorktreeStatus) => void;
-  onOverview: () => void;
-  onOrphans: () => void;
-  onOutside: () => void;
-  onDoctor: () => void;
-  onSettings: () => void;
-}) {
-  return (
-    <>
-      <button
-        type="button"
-        className="row"
-        aria-current={current === null && !settings && !orphans && !outside && !checking ? "true" : undefined}
-        onClick={onOverview}
-      >
-        <span className="row-name">Overview</span>
-        {needsYou.length === 0 ? null : <span className="row-count">{needsYouCount(needsYou.length)}</span>}
-      </button>
-      <SidebarWorktrees
-        snapshot={snapshot}
-        repositories={repositories}
-        current={current}
-        needsYou={needsYou}
-        onSelect={onSelect}
-        onMenu={onWorktreeMenu}
-      />
-      {outsideJobs === 0 ? null : (
-        <section className="group" aria-labelledby="outside-repositories">
-          <h2 id="outside-repositories" className="group-title">
-            Outside Repositories
-          </h2>
-          <button
-            type="button"
-            className="row"
-            aria-current={outside ? "true" : undefined}
-            onClick={onOutside}
-          >
-            <span className="row-name">{jobsOutside(outsideJobs)}</span>
-          </button>
-        </section>
-      )}
-      <SidebarFooter
-        updatedAt={updatedAt}
-        doctor={doctor}
-        orphans={orphanScan}
-        checking={checking}
-        orphansOpen={orphans}
-        settings={settings}
-        onDoctor={onDoctor}
-        onOrphans={onOrphans}
-        onSettings={onSettings}
-      />
-    </>
-  );
-}
-
-function SidebarWorktrees({
-  snapshot,
-  repositories,
-  current,
-  needsYou,
-  onSelect,
-  onMenu,
-}: {
-  snapshot: DaemonSnapshot;
-  repositories: RepositoryStatus[];
-  current: WorktreeStatus | null;
-  needsYou: NeedsYou[];
-  onSelect: (path: string) => void;
-  onMenu: (worktree: WorktreeStatus) => void;
-}) {
-  if (snapshot.kind === "loading") {
-    return <p className="caption">Reading the Daemon…</p>;
-  }
-  if (repositories.length === 0) {
-    return <p className="caption">No Worktree.</p>;
-  }
-  return (
-    <>
-      {repositories.map((repository) => (
-        <section key={repository.git_common_dir} className="group">
-          <h2 className="group-title">{repositoryLabel(repository.git_common_dir)}</h2>
-          <ul className="list">
-            {repository.worktrees.map((worktree) => (
-              <li key={worktree.path}>
-                <WorktreeEntry
-                  worktree={worktree}
-                  current={worktree.path === current?.path}
-                  reason={reasonOf(needsYou, worktree.path)}
-                  onSelect={onSelect}
-                  onMenu={onMenu}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-    </>
-  );
-}
-
-/** A Worktree of the sidebar: its label, and under it why it needs the developer when something does. */
-function WorktreeEntry({
-  worktree,
-  current,
-  reason,
-  onSelect,
-  onMenu,
-}: {
-  worktree: WorktreeStatus;
-  /** Whether this Worktree is the one open in the center. */
-  current: boolean;
-  reason: Reason | null;
-  onSelect: (path: string) => void;
-  onMenu: (worktree: WorktreeStatus) => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="row row-worktree"
-      title={worktreeTooltip(worktree)}
-      aria-current={current ? "true" : undefined}
-      onClick={() => {
-        onSelect(worktree.path);
-      }}
-      onContextMenu={(event) => {
-        // The native menu of the Worktree replaces the one of the webview. The center stays where it is.
-        event.preventDefault();
-        onMenu(worktree);
-      }}
-    >
-      <span className="row-line">
-        <span className="row-name">{worktreeLabel(worktree)}</span>
-        <RemovedMark worktree={worktree} />
-        {worktree.main ? <span className="caption row-legend">Main worktree</span> : null}
-      </span>
-      {reason === null ? null : (
-        <span className={`row-reason tone-${reason.tone}`}>
-          <GlyphMark glyph={reason.glyph} />
-          <span className="row-reason-text">{reason.text}</span>
-        </span>
-      )}
-    </button>
-  );
-}
-
 function Center({
   snapshot,
   current,
@@ -909,6 +704,7 @@ function Center({
   banner,
   onRelease,
   onNeedEditor,
+  onShowOrphans,
   ...acts
 }: {
   snapshot: Exclude<DaemonSnapshot, BlockingSnapshot>;
@@ -920,6 +716,7 @@ function Center({
   banner: ReactNode;
   onRelease: (worktree: WorktreeStatus) => void;
   onNeedEditor: () => void;
+  onShowOrphans: () => void;
 } & LineActs) {
   switch (snapshot.kind) {
     case "loading":
@@ -945,6 +742,7 @@ function Center({
           banner={banner}
           onRelease={onRelease}
           onNeedEditor={onNeedEditor}
+          onShowOrphans={onShowOrphans}
         />
       );
     default: {

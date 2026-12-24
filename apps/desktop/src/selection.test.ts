@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ForeignProcess } from "./protocol/ForeignProcess";
+import type { LeaseHeld } from "./protocol/LeaseHeld";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
@@ -37,6 +38,10 @@ function service(name: string, port: number): ServiceStatus {
   };
 }
 
+function lease(name: string, portName: string, port: number): LeaseHeld {
+  return { service: name, port_name: portName, port };
+}
+
 function node(pid: number, port: number): ForeignProcess {
   return { kind: "process", pid, command: "node server.js", ports: [port] };
 }
@@ -49,7 +54,7 @@ describe("the Foreign process the Doctor shows", () => {
     expect(foreignToShow(report(worktree(WEB)))).toBeNull();
   });
 
-  it("is a Foreign process that holds a port a Service of its own Worktree has, named by Worktree and pid", () => {
+  it("is, from a Daemon that reports no Lease, a process holding a Service port of its own Worktree", () => {
     const found = foreignToShow(
       report(
         worktree(WEB),
@@ -72,12 +77,45 @@ describe("the Foreign process the Doctor shows", () => {
     expect(found).toBeNull();
   });
 
-  it("is none for a Service port held by a Foreign process of another Worktree", () => {
+  it("is none, from a Daemon that reports no Lease, for a Service port held in another Worktree", () => {
     const found = foreignToShow(
       report(
         worktree(WEB, { foreign: [node(100, 24081)] }),
         worktree(FIX, { services: [service("web", 24081)] }),
       ),
+    );
+
+    expect(found).toBeNull();
+  });
+
+  it("is a Foreign process of any Worktree that holds a Lease of another", () => {
+    const found = foreignToShow(
+      report(
+        worktree(WEB, { leases: [], foreign: [node(100, 24081)] }),
+        worktree(FIX, { leases: [lease("web", "http", 24081)] }),
+      ),
+    );
+
+    expect(found).toEqual({ kind: "foreign", worktree: WEB, process: "pid:100" });
+  });
+
+  it("is a Foreign process on the Lease of a secondary Port name, which no Service row gives", () => {
+    const found = foreignToShow(
+      report(
+        worktree(FIX, {
+          services: [service("web", 24081)],
+          leases: [lease("web", "debug", 24082), lease("web", "http", 24081)],
+          foreign: [node(4812, 24082)],
+        }),
+      ),
+    );
+
+    expect(found).toEqual({ kind: "foreign", worktree: FIX, process: "pid:4812" });
+  });
+
+  it("is none for a Service port that is no Lease any more, when the Daemon reports the Leases", () => {
+    const found = foreignToShow(
+      report(worktree(FIX, { services: [service("web", 24081)], leases: [], foreign: [node(4812, 24081)] })),
     );
 
     expect(found).toBeNull();
