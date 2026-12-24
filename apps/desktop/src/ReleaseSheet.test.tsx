@@ -54,6 +54,7 @@ function scene(options: {
   foreign?: ForeignProcess[] | undefined;
   isolated?: string | undefined;
   detached?: boolean | undefined;
+  twin?: boolean | undefined;
 }): Response {
   return {
     response: "status",
@@ -103,6 +104,24 @@ function scene(options: {
           },
         ],
       },
+      ...(options.twin === true
+        ? [
+            {
+              git_common_dir: "/p/work/globex/.git",
+              worktrees: [
+                {
+                  path: "/p/work/globex/web-fix",
+                  slug: "web_fix",
+                  main: false,
+                  branch: "web-fix",
+                  listed: true,
+                  services: [],
+                  jobs: [],
+                },
+              ],
+            },
+          ]
+        : []),
     ],
     jobs_outside_repositories: [],
   };
@@ -127,6 +146,8 @@ function app(
     isolated?: string;
     /** Whether the Worktree is on a detached `HEAD`, so that it has no branch. */
     detached?: boolean;
+    /** Whether another Repository has a Worktree of the same folder name as `web-fix`. */
+    twin?: boolean;
     previewing?: () => unknown;
     releasing?: () => unknown;
   } = {},
@@ -141,6 +162,7 @@ function app(
       foreign: options.foreign,
       isolated: options.isolated,
       detached: options.detached,
+      twin: options.twin,
     }),
     needs_you: [],
     seen: [],
@@ -421,6 +443,20 @@ describe("the Worktree release sheet", () => {
       "Its ended Jobs and Services were forgotten.",
     );
     expect(calls.filter((call) => call.command === "release_worktree")).toHaveLength(1);
+  });
+
+  it("says which of 2 Worktrees of one folder name it releases, as the bars do", async () => {
+    app({ twin: true, releasing: () => emptyReport });
+    render(<App store={createDaemonStore()} />);
+    // The status lists the Worktree of `acme` first, so its entry of the sidebar is the first one.
+    const [entry] = await screen.findAllByRole("button", { name: /^web-fix/ });
+    fireEvent.click(entry!);
+    fireEvent.click(await within(screen.getByRole("main")).findByRole("button", { name: "Release…" }));
+
+    const sheet = await screen.findByRole("dialog", { name: "Release web-fix (web)?" });
+    fireEvent.click(await within(sheet).findByRole("button", { name: "Release" }));
+
+    expect(await screen.findByRole("dialog", { name: "Released web-fix (web)" })).toBeInTheDocument();
   });
 
   it("warns first when git still lists the Worktree", async () => {

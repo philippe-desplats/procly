@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { CONTEXT_CHOICE } from "./context-menu";
@@ -265,6 +265,8 @@ interface Surface {
   reach: (calls: Call[]) => Promise<() => Promise<void>>;
   /** Whether the gesture is made inside a sheet, which stays open. */
   inSheet?: boolean;
+  /** Whether the gesture can still be made once the blocking screen has taken the window. */
+  outlives?: boolean;
 }
 
 const onRow = (row: RegExp, gesture: () => Promise<void>) => async (): Promise<() => Promise<void>> => {
@@ -312,6 +314,7 @@ const surfaces: Surface[] = [
   {
     name: "Stop of the context menu of a row, shown before the outage",
     command: "stop_service",
+    outlives: true,
     reach: async (calls) => {
       await openWorktreeScreen();
       return contextMenu(calls, within(center()).getAllByRole("button", { name: /^api/ })[0]!, "Stop");
@@ -320,6 +323,7 @@ const surfaces: Surface[] = [
   {
     name: "Mark as Seen of the context menu of a row",
     command: "mark_seen",
+    outlives: true,
     reach: async (calls) => {
       await openWorktreeScreen();
       return contextMenu(calls, within(center()).getByRole("button", { name: /exit 3/ }), "Mark as Seen");
@@ -328,6 +332,7 @@ const surfaces: Surface[] = [
   {
     name: "Mark as Unseen of the context menu of a row",
     command: "mark_unseen",
+    outlives: true,
     reach: async (calls) => {
       await openWorktreeScreen();
       return contextMenu(calls, within(center()).getByRole("button", { name: /exit 4/ }), "Mark as Unseen");
@@ -336,6 +341,7 @@ const surfaces: Surface[] = [
   {
     name: "Release Worktree… of the context menu of a Worktree",
     command: "preview_release",
+    outlives: true,
     reach: async (calls) => {
       const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
       return contextMenu(calls, button(sidebar, /^web/), "Release Worktree…");
@@ -451,6 +457,7 @@ async function open(): Promise<Call[]> {
 describe("while the Daemon does not answer", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     clearMocks();
   });
 
@@ -472,6 +479,44 @@ describe("while the Daemon does not answer", () => {
     await tick(answered);
     await gesture();
     expect(sent(calls)).toContain(command);
+  });
+
+  // A context menu shown before the outage stays open over the screen that takes the whole window.
+  it.each(surfaces.filter(({ outlives }) => outlives === true))(
+    "still sends nothing from $name once the blocking screen is up",
+    async ({ command, reach }) => {
+      const calls = await open();
+      const gesture = await reach(calls);
+      calls.length = 0;
+      vi.useFakeTimers();
+      await tick(unanswered);
+      await act(async () => {
+        vi.advanceTimersByTime(31_000);
+      });
+      expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+
+      await gesture();
+
+      expect(sent(calls)).toEqual([]);
+      expect(screen.getByText(NOTHING_SENT)).toBeInTheDocument();
+
+      await tick(answered);
+      await gesture();
+      expect(sent(calls)).toContain(command);
+    },
+  );
+
+  it("says it as a warning, without the check mark of what was done", async () => {
+    await open();
+    await pickRow(/^api/);
+    await tick(unanswered);
+
+    await click(button(drawer(), "Stop api"));
+
+    const toast = screen.getByText(NOTHING_SENT);
+    expect(toast).toHaveClass("toast", "toast-warning");
+    expect(toast.querySelector('[data-glyph="warning"]')).toBeInTheDocument();
+    expect(toast.querySelector('[data-icon="check"]')).not.toBeInTheDocument();
   });
 
   it("tells the menu bar that Restart, Stop and Mark as Seen have nothing to act on", async () => {

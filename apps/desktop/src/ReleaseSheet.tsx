@@ -259,7 +259,7 @@ export function ReleaseSheet({
   path: string;
   /** The branch of the Worktree when the sheet opened, null on a detached `HEAD`, which a release keeps. */
   branch: string | null;
-  /** What the title calls the Worktree: its folder, which the title line of its screen names it by too. */
+  /** What the title calls the Worktree: its name in the bars, which tells 2 Worktrees of one folder name apart. */
   label: string;
   /** Whether git still lists the Worktree, in which case an agent may still be working in it. */
   listed: boolean;

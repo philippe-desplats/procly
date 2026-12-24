@@ -2075,6 +2075,26 @@ body {
   vertical-align: -2px;
 }
 
+/* What was asked and is not done is told as a warning, its triangle in the place of the check. */
+.toast-warning {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--tile));
+}
+
+.toast .glyph {
+  margin-right: 8px;
+  color: var(--warn);
+  vertical-align: -1px;
+}
+
+/* While a sheet is open, the toast goes to the foot of the window, centered as the sheet is: under the title bar it
+   would lie on the title of the sheet. The sheet leaves 32 px below it in the smallest window. */
+:root:has(.overlay) .toast-region {
+  top: auto;
+  bottom: 0;
+  left: 50%;
+}
+
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
 /* The empty Overview sits in the middle of what the pane leaves under the title line. */
 .center > section:has(> .overview-empty) {
@@ -2747,6 +2767,11 @@ body {
   flex: none;
   margin: 0;
   padding: 12px 16px 16px;
+}
+
+/* A Worktree named by its whole path makes a title of one long word. */
+.sheet .title {
+  overflow-wrap: anywhere;
 }
 
 /* A caution and what a sheet loses, each boxed above what it does, with its glyph beside the words. */

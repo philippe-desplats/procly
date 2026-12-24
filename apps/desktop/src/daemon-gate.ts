@@ -29,7 +29,7 @@ export function useDaemonGate(held: boolean): MaySend {
     if (!shut.current) {
       return true;
     }
-    say(NOTHING_SENT);
+    say(NOTHING_SENT, "warning");
     return false;
   }, [say]);
 }

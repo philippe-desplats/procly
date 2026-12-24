@@ -24,6 +24,11 @@ describe("the buttons of a sheet", () => {
 });
 
 describe("the release sheet", () => {
+  // 2 Worktrees told apart by their whole path make a title of one long word.
+  it("breaks a title too long for its line rather than letting it out of the sheet", () => {
+    expect(declarations(".sheet .title")).toMatch(/overflow-wrap:\s*anywhere\s*;/);
+  });
+
   // The height does not depend on what the dry run answers, so the buttons under the body stay where they are, and the
   // plan scrolls inside the body instead of pushing them out of the window.
   it("keeps its height between reading and answered, and fits the smallest window", () => {
@@ -77,5 +82,21 @@ describe("the overlay of a sheet", () => {
   it("stays under the toast, which takes no click", () => {
     expect(zIndex(".toast-region")).toBeGreaterThan(zIndex(".overlay"));
     expect(declarations(".toast-region")).toMatch(/pointer-events:\s*none\s*;/);
+  });
+
+  // Under the title bar, the toast would lie on the title of a sheet and its top right corner. jsdom lays nothing out,
+  // so the rule that sends it to the foot of the window is read from the CSS text.
+  it("sends the toast to the foot of the window, under the sheet", () => {
+    const moved = declarations(":root:has(.overlay) .toast-region");
+    expect(moved).toMatch(/top:\s*auto\s*;/);
+    expect(moved).toMatch(/bottom:\s*0\s*;/);
+    expect(moved).toMatch(/left:\s*50%\s*;/);
+  });
+
+  it("draws a warning toast in the colour of a warning, mark included", () => {
+    const toast = declarations(".toast-warning");
+    expect(toast).toMatch(/background:\s*color-mix\(in srgb, var\(--warn\) 8%, var\(--tile\)\)\s*;/);
+    expect(toast).toMatch(/border-color:\s*color-mix\(in srgb, var\(--warn\) 45%, var\(--line\)\)\s*;/);
+    expect(declarations(".toast .glyph")).toMatch(/color:\s*var\(--warn\)\s*;/);
   });
 });

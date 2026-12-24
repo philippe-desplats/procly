@@ -28,7 +28,7 @@ import { DoctorScreen, ReleaseBanner } from "./DoctorScreen";
 import { Drawer, DrawerContent, useDrawer } from "./Drawer";
 import { FactIcon } from "./FactIcon";
 import { FilterContext, keepsSelected } from "./filter";
-import { basename, worktreeNamer } from "./labels";
+import { worktreeNamer } from "./labels";
 import { chooseInWindow, menuContext, useMenuChoice, useMenuContext, useTextSelected } from "./menu";
 import { failureKey, FailuresContext, failuresOf, isSeen, sameFailure } from "./needs-you";
 import { createOrphanScanStore, useOrphanScan, type OrphanScanStore } from "./orphan-scan";
@@ -101,7 +101,9 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   // What the window draws: the last Status stays on screen while a short outage lasts.
   const { snapshot, outage } = useOutage(answer);
   // While the Daemon does not answer, what is on screen is old: no primary action is offered and no command is sent.
-  const held = outage !== null;
+  // The answer says so for as long as it lasts, past the outage too, when the blocking screen has taken the window and
+  // a context menu shown before is still open.
+  const held = answer.kind === "failure";
   const maySend = useDaemonGate(held);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -332,7 +334,8 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
     }
     setReleasing({
       path: worktree.path,
-      label: basename(worktree.path),
+      // Named as the bars name it when the sheet opens, which the release may take out of the status.
+      label: worktreeNamer(repositories)(worktree.path),
       listed: worktree.listed,
       branch: worktree.branch ?? null,
       ended: endedItems(worktree),
