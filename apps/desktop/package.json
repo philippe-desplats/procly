@@ -1,6 +1,6 @@
 {
   "name": "procly-desktop",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -44,6 +44,7 @@
   },
   "overrides": {
     "basic-ftp": "^6.2.6",
+    "parse5": "^8.1.1",
     "serialize-javascript": "^7.1.4"
   },
   "packageManager": "bun@1.4.3"
