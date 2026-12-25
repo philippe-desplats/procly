@@ -1525,6 +1525,176 @@ fn a_job_of_procly_on_the_lease_of_a_pinned_branch_is_a_problem() {
 }
 
 #[test]
+fn a_job_of_procly_on_a_leased_port_is_named_and_the_prompt_follows() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let server = format!("{} --port {port}", test_server().display());
+    let run = setup.run(&develop, &["run", &server]);
+    assert_success(&run);
+    let (job, _) = common::started(&run);
+    eventually("the Job to listen", || listens(port));
+
+    let document = problems(&setup.doctor());
+
+    let message = message(&document, "leased_ports");
+    assert!(message.starts_with(&develop_lease_held(port)), "{message}");
+    let named = format!(" procly-test-server, which job {job} of {} runs", develop.display());
+    assert!(message.ends_with(&named), "{message}");
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(!prompt.contains("Procly did not start"), "{prompt}");
+    assert!(
+        prompt.contains(&format!("which job {job} of {} runs", develop.display())),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&format!("- procly logs {job}\n")), "{prompt}");
+}
+
+#[test]
+fn a_job_whose_listener_runs_in_a_process_group_of_its_own_is_named_through_its_session() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    setup.declare_web(port);
+    assert_success(&setup.run(&setup.main_worktree, &["env", "web"]));
+    // `set -m` gives the server a process group of its own, in the session of the Job.
+    let server = format!("set -m; {} --port {port} & wait", test_server().display());
+    let run = setup.run(&setup.main_worktree, &["run", &server]);
+    assert_success(&run);
+    let (job, _) = common::started(&run);
+    eventually("the Job to listen", || listens(port));
+
+    let document = problems(&setup.doctor());
+
+    let message = message(&document, "leased_ports");
+    let named = format!(", which job {job} of {} runs", setup.main_worktree.display());
+    assert!(message.ends_with(&named), "{message}");
+}
+
+#[test]
+fn a_service_of_procly_on_a_leased_port_is_named_with_its_worktree_and_stopped_with_down() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n\
+             [services.squatter]\nrun = '{server} --port {port}'\n",
+            server = test_server().display()
+        ),
+    );
+    assert_success(&setup.run(&setup.main_worktree, &["env", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["up", "squatter"]));
+    assert!(listens(port));
+
+    let document = problems(&setup.doctor());
+
+    let main = setup.main_worktree.display();
+    let message = message(&document, "leased_ports");
+    assert!(
+        message.ends_with(&format!(" procly-test-server, which service squatter of {main} runs")),
+        "{message}"
+    );
+    let down = format!("cd {main} && procly down squatter");
+    assert_eq!(check(&document, "leased_ports")["fix"], json!(down));
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(!prompt.contains("Procly did not start"), "{prompt}");
+    assert!(prompt.contains(&format!("- {down}\n")), "{prompt}");
+}
+
+#[test]
+fn a_group_of_procly_on_a_leased_port_is_named_by_the_name_of_the_group() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n\
+             [services.api]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {api} }}\n\
+             [services.dev]\ncovers = ['api']\nrun = '{server} --port $PORT_API_HTTP --also {port}'\n",
+            server = test_server().display(),
+            api = free_port()
+        ),
+    );
+    assert_success(&setup.run(&setup.main_worktree, &["env", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["up", "dev"]));
+    eventually("the Group to listen", || listens(port));
+
+    let document = problems(&setup.doctor());
+
+    let main = setup.main_worktree.display();
+    let message = message(&document, "leased_ports");
+    assert!(
+        message.ends_with(&format!(" procly-test-server, which service dev of {main} runs")),
+        "{message}"
+    );
+}
+
+/// A second Repository next to the Main worktree whose Pinned branch `develop` holds a Lease, removed since with its
+/// Worktrees. Returns its root and the port.
+fn removed_repository(setup: &Setup, branch: &str) -> (PathBuf, u16) {
+    setup.procly.narrow_range();
+    let gone = git_repository(setup.procly.scratch(), "gone");
+    let worktree = gone.with_file_name("gone-worktree");
+    git(
+        &gone,
+        &["worktree", "add", "--quiet", "-b", branch, &worktree.to_string_lossy()],
+    );
+    write(
+        &worktree,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = 'exec true'\nports = {{ http = {} }}\n[pinned.develop]\n",
+            free_port()
+        ),
+    );
+    let port = printed_lease(setup, &worktree, "PORT_HTTP");
+    let gone = gone.canonicalize().expect("canonicalize the Repository");
+    std::fs::remove_dir_all(&worktree).expect("remove the Worktree");
+    std::fs::remove_dir_all(&gone).expect("remove the Repository");
+    (gone, port)
+}
+
+#[test]
+fn the_lease_of_a_pinned_branch_of_a_removed_repository_is_named_with_the_repository() {
+    let setup = Setup::healthy();
+    let (gone, port) = removed_repository(&setup, "develop");
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(
+        message(&document, "leased_ports"),
+        format!(
+            "lease web.http port {port} of the Pinned branch develop of the removed Repository {} is held by process \
+             {} procly-test-server, which Procly did not start",
+            gone.display(),
+            server.0.id()
+        )
+    );
+}
+
+#[test]
+fn the_lease_of_a_worktree_of_a_removed_repository_is_named_with_the_repository() {
+    let setup = Setup::healthy();
+    let (gone, port) = removed_repository(&setup, "feature");
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(
+        message(&document, "leased_ports"),
+        format!(
+            "lease web.http port {port} of {} of the removed Repository {} is held by process {} procly-test-server, \
+             which Procly did not start",
+            gone.with_file_name("gone-worktree").display(),
+            gone.display(),
+            server.0.id()
+        )
+    );
+}
+
+#[test]
 fn another_service_listening_on_the_lease_of_a_pinned_branch_is_a_problem() {
     let setup = Setup::healthy();
     let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
@@ -1543,11 +1713,10 @@ fn another_service_listening_on_the_lease_of_a_pinned_branch_is_a_problem() {
     let document = problems(&setup.doctor());
 
     assert_eq!(status(&document, "leased_ports"), "failed");
-    assert!(
-        message(&document, "leased_ports").starts_with(&develop_lease_held(port)),
-        "{}",
-        message(&document, "leased_ports")
-    );
+    let message = message(&document, "leased_ports");
+    assert!(message.starts_with(&develop_lease_held(port)), "{message}");
+    let named = format!(", which service squatter of {} runs", develop.display());
+    assert!(message.ends_with(&named), "{message}");
 }
 
 #[test]

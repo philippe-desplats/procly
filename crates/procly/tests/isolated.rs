@@ -721,6 +721,125 @@ fn docker_doctor_fails_when_the_container_of_another_service_holds_the_lease_of_
     );
 }
 
+#[test]
+fn docker_doctor_names_the_shared_container_that_holds_the_lease_of_a_stopped_service() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let leased = free_port();
+    let shared = format!(
+        "{}[services.web]\nrun = 'exec true'\nports = {{ http = {leased} }}\n",
+        config(fixture.port).replacen("isolation = \"isolated\"\n", "", 1)
+    );
+    std::fs::write(fixture.main.join("procly.toml"), shared).expect("write the config");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["env", "web"]));
+    // The compose service `db` publishes the port Leased to `web` too.
+    let published = format!("      - \"{leased}:81\"\n    volumes:\n      - data:/data\n");
+    let compose =
+        compose_file(&fixture.main_project.name, "").replacen("    volumes:\n      - data:/data\n", &published, 1);
+    std::fs::write(fixture.main.join("compose.yaml"), compose).expect("write the compose file");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    common::wait_until_host_port_answers(leased);
+
+    let doctor = fixture.procly.procly_in(&fixture.main, &["doctor", "--json"]);
+
+    let leased_ports = leased_ports_check(&doctor);
+    let message = leased_ports["message"].as_str().expect("a message is a string");
+    let main = fixture.main.canonicalize().expect("canonicalize");
+    let named = format!(", which service db shared by the Worktrees of {} runs", main.display());
+    assert!(message.ends_with(&named), "{message}");
+}
+
+#[test]
+fn docker_doctor_fails_when_the_container_of_another_worktree_holds_the_lease_of_a_pinned_branch() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let pinned = format!("{}[pinned.app-feature]\n", config(fixture.port));
+    std::fs::write(fixture.other.join("procly.toml"), pinned).expect("write the config");
+    let env = stdout(&fixture.procly.procly_in(&fixture.other, &["env", "db"]));
+    let leased = exported(&env, "DB_PORT");
+    // A third Worktree, never on the branch, whose compose file publishes that port on top of its own Lease.
+    let third = git_worktree_add(&fixture.main, "app-third");
+    let third_project = Project {
+        name: format!("{}-app_third", fixture.main_project.name),
+        dir: third.clone(),
+    };
+    let published = format!("      - \"{leased}:81\"\n    volumes:\n      - data:/data\n");
+    let compose =
+        compose_file(&fixture.main_project.name, "").replacen("    volumes:\n      - data:/data\n", &published, 1);
+    std::fs::write(third.join("compose.yaml"), compose).expect("write the compose file");
+    assert_success(&fixture.procly.procly_in(&third, &["up", "db"]));
+    assert!(third_project.is_running());
+    common::wait_until_host_port_answers(leased);
+
+    let doctor = fixture.procly.procly_in(&fixture.other, &["doctor", "--json"]);
+
+    let leased_ports = leased_ports_check(&doctor);
+    assert_eq!(leased_ports["status"], "failed", "{leased_ports}");
+    let message = leased_ports["message"].as_str().expect("a message is a string");
+    assert!(
+        message.starts_with(&format!(
+            "lease db.db port {leased} of the Pinned branch app-feature is held by container "
+        )),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&format!(
+            ", which service db of {} runs",
+            third.canonicalize().expect("canonicalize").display()
+        )),
+        "{message}"
+    );
+    let down = format!(
+        "cd {} && procly down db",
+        third.canonicalize().expect("canonicalize").display()
+    );
+    assert!(
+        leased_ports["fix"].as_str().expect("a fix is a string").contains(&down),
+        "{leased_ports}"
+    );
+}
+
+#[test]
+fn docker_up_of_a_container_left_running_on_a_switched_worktree_reports_the_port_it_publishes() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let pinned = format!("{}[pinned.develop]\n", config(fixture.port));
+    std::fs::write(fixture.other.join("procly.toml"), pinned).expect("write the config");
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    let started_on = printed_port(&up);
+    git(&fixture.other, &["switch", "--quiet", "--create", "develop"]);
+    let env = stdout(&fixture.procly.procly_in(&fixture.other, &["env", "db"]));
+    assert_ne!(
+        exported(&env, "DB_PORT"),
+        started_on,
+        "the Worktree now reads the Lease of the branch"
+    );
+
+    let again = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+
+    assert_success(&again);
+    assert_eq!(stdout(&again), format!("db reused db port {started_on}\n"));
+}
+
+/// The port `env` exports under `variable`.
+fn exported(env: &str, variable: &str) -> u16 {
+    env.lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("export {variable}='"))?
+                .strip_suffix('\'')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no {variable} in {env}"))
+}
+
 /// The `leased_ports` check of the document `doctor --json` printed.
 fn leased_ports_check(doctor: &std::process::Output) -> serde_json::Value {
     let document = json_document(doctor);

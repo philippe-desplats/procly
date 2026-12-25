@@ -9,17 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::compose::{ComposeError, ComposeKey, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
+use super::doctor::held_by;
 use super::environment::{self, DeclaredService, Leasing};
 use super::health::HealthCheck;
 use super::held::Admission;
 use super::lease::{Scope as LeaseScope, WaitBudget};
 use super::mismatch::Expectation;
 use super::portless::{self, Wanted};
+use super::runner::Runner;
 use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start};
 use super::{Registry, blocking, expected, foreign, message, read_config, requester, starting, topology_of};
 use crate::config::{Config, IsolationMode, ServiceConfig, ServiceKind};
 use crate::driver::{self, Driver};
-use crate::protocol::{CoveredService, ErrorKind, Response, ServiceEnd, StartOutcome, UpService};
+use crate::protocol::{CoveredService, ErrorKind, Occupant, Response, ServiceEnd, StartOutcome, UpService};
 use crate::topology::{self, Topology};
 use crate::{guard, ports, status};
 
@@ -268,12 +270,14 @@ pub(super) async fn reach(
                 }
             };
         if let Err((end, output)) = health {
+            let warnings = holder_warnings(registry, scope, supervised.as_deref(), env).await;
             return Response::Unhealthy {
                 service: current.clone(),
                 outcome,
                 end,
                 output,
                 needed_by: name.as_ref().filter(|target| *target != current).cloned(),
+                warnings,
             };
         }
         // Reading a Lease grants it when it is gone, which a Restart must not do once its Worktree was released.
@@ -284,23 +288,13 @@ pub(super) async fn reach(
             },
             None => None,
         };
-        let reach = {
-            let (registry, scope, current) = (Arc::clone(registry), scope.clone(), current.clone());
-            // Reading the Leases and the Driver is blocking.
-            blocking(START_FAILED, move || {
-                let leased = service_leases(&registry, &scope, &current)?;
-                Ok((leased, covered_leases(&registry, &scope, &current)?))
-            })
-            .await
-        };
-        let (leased, covered) = match reach {
+        let found_running = (outcome == StartOutcome::Reused).then(|| match &supervised {
+            Some(service) => FoundRunning::Process(service.lease_ports().to_vec()),
+            None => FoundRunning::Container(scope.compose_key(current)),
+        });
+        let (leased, covered) = match read_reach(registry, scope, current, found_running, port).await {
             Ok(reach) => reach,
             Err(message) => return Response::Error { message, kind: None },
-        };
-        // The Lease probed is the one of the running Service, not the one its declaration read now would probe.
-        let leased = Leased {
-            health_port: port,
-            ..leased
         };
         let mut warnings = Vec::new();
         if scope.config.settings.portless && !portless_warned {
@@ -350,6 +344,73 @@ pub(super) async fn reach(
             kind: None,
         },
     }
+}
+
+/// Where a Service found running takes the ports it runs on from.
+enum FoundRunning {
+    /// The Leases the Service, or the Group covering it, was started on.
+    Process(Vec<u16>),
+    /// What its container publishes, which Docker tells.
+    Container(ComposeKey),
+}
+
+/// The reach of the Service `name`, and of each Service it covers when it is a Group, for the answer of `up`. A Service
+/// found running is reached on the ports it runs on, whatever the Leases its Worktree reads now. `probed` is the port
+/// its health check probes.
+async fn read_reach(
+    registry: &Arc<Registry>,
+    scope: &Scope,
+    name: &str,
+    found_running: Option<FoundRunning>,
+    probed: Option<u16>,
+) -> Result<(Leased, Vec<(String, Leased)>), String> {
+    let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
+    // Reading the Leases and the Driver, and asking Docker, is blocking.
+    let (leased, covered) = blocking(START_FAILED, move || {
+        let started_on = match found_running {
+            Some(FoundRunning::Process(ports)) => Some(ports),
+            Some(FoundRunning::Container(key)) => registry.composes.published_ports(&key),
+            None => None,
+        };
+        let read = |name: &str| {
+            let leased = match &started_on {
+                Some(ports) => leases_started_on(&registry, &scope, name, ports),
+                None => service_leases(&registry, &scope, name),
+            }?;
+            Ok(leased.without_foreign_urls(scope.declared(name)?))
+        };
+        let leased = read(&name)?;
+        Ok((leased, covered_reaches(&name, scope.declared(&name)?, read)?))
+    })
+    .await?;
+    // The Lease probed is the one of the running Service, not the one its declaration read now would probe. For a
+    // covered Service that Lease was worked out from the declaration, so it gives way when the Service was not started
+    // on it.
+    let health_port = match probed {
+        Some(probed) if leased.ports.values().all(|&lease| lease != probed) => leased.health_port,
+        probed => probed,
+    };
+    Ok((Leased { health_port, ..leased }, covered))
+}
+
+/// What holds a port of a Lease of `supervised`, a Service that did not become healthy, as `up` warns of it. Its tree
+/// is gone, so what answers there is something else. Nothing for a Compose service, whose ports are checked before its
+/// container starts.
+async fn holder_warnings(
+    registry: &Arc<Registry>,
+    scope: &Scope,
+    supervised: Option<&Service>,
+    env: &[(String, String)],
+) -> Vec<String> {
+    let Some(supervised) = supervised else {
+        return Vec::new();
+    };
+    let (registry, scope) = (Arc::clone(registry), scope.clone());
+    let (ports, env) = (supervised.lease_ports().to_vec(), env.to_owned());
+    // Asking Docker and `lsof` what holds a port is blocking.
+    blocking(START_FAILED, move || Ok(held_ports(&registry, &scope, &ports, &env)))
+        .await
+        .unwrap_or_default()
 }
 
 /// Each Service of `covered` the Group `group` covers, reached through the Group with its `outcome`, as `up` of that
@@ -404,6 +465,42 @@ impl Running {
             Self::Compose { outcome, port, health } => (outcome, None, port, health, None),
         }
     }
+}
+
+/// What holds each of the `ports` of the Leases of the Service `name`, one line each, with the command that stops or
+/// finds it. A Lease declared `foreign` is left out, a process Procly does not start is expected there. Docker runs in
+/// `env`, the environment of the `up`. Blocking.
+fn held_ports(registry: &Registry, scope: &Scope, ports: &[u16], env: &[(String, String)]) -> Vec<String> {
+    ports
+        .iter()
+        .filter(|&&port| !is_foreign_lease(registry, scope, port))
+        .filter_map(|&port| {
+            let (occupant, stop) = foreign::occupant(port, Some(env))?;
+            let runner = Runner::of(registry, &occupant);
+            let held = format!(
+                "port {port} of its Lease is held by {}",
+                held_by(&occupant, runner.as_ref())
+            );
+            Some(match (runner.as_ref().and_then(Runner::stop).or(stop), occupant) {
+                (Some(stop), _) => format!("{held}, stop it with `{stop}`"),
+                (None, Occupant::Unknown { find, .. }) => format!("{held}, find it with `{find}`"),
+                (None, _) => held,
+            })
+        })
+        .collect()
+}
+
+/// Whether `port` is the Lease of a Port name declared `foreign` in the configuration of `scope`.
+fn is_foreign_lease(registry: &Registry, scope: &Scope, port: u16) -> bool {
+    let Ok(Some(key)) = registry.leases.bound_to(&scope.topology.git_common_dir, port) else {
+        return false;
+    };
+    scope
+        .config
+        .services
+        .get(&key.service)
+        .and_then(|declared| declared.ports.get(&key.port_name))
+        .is_some_and(|declared| declared.foreign)
 }
 
 /// What `up` says of a Service found running that the Daemon kept without being able to list the processes to tell
@@ -1142,6 +1239,13 @@ impl Leased {
         }
     }
 
+    /// The reach without the URL of a Lease declared `foreign`, which the Service does not listen on.
+    fn without_foreign_urls(mut self, declared: &ServiceConfig) -> Self {
+        self.urls
+            .retain(|port_name, _| !declared.ports.get(port_name).is_some_and(|port| port.foreign));
+        self
+    }
+
     /// The URL of the Lease the health check probes, if its scheme is known.
     fn probed_url(&self) -> Option<String> {
         self.health_port
@@ -1201,10 +1305,24 @@ fn service_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Res
     })
 }
 
-/// Each Service the Group `name` covers with its reach, by [`service_leases`]. Empty for any other Service.
-fn covered_leases(registry: &Registry, scope: &Scope, name: &str) -> anyhow::Result<Vec<(String, Leased)>> {
-    covered_reaches(name, scope.declared(name)?, |covered| {
-        service_leases(registry, scope, covered)
+/// The reach of the Service `name` while it runs on `started_on`, the ports of the Leases it was started on. The Leases
+/// its Worktree reads now may be others, as once it was switched to a Pinned branch, or more, as for a Port name
+/// declared since, and the Service listens on none of them. A Group has no Leases of its own.
+fn leases_started_on(registry: &Registry, scope: &Scope, name: &str, started_on: &[u16]) -> anyhow::Result<Leased> {
+    let declared = scope.declared(name)?;
+    own_reach(name, declared, || {
+        let mut ports = BTreeMap::new();
+        for &port in started_on {
+            if let Some(key) = registry.leases.bound_to(&scope.topology.git_common_dir, port)?
+                && key.service == name
+            {
+                ports.insert(key.port_name, port);
+            }
+        }
+        let health_port = declared
+            .health_port_name(name)?
+            .and_then(|port_name| ports.get(port_name).copied());
+        Leased::of(name, declared, &scope.topology, health_port, ports)
     })
 }
 
