@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io;
+use std::marker::PhantomData;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -28,6 +29,9 @@ thread_local! {
 /// While it lives, the `git` calls of this thread may run for [`LOOKUP_TIMEOUT`] only, see [`others_waiting`].
 pub(crate) struct OthersWaiting {
     before: Duration,
+    /// Makes the guard `!Send`: it restores the limit of the thread it is dropped on, which must be the one that made
+    /// it.
+    _same_thread: PhantomData<*const ()>,
 }
 
 /// For the part of a status during which a `git` that hangs would hold up what is told of other Repositories. It holds
@@ -35,6 +39,7 @@ pub(crate) struct OthersWaiting {
 pub(crate) fn others_waiting() -> OthersWaiting {
     OthersWaiting {
         before: TIMEOUT.replace(LOOKUP_TIMEOUT),
+        _same_thread: PhantomData,
     }
 }
 
@@ -420,6 +425,17 @@ mod tests {
         // A thread of the blocking pool goes on to serve other requests after a status.
         assert_eq!(TIMEOUT.get(), Duration::from_secs(30));
     }
+
+    /// Does not compile once [`OthersWaiting`] is `Send`: 2 implementations then give `item`, and the call below no
+    /// longer says which. Held across an `.await`, the guard would restore the limit on another thread.
+    const _: () = {
+        trait NotSend<Marker> {
+            fn item() {}
+        }
+        impl<T: ?Sized> NotSend<()> for T {}
+        impl<T: ?Sized + Send> NotSend<u8> for T {}
+        let _ = <OthersWaiting as NotSend<_>>::item;
+    };
 
     #[test]
     fn the_worktree_list_keeps_every_entry_in_order_with_its_flags() {

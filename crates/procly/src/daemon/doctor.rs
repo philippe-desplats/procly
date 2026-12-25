@@ -276,6 +276,9 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             .map(|(listener, _)| listener.pid)
             .collect()
     }));
+    let containers = registry.composes.isolated();
+    // Left empty when the records cannot be read, which another check reports.
+    let records = registry.isolated.all().unwrap_or_default();
     for (lease, port) in leases {
         // A Service keeps the Leases it was started on until it stops, also once its Worktree has left their Pinned
         // branch.
@@ -289,12 +292,7 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
         else {
             continue;
         };
-        if left_on_its_isolated_container(
-            &lease,
-            &occupant,
-            &registry.composes.isolated(),
-            &registry.isolated.all().unwrap_or_default(),
-        ) {
+        if left_on_its_isolated_container(&lease, &occupant, &containers, &records) {
             continue;
         }
         let runner = Runner::of(registry, &occupant);

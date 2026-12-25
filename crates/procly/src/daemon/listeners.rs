@@ -10,7 +10,7 @@ use std::io::{self, Read as _};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -23,6 +23,8 @@ const LSOF: [&str; 3] = ["lsof", "/usr/sbin/lsof", "/usr/bin/lsof"];
 pub(crate) const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a running lookup is checked for its end.
 const LOOKUP_POLL: Duration = Duration::from_millis(10);
+/// How long the end of a killed lookup is waited for before the caller goes on without it.
+const REAP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The TCP ports the members of the process groups `groups` listen on, sorted, read with `lsof`. `None` when `lsof`
 /// cannot run, the caller then cannot tell. Nothing listens in no group: an empty set lists no port.
@@ -270,8 +272,9 @@ pub(super) fn bounded_output(command: &mut Command) -> io::Result<Option<Output>
 }
 
 /// Runs `command` and returns what it printed on stdout, `Ok(None)` when it ran past `timeout` and was killed, or when
-/// another process still held its pipes by then, and the error when it could not start. Its stderr is the caller's to
-/// redirect, and is returned when the caller pipes it. Blocking.
+/// another process still held its pipes by then, and the error when it could not start. It returns at most
+/// [`REAP_TIMEOUT`] past `timeout`, also when the command does not end once killed, see [`stop`]. Its stderr is the
+/// caller's to redirect, and is returned when the caller pipes it. Blocking.
 pub(crate) fn bounded_output_within(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped above");
@@ -280,23 +283,63 @@ pub(crate) fn bounded_output_within(command: &mut Command, timeout: Duration) ->
         Some(File::from(OwnedFd::from(stdout))),
         stderr.map(|stderr| File::from(OwnedFd::from(stderr))),
     ];
+    Ok(output_within(child, pipes, timeout))
+}
+
+/// What waiting for the process of a lookup needs of it: a [`Child`], or in a test one that never ends.
+trait Process: Send + 'static {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+    fn kill(&mut self) -> io::Result<()>;
+    fn wait(&mut self) -> io::Result<ExitStatus>;
+}
+
+impl Process for Child {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        Child::wait(self)
+    }
+}
+
+/// What `child` printed on `pipes` with its status, `None` when it has not ended within `timeout` and was killed.
+fn output_within(mut child: impl Process, pipes: [Option<File>; 2], timeout: Duration) -> Option<Output> {
     let deadline = Instant::now() + timeout;
     // Read before its end is waited for, so that a command printing more than the pipe holds never blocks.
     if let Some([stdout, stderr]) = read_until(pipes, deadline) {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    return Ok(Some(Output { status, stdout, stderr }));
+                    return Some(Output { status, stdout, stderr });
                 }
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOKUP_POLL),
                 _ => break,
             }
         }
     }
-    // Started here, so it is ours to kill.
+    stop(child);
+    None
+}
+
+/// Kills `child`, started here, and reaps it, returning after [`REAP_TIMEOUT`] even when it has not ended: a process in
+/// an uninterruptible system call, as on a file system that hangs, takes the kill only once the call returns. A thread
+/// of its own then waits for that end, so that no zombie is left.
+fn stop(mut child: impl Process) {
     let _ = child.kill();
-    let _ = child.wait();
-    Ok(None)
+    let deadline = Instant::now() + REAP_TIMEOUT;
+    while let Ok(None) = child.try_wait() {
+        if Instant::now() >= deadline {
+            // With no thread to be had, the process is left unreaped rather than waited for here.
+            let _ = std::thread::Builder::new().spawn(move || child.wait());
+            return;
+        }
+        std::thread::sleep(LOOKUP_POLL);
+    }
 }
 
 /// What each of `pipes` carries until its end, nothing for a pipe not given, `None` when an end has not come by
@@ -385,7 +428,13 @@ fn ports(output: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// How long a test waits for what has to happen, far beyond what a loaded machine needs.
+    const PATIENCE: Duration = Duration::from_secs(30);
 
     #[test]
     fn a_command_that_leaves_a_child_holding_its_stdout_counts_as_one_that_ran_past_its_bound() {
@@ -439,6 +488,66 @@ mod tests {
             Err(nix::errno::Errno::ESRCH),
             "the command still runs, or was never reaped"
         );
+    }
+
+    /// A process that no signal ends until the test lets it go, as a `git` in an uninterruptible system call on a
+    /// file system that hangs.
+    struct Stuck {
+        killed: mpsc::Sender<()>,
+        released: mpsc::Receiver<()>,
+        reaped: mpsc::Sender<()>,
+    }
+
+    impl Process for Stuck {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Ok(None)
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            let _ = self.killed.send(());
+            Ok(())
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            let _ = self.released.recv();
+            let _ = self.reaped.send(());
+            Ok(ExitStatus::from_raw(9))
+        }
+    }
+
+    #[test]
+    fn a_command_that_the_kill_does_not_end_is_given_up_at_its_bound_and_reaped_once_it_ends() {
+        stuck_process_is_given_up([None, None]);
+    }
+
+    #[test]
+    fn a_command_that_the_kill_does_not_end_is_given_up_also_while_it_holds_its_stdout() {
+        let (read, write) = io::pipe().expect("a pipe");
+        stuck_process_is_given_up([Some(File::from(OwnedFd::from(read))), None]);
+        drop(write);
+    }
+
+    /// Checks that the lookup of a [`Stuck`] process holding `pipes` returns although it has not ended, that the
+    /// process was killed, and that it is reaped once it ends.
+    fn stuck_process_is_given_up(pipes: [Option<File>; 2]) {
+        let (killed, kill) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (reaped, reap) = mpsc::channel();
+        let stuck = Stuck {
+            killed,
+            released,
+            reaped,
+        };
+        let (returned, output) = mpsc::channel();
+
+        std::thread::spawn(move || returned.send(output_within(stuck, pipes, Duration::from_millis(100))));
+
+        let output = output.recv_timeout(PATIENCE).expect("the lookup gives up on its own");
+        assert!(output.is_none(), "{output:?}");
+        assert_eq!(kill.try_recv(), Ok(()), "the process was not killed");
+        assert_eq!(reap.try_recv(), Err(mpsc::TryRecvError::Empty));
+        release.send(()).expect("something still waits for the process");
+        reap.recv_timeout(PATIENCE).expect("the process is reaped");
     }
 
     #[test]
