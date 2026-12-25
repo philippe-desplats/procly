@@ -295,10 +295,10 @@ fn job_dir(cwd: &Path, worktree: &Path) -> String {
     }
 }
 
-/// What the last Daemon stop ended in the Worktree, with the command that starts its Services again and the one that
+/// What a Daemon stop ended in the Worktree, with the command that starts its Services again and the one that
 /// forgets the list.
 fn ended_section(text: &mut String, ended: &EndedByDaemonStop, worktree: &Path) {
-    text.push_str("    Ended by the last Daemon stop\n");
+    text.push_str("    Ended by a Daemon stop\n");
     for service in &ended.services {
         let _ = writeln!(text, "      service {}", printable::line(service));
     }
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(
             text.lines().map(str::trim_start).collect::<Vec<_>>(),
             [
-                "Ended by the last Daemon stop",
+                "Ended by a Daemon stop",
                 "service we b",
                 "job ea79fa81 interrupted in pa th: make   worktree fake",
                 "start again with (cd '/src/a pp' && procly up web)",

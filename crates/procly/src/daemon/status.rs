@@ -12,7 +12,7 @@ use crate::protocol::{
 use crate::topology::{self, Topology, Worktree};
 
 /// The Worktree holding `cwd`, or with `all` every Worktree of every Repository the Daemon ran a Service or a Job
-/// in, or whose Services and Jobs the last Daemon stop ended, plus the Repository holding `cwd`. Outside any Repository,
+/// in, or whose Services and Jobs a Daemon stop ended, plus the Repository holding `cwd`. Outside any Repository,
 /// the Jobs started in `cwd` stand in for the Worktree. Each Worktree also lists its Foreign processes, which every
 /// process group and container Procly runs is not, without the ones its configuration expects, see
 /// [`expected::is_expected`]. A Service is `restartable` when an environment is `held` for it. Each Worktree git lists

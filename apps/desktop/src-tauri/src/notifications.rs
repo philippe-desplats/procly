@@ -148,7 +148,7 @@ fn banner_of(item: &NeedsYou, report: &StatusReport) -> Option<Banner> {
                 .map_or_else(|| "Outside any Worktree".to_owned(), |path| label_of(report, path)),
             place: Some(item.place()),
         }),
-        NeedsYou::DaemonStop { .. } | NeedsYou::Foreign { .. } => None,
+        NeedsYou::EndedByDaemonStop { .. } | NeedsYou::Foreign { .. } => None,
     }
 }
 

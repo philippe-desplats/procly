@@ -20,6 +20,24 @@ use crate::topology::{Topology, Worktree};
 /// The version of the format of the document, bumped when a field changes meaning or disappears.
 const DOCUMENT_VERSION: u32 = 1;
 
+/// A Service that runs, as much as the list needs to know of it.
+#[derive(Debug, Clone)]
+pub(crate) struct ServiceRun {
+    pub(crate) name: String,
+    /// The Services it covers, none unless it is a Group.
+    pub(crate) covers: Vec<String>,
+}
+
+impl ServiceRun {
+    /// The Service `name`, which covers none.
+    pub(super) fn alone(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            covers: Vec::new(),
+        }
+    }
+}
+
 /// What the Daemon stops ended in one Worktree and nothing took off the list since.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EndedRecord {
@@ -37,20 +55,21 @@ impl EndedRecord {
         self.services.is_empty() && self.jobs.is_empty()
     }
 
-    /// Takes `service`, which covers `covers`, off the list with the Services it covers, since it runs, and the Groups
-    /// that cover it, since none of them can start over it. The other Services such a Group covered ended with it, so
-    /// they take its place, apart from the ones that `runs` says run again.
-    fn clear(&mut self, service: &str, covers: &[String], runs: impl Fn(&str) -> bool) {
+    /// Takes `run` off the list with the Services it covers, since it runs, and the Groups that cover it, since none of
+    /// them can start over it. The other Services such a Group covered ended with it, so they take its place, apart from
+    /// the ones that `runs` says run again.
+    fn clear(&mut self, run: &ServiceRun, runs: impl Fn(&str) -> bool) {
+        let ServiceRun { name, covers } = run;
         let mut ended_with_their_group = Vec::new();
         self.services.retain(|listed, listed_covers| {
-            let gone = listed == service || listed_covers.iter().any(|covered| covered == service);
+            let gone = listed == name || listed_covers.contains(name);
             if gone {
                 ended_with_their_group.append(listed_covers);
             }
             !gone && !covers.contains(listed)
         });
         for covered in ended_with_their_group {
-            if covered != service && !covers.contains(&covered) && !runs(&covered) {
+            if covered != *name && !covers.contains(&covered) && !runs(&covered) {
                 self.services.entry(covered).or_default();
             }
         }
@@ -127,19 +146,18 @@ impl EndedRecords {
         }
     }
 
-    /// Adds what the stop of this Daemon is about to end to what is still listed, each Service with the ones it covers
-    /// and in place of the listed ones [`EndedRecord::clear`] names, then drops the Worktrees whose directory is gone,
-    /// which nothing else would ever take off the list. A record that cannot be written costs the list and never the
-    /// stop. Blocking.
-    pub(super) fn record(&self, services: Vec<(Topology, String, Vec<String>)>, jobs: Vec<(Topology, InterruptedJob)>) {
+    /// Adds what the stop of this Daemon is about to end to what is still listed, each Service in place of the listed
+    /// ones [`EndedRecord::clear`] names, then drops the Worktrees whose directory is gone, which nothing else would
+    /// ever take off the list. A record that cannot be written costs the list and never the stop. Blocking.
+    pub(super) fn record(&self, services: Vec<(Topology, ServiceRun)>, jobs: Vec<(Topology, InterruptedJob)>) {
         let mut state = self.state();
         state.stopping = true;
         let recorded = self.change(&mut state, |table| {
-            for (topology, service, covers) in services {
+            for (topology, run) in services {
                 let record = entry(table, topology);
                 // Another Service that runs is recorded too, in its own turn.
-                record.clear(&service, &covers, |_| false);
-                record.services.insert(service, covers);
+                record.clear(&run, |_| false);
+                record.services.insert(run.name, run.covers);
             }
             for (topology, job) in jobs {
                 entry(table, topology).jobs.push(job);
@@ -151,17 +169,16 @@ impl EndedRecords {
         }
     }
 
-    /// Takes off the list of `worktree` what [`EndedRecord::clear`] names for `service`, which runs again and covers
-    /// `covers`. `runs` tells whether another Service of the Worktree runs. A record that cannot be written costs the
-    /// start nothing. Blocking.
-    pub(super) fn started(&self, worktree: &Path, service: &str, covers: &[String], runs: impl Fn(&str) -> bool) {
+    /// Takes off the list of `worktree` what [`EndedRecord::clear`] names for `run`, which runs again. `runs` tells
+    /// whether another Service of the Worktree runs. A record that cannot be written costs the start nothing. Blocking.
+    pub(super) fn started(&self, worktree: &Path, run: &ServiceRun, runs: impl Fn(&str) -> bool) {
         let mut state = self.state();
         if state.stopping {
             return;
         }
         let cleared = self.change(&mut state, |table| {
             if let Some(record) = table.get_mut(worktree) {
-                record.clear(service, covers, runs);
+                record.clear(run, runs);
                 if record.is_empty() {
                     table.remove(worktree);
                 }
@@ -220,7 +237,7 @@ impl EndedRecords {
         if !lines.is_empty() {
             lines.insert(
                 0,
-                "The last Daemon stop ended the Services below, and nothing started them again. This is no problem to \
+                "A Daemon stop ended the Services below, and nothing started them again. This is no problem to \
                  fix: start again only the ones your own work needs, each with the command after it, and tell the \
                  developer about the others."
                     .to_owned(),
@@ -299,8 +316,8 @@ mod tests {
     }
 
     /// The Service `name` of `worktree`, no Group, as a stop records it.
-    fn ending(worktree: &Path, name: &str) -> (Topology, String, Vec<String>) {
-        (topology(worktree), name.to_owned(), Vec::new())
+    fn ending(worktree: &Path, name: &str) -> (Topology, ServiceRun) {
+        (topology(worktree), ServiceRun::alone(name))
     }
 
     fn services(records: &EndedRecords) -> Vec<String> {
@@ -317,36 +334,40 @@ mod tests {
         let records = EndedRecords::new(dir.path().join("ended.json"));
         records.record(vec![ending(dir.path(), "web")], Vec::new());
 
-        records.started(dir.path(), "web", &[], |_| false);
+        records.started(dir.path(), &ServiceRun::alone("web"), |_| false);
 
         assert_eq!(services(&records), ["web"]);
         // The next Daemon is not the one that stopped, so a start counts again there.
         let next = EndedRecords::new(dir.path().join("ended.json"));
         assert_eq!(services(&next), ["web"]);
-        next.started(dir.path(), "web", &[], |_| false);
+        next.started(dir.path(), &ServiceRun::alone("web"), |_| false);
         assert_eq!(next.reports(), []);
         assert_eq!(EndedRecords::new(dir.path().join("ended.json")).reports(), []);
     }
 
     #[test]
     fn a_service_a_listed_group_covered_takes_its_place_unless_it_runs_or_the_group_starts_again() {
-        let covers = ["api".to_owned(), "web".to_owned(), "worker".to_owned()];
-        let after = |started: &str, starts_covering: &[String], running: &[&str]| {
+        let run = |name: &str, covers: &[&str]| ServiceRun {
+            name: name.to_owned(),
+            covers: covers.iter().map(|&covered| covered.to_owned()).collect(),
+        };
+        let after = |started: ServiceRun, running: &[&str]| {
             let dir = tempfile::tempdir().unwrap();
             let records = EndedRecords::new(dir.path().join("ended.json"));
-            let group = (topology(dir.path()), "dev".to_owned(), covers.to_vec());
+            let group = (topology(dir.path()), run("dev", &["api", "web", "worker"]));
             records.record(vec![group], Vec::new());
             let next = EndedRecords::new(dir.path().join("ended.json"));
-            next.started(dir.path(), started, starts_covering, |name| running.contains(&name));
+            next.started(dir.path(), &started, |name| running.contains(&name));
             services(&next)
         };
 
-        assert_eq!(after("api", &[], &["api"]), ["web", "worker"]);
-        assert_eq!(after("api", &[], &["api", "web"]), ["worker"]);
-        assert_eq!(after("dev", &covers, &["dev"]), Vec::<String>::new());
+        assert_eq!(after(run("api", &[]), &["api"]), ["web", "worker"]);
+        assert_eq!(after(run("api", &[]), &["api", "web"]), ["worker"]);
+        let whole = run("dev", &["api", "web", "worker"]);
+        assert_eq!(after(whole, &["dev"]), Vec::<String>::new());
         // The Group covers one Service less since, which the start of the Group does not start.
-        assert_eq!(after("dev", &covers[..2], &["dev"]), ["worker"]);
-        assert_eq!(after("other", &[], &["other"]), ["dev"]);
+        assert_eq!(after(run("dev", &["api", "web"]), &["dev"]), ["worker"]);
+        assert_eq!(after(run("other", &[]), &["other"]), ["dev"]);
     }
 
     #[test]

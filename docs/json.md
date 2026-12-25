@@ -259,7 +259,7 @@ With `--all`, the document lists at its top, under `unlisted_leases`, every Leas
 
 The key is left out when there is none, without `--all`, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
 
-### What the last Daemon stop ended
+### What a Daemon stop ended
 
 A Worktree carries `ended_by_daemon_stop` while Services or Jobs that a [stop of the Daemon](daemon.md#what-a-stop-ended) ended in it are listed:
 

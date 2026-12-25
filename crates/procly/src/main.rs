@@ -218,7 +218,7 @@ enum Command {
         /// Report every Worktree of every Repository the Daemon knows, not only the current one.
         #[arg(long)]
         all: bool,
-        /// Forget the Services and Jobs the last Daemon stop ended in the current Worktree, then print the status. It
+        /// Forget the Services and Jobs a Daemon stop ended in the current Worktree, then print the status. It
         /// starts and stops nothing.
         #[arg(long, conflicts_with = "all")]
         dismiss_ended: bool,
@@ -779,7 +779,7 @@ fn up(state: &StateDir, service: Option<String>, gitignore: bool, json: bool) ->
     answer_up(state, &request, json)
 }
 
-/// Runs `status`, printing the report as text or as one JSON document, once the list of what the last Daemon stop ended
+/// Runs `status`, printing the report as text or as one JSON document, once the list of what a Daemon stop ended
 /// in the current Worktree is forgotten with `dismiss_ended`.
 fn status_report(state: &StateDir, all: bool, dismiss_ended: bool, json: bool) -> anyhow::Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current directory")?;

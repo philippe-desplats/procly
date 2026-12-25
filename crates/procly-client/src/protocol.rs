@@ -1431,7 +1431,7 @@ pub struct DaemonChecks {
     /// that sends none, whose fix the prompt leaves out all the same.
     #[serde(default)]
     pub leased_ports_prompt: Vec<String>,
-    /// What the prompt of a coding agent says of the Services the last Daemon stop ended, one line each. Empty when
+    /// What the prompt of a coding agent says of the Services a Daemon stop ended, one line each. Empty when
     /// nothing is listed, and from a Daemon older than the key.
     #[serde(default)]
     pub ended_prompt: Vec<String>,

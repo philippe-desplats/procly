@@ -318,7 +318,7 @@ fn the_next_daemon_reports_exactly_the_services_the_stop_ended_in_each_worktree_
     let text = stdout(&procly.procly_in(&main, &["status"]));
     assert!(
         text.contains(&format!(
-            "    Ended by the last Daemon stop\n      service web\n      service worker\n      start again with {}\n      \
+            "    Ended by a Daemon stop\n      service web\n      service worker\n      start again with {}\n      \
              forget this list with procly status --dismiss-ended\n",
             command(&main, "procly up web && procly up worker")
         )),
@@ -483,7 +483,7 @@ fn an_interrupted_job_is_listed_with_its_command_until_the_list_is_dismissed() {
     let text = stdout(&procly.procly_in(&main, &["status"]));
     assert!(
         text.contains(&format!(
-            "    Ended by the last Daemon stop\n      job {running} interrupted in packages: sleep 60\n      \
+            "    Ended by a Daemon stop\n      job {running} interrupted in packages: sleep 60\n      \
              forget this list with procly status --dismiss-ended\n"
         )),
         "{text}"
@@ -612,7 +612,7 @@ fn the_doctor_prompt_names_the_ended_services_of_every_worktree_after_the_proble
     let told = prompt();
     assert!(
         told.ends_with(&format!(
-            "\nThe last Daemon stop ended the Services below, and nothing started them again. This is no problem to \
+            "\nA Daemon stop ended the Services below, and nothing started them again. This is no problem to \
              fix: start again only the ones your own work needs, each with the command after it, and tell the \
              developer about the others.\n\
              - web of {main_dir}: (cd {main_dir} && procly up web)\n\
@@ -625,7 +625,7 @@ fn the_doctor_prompt_names_the_ended_services_of_every_worktree_after_the_proble
     succeed(&procly, &main, &["status", "--dismiss-ended"]);
     succeed(&procly, &fix, &["status", "--dismiss-ended"]);
     let told = prompt();
-    assert!(!told.contains("The last Daemon stop"), "{told}");
+    assert!(!told.contains("A Daemon stop"), "{told}");
 }
 
 #[test]

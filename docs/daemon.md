@@ -122,7 +122,7 @@ repository /home/me/app/.git
     service web stopped
     service worker stopped
     no jobs
-    Ended by the last Daemon stop
+    Ended by a Daemon stop
       service web
       service worker
       job 3f9a1c2e interrupted: bun test
@@ -138,7 +138,7 @@ Procly starts none of them on its own. A Service leaves the list once it is star
 - A Worktree whose directory is gone is not reported, and the next stop of the Daemon drops its list.
 - The record holds the names of the Services and the command lines of the Jobs, never an environment. It is readable by your user only.
 
-`procly status --json` carries the list, see [JSON output](json.md#what-the-last-daemon-stop-ended). The desktop app shows it in Needs you and on the Worktree, with the command to copy: it does not start the Services itself, since the environment they ran in went with the Daemon that held it. An `ended.json` that cannot be read costs the list and nothing else: `status` answers without it, and [`procly doctor`](doctor.md#the-checks) names the file. Nothing is written over it, so `status --dismiss-ended` fails with exit code 125 and its path, and a stop records nothing, until it is fixed or removed.
+`procly status --json` carries the list, see [JSON output](json.md#what-a-daemon-stop-ended). The desktop app shows it in Needs you and on the Worktree, with the command to copy: it does not start the Services itself, since the environment they ran in went with the Daemon that held it. An `ended.json` that cannot be read costs the list and nothing else: `status` answers without it, and [`procly doctor`](doctor.md#the-checks) names the file. Nothing is written over it, so `status --dismiss-ended` fails with exit code 125 and its path, and a stop records nothing, until it is fixed or removed.
 
 ## Foreign processes
 

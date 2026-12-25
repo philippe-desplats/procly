@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
 import type { EndedByDaemonStop } from "./protocol/EndedByDaemonStop";
+import type { EndedLabel } from "./protocol/EndedLabel";
 import type { Response } from "./protocol/Response";
 import type { StatusReport } from "./protocol/StatusReport";
 
@@ -17,6 +18,9 @@ const ENDED: EndedByDaemonStop = {
   jobs: [{ id: "ea79fa81", command: "bun test --watch", cwd: PATH }],
   start_command: COMMAND,
 };
+
+/** The words Rust gives the line of `ENDED`. */
+const LABEL: EndedLabel = { name: "web, worker", word: "ended by a Daemon stop", jobs: "1 Job interrupted" };
 
 /** What a Daemon that just restarted reports: nothing runs, and `ended` is what the one before it ended in `web-fix`. */
 function report(ended: EndedByDaemonStop | null): StatusReport {
@@ -49,8 +53,9 @@ function report(ended: EndedByDaemonStop | null): StatusReport {
   };
 }
 
-function update(ended: EndedByDaemonStop | null): Update {
-  const needs_you: NeedsYou[] = ended === null ? [] : [{ kind: "daemon_stop", worktree: PATH, ended }];
+function update(ended: EndedByDaemonStop | null, label: EndedLabel): Update {
+  const needs_you: NeedsYou[] =
+    ended === null ? [] : [{ kind: "ended_by_daemon_stop", worktree: PATH, label, ended }];
   return { at_ms: AT, response: { response: "status", ...report(ended) }, needs_you, seen: [] };
 }
 
@@ -59,8 +64,14 @@ interface Rust {
   copied: string[];
 }
 
-/** Plays the Rust side and the clipboard. `dismissed` is what the Daemon answers a dismiss with. */
-function rust(ended: EndedByDaemonStop | null, dismissed?: Response): Rust {
+/**
+ * Plays the Rust side and the clipboard. `label` is the words Rust gives the line of `ended`, `dismissed` what the
+ * Daemon answers a dismiss with.
+ */
+function rust(
+  ended: EndedByDaemonStop | null,
+  { label = LABEL, dismissed }: { label?: EndedLabel; dismissed?: Response } = {},
+): Rust {
   const calls: Rust["calls"] = [];
   const copied: string[] = [];
   mockIPC(
@@ -68,7 +79,10 @@ function rust(ended: EndedByDaemonStop | null, dismissed?: Response): Rust {
       calls.push({ command, args });
       switch (command) {
         case "last_update":
-          return update(ended);
+          return update(ended, label);
+        // The drawer follows what is picked: it waits for output that never comes.
+        case "follow_logs":
+          return new Promise<void>(() => undefined);
         case "dismiss_ended":
           return dismissed ?? { response: "status", ...report(null) };
         case "refresh":
@@ -104,7 +118,7 @@ afterEach(() => {
   clearMocks();
 });
 
-describe("what the last Daemon stop ended, in Needs you", () => {
+describe("what a Daemon stop ended, in Needs you", () => {
   async function needsYou(): Promise<HTMLElement> {
     render(<App store={createDaemonStore()} />);
     return screen.findByRole("region", { name: "Needs you" });
@@ -118,7 +132,7 @@ describe("what the last Daemon stop ended, in Needs you", () => {
     expect(lines).toHaveLength(1);
     const line = lines[0] as HTMLElement;
     expect(line.querySelector(".item-name")).toHaveTextContent("web, worker");
-    expect(line.querySelector(".word")).toHaveTextContent("ended by the last Daemon stop");
+    expect(line.querySelector(".word")).toHaveTextContent("ended by a Daemon stop");
     expect(line.querySelector(".item-where")).toHaveTextContent("web-fix");
     expect(within(line).getByText("1 Job interrupted")).toHaveAttribute("title", "bun test --watch");
     expect(line.querySelector(".copybox code")?.textContent).toBe(COMMAND);
@@ -152,7 +166,7 @@ describe("what the last Daemon stop ended, in Needs you", () => {
   });
 
   it("says why the Daemon refused a dismiss", async () => {
-    rust(ENDED, { response: "error", message: "cannot write /p/state/ended.json" });
+    rust(ENDED, { dismissed: { response: "error", message: "cannot write /p/state/ended.json" } });
     const needs = await needsYou();
 
     fireEvent.click(within(needs).getByRole("button", { name: "Dismiss, web-fix" }));
@@ -161,13 +175,15 @@ describe("what the last Daemon stop ended, in Needs you", () => {
   });
 
   it("offers no command to copy when only Jobs were interrupted, which nothing starts again", async () => {
-    rust({ services: [], jobs: ENDED.jobs });
+    const label = { name: "bun test --watch", word: "interrupted by a Daemon stop", jobs: null };
+    rust({ services: [], jobs: ENDED.jobs }, { label });
 
     const needs = await needsYou();
 
     const line = within(needs).getByRole("listitem");
     expect(line.querySelector(".item-name")).toHaveTextContent("bun test --watch");
-    expect(line.querySelector(".word")).toHaveTextContent("interrupted by the last Daemon stop");
+    expect(line.querySelector(".word")).toHaveTextContent("interrupted by a Daemon stop");
+    expect(within(line).queryByText(/interrupted$/)).toBeNull();
     expect(within(line).queryByRole("button", { name: "Copy the start command" })).toBeNull();
     expect(within(line).getByRole("button", { name: "Dismiss, web-fix" })).toBeInTheDocument();
   });
@@ -193,15 +209,15 @@ describe("what the last Daemon stop ended, in Needs you", () => {
     await needsYou();
 
     const reason = screen.getByRole("navigation", { name: "Worktrees" }).querySelector(".row-reason");
-    expect(reason).toHaveTextContent("web, worker ended by the last Daemon stop");
+    expect(reason).toHaveTextContent("web, worker ended by a Daemon stop");
   });
 });
 
-describe("what the last Daemon stop ended, on the Worktree", () => {
+describe("what a Daemon stop ended, on the Worktree", () => {
   async function section(): Promise<HTMLElement> {
     render(<App store={createDaemonStore()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
-    return within(screen.getByRole("main")).findByRole("region", { name: "Ended by the last Daemon stop" });
+    return within(screen.getByRole("main")).findByRole("region", { name: "Ended by a Daemon stop" });
   }
 
   it("lists each Service and each interrupted Job, with the command to copy", async () => {
@@ -234,13 +250,13 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     ]);
   }
 
-  it("says on the tile of a listed Service that the Daemon stop ended it, and on no other tile", async () => {
+  it("says on the tile of a listed Service that a Daemon stop ended it, and on no other tile", async () => {
     rust({ ...ENDED, services: ["web"] });
 
     await section();
 
     expect(tileMetas()).toEqual([
-      ["web", "ended by the Daemon stop"],
+      ["web", "ended by a Daemon stop"],
       ["worker", "never started"],
     ]);
   });
@@ -251,9 +267,44 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     await section();
 
     expect(tileMetas()).toEqual([
-      ["web", "ended by the Daemon stop"],
+      ["web", "ended by a Daemon stop"],
       ["worker", "never started"],
     ]);
+  });
+
+  /** Picks the tile of `service` and returns the drawer that explains it. */
+  async function drawerOf(service: string): Promise<HTMLElement> {
+    await section();
+    const services = within(screen.getByRole("main")).getByRole("region", { name: "Services" });
+    fireEvent.click(within(services).getByRole("button", { name: new RegExp(`^${service}`) }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
+    return screen.getByRole("region", { name: "Output" });
+  }
+
+  it.each([
+    ["the list names", { services: ["web"] }],
+    ["a listed Group covers", { services: ["dev"], covered: ["web"] }],
+  ])("says in the drawer that a Daemon stop ended a Service %s, and how to start it", async (_, listed) => {
+    rust({ ...ENDED, ...listed });
+
+    const drawer = await drawerOf("web");
+
+    expect(
+      await within(drawer).findByText("Ended by a Daemon stop, and nothing started it again."),
+    ).toBeInTheDocument();
+    expect(drawer).toHaveTextContent(
+      `Next Run ${COMMAND} to start again what the stop ended in this Worktree.`,
+    );
+    expect(within(drawer).queryByText("Declared, never started.")).toBeNull();
+  });
+
+  it("still says in the drawer that a Service no Daemon stop ended never started", async () => {
+    rust({ ...ENDED, services: ["web"] });
+
+    const drawer = await drawerOf("worker");
+
+    expect(await within(drawer).findByText("Declared, never started.")).toBeInTheDocument();
+    expect(drawer).toHaveTextContent("Next Nothing to do.");
   });
 
   it("dismisses the list from there too", async () => {
@@ -273,11 +324,11 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     const field = screen.getByRole("textbox", { name: "Filter this screen" });
 
     fireEvent.change(field, { target: { value: "watch" } });
-    expect(screen.getByRole("region", { name: "Ended by the last Daemon stop" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Ended by a Daemon stop" })).toBeInTheDocument();
     expect(screen.queryByText(/Nothing on this screen matches/)).toBeNull();
 
     fireEvent.change(field, { target: { value: "billing" } });
-    expect(screen.queryByRole("region", { name: "Ended by the last Daemon stop" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ended by a Daemon stop" })).toBeNull();
     expect(screen.getByText(/Nothing on this screen matches/)).toBeInTheDocument();
   });
 
@@ -287,6 +338,6 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
     await within(screen.getByRole("main")).findByRole("region", { name: "Services" });
 
-    expect(screen.queryByRole("region", { name: "Ended by the last Daemon stop" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ended by a Daemon stop" })).toBeNull();
   });
 });

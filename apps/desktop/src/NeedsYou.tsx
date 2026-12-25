@@ -145,7 +145,7 @@ function lineMatches(line: NeedsYou, query: string, worktrees: WorktreeStatus[])
     }
     case "job":
       return matchesFilter(query, line.command, line.worktree, []);
-    case "daemon_stop":
+    case "ended_by_daemon_stop":
       return matchesEnded(query, { path: line.worktree, ended_by_daemon_stop: line.ended });
     case "foreign":
       return matchesFilter(query, foreignName(line.process), line.worktree, line.process.ports);
@@ -162,8 +162,8 @@ function lineKey(line: NeedsYou): string {
       return `service:${line.worktree}:${line.service}:${String(line.started_at)}`;
     case "job":
       return `job:${line.id}`;
-    case "daemon_stop":
-      return `daemon_stop:${line.worktree}`;
+    case "ended_by_daemon_stop":
+      return `ended_by_daemon_stop:${line.worktree}`;
     case "foreign":
       return `foreign:${line.worktree}:${foreignId(line.process)}`;
     default: {
@@ -192,6 +192,7 @@ function Line({
   if (!isItemLine(line)) {
     return (
       <EndedLine
+        label={line.label}
         ended={line.ended}
         worktree={line.worktree}
         {...whereOf(line.worktree)}

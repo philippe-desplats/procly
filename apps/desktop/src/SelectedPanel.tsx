@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { CopyBox } from "./CopyBox";
 import type { FailureKey } from "./daemon";
 import { DrawerContent, type DrawerControl } from "./Drawer";
+import { startCommandAfterStop } from "./ended-by-daemon-stop";
 import {
   composeStatement,
   foreignStatement,
@@ -84,7 +85,11 @@ export function failureKeyOf(selected: Selected): FailureKey | null {
 function statementOf(selected: Followed, failed: boolean): Statement {
   switch (selected.kind) {
     case "service":
-      return serviceStatement(selected.service, failed);
+      return serviceStatement(
+        selected.service,
+        failed,
+        startCommandAfterStop(selected.worktree, selected.service.service),
+      );
     case "job":
       return jobStatement(selected.job, failed);
     case "compose":
