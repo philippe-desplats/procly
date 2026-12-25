@@ -45,15 +45,19 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .chain(statuses.iter().filter_map(|(topology, _)| topology.clone()))
         .collect();
 
-    let mut git_common_dirs: Vec<&PathBuf> = here.iter().map(|here| &here.git_common_dir).collect();
+    let mut git_common_dirs: Vec<PathBuf> = here.iter().map(|here| here.git_common_dir.clone()).collect();
     if all {
-        git_common_dirs.extend(known.iter().map(|topology| &topology.git_common_dir));
+        git_common_dirs.extend(known.iter().map(|topology| topology.git_common_dir.clone()));
+    }
+    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
+    if all {
+        git_common_dirs.extend(held_leases_only(registry, &sighting, &owned, &git_common_dirs));
     }
     git_common_dirs.sort();
     git_common_dirs.dedup();
 
     let mut repositories: Vec<RepositoryStatus> = git_common_dirs
-        .into_iter()
+        .iter()
         .map(|git_common_dir| {
             let worktrees = match (&here, all) {
                 // One more git call, as the listing of every Worktree of the Repository is not made.
@@ -98,7 +102,6 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .iter()
         .flat_map(|repository| repository.worktrees.iter().map(|status| status.worktree.path.clone()))
         .collect();
-    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
     let mut found = sighting
         .in_worktrees(&reported, &owned, |listener, directory| {
             expected::is_expected(registry, listener, directory)
@@ -110,10 +113,74 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     {
         status.foreign = found.next().unwrap_or_default();
     }
+    let unlisted_leases = if all {
+        unlisted_leases(registry, &repositories)
+    } else {
+        Vec::new()
+    };
     Ok(StatusReport {
         repositories,
         jobs_outside_repositories: jobs_outside(&statuses, all, here.is_none(), &cwd),
+        unlisted_leases,
     })
+}
+
+/// The Leases none of `repositories` carries, under a Worktree or as a Pinned branch Lease, in the order of the
+/// document. A port is held by one Lease at most, so it tells them apart. Empty when the Leases cannot be read, which
+/// the other checks report.
+fn unlisted_leases(registry: &Registry, repositories: &[RepositoryStatus]) -> Vec<LeaseHeld> {
+    let carried: BTreeSet<u16> = repositories
+        .iter()
+        .flat_map(|repository| {
+            repository
+                .worktrees
+                .iter()
+                .flat_map(|status| status.leases.iter().flatten())
+                .chain(&repository.pinned_leases)
+        })
+        .map(|lease| lease.port)
+        .collect();
+    registry
+        .leases
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, port)| !carried.contains(port))
+        .map(|(lease, port)| LeaseHeld {
+            service: lease.service,
+            port_name: lease.port_name,
+            port,
+        })
+        .collect()
+}
+
+/// The Repositories, outside the `listed` ones, of the Leases whose port a process Procly did not start holds,
+/// wherever that process runs, as [`foreign::Sighting::held`] tells. A Repository that only holds Leases is listed for
+/// that long, so that the process Doctor names can be shown. A removed Repository has no Worktree to list. Empty when
+/// the Leases cannot be read, which the other checks report.
+fn held_leases_only(
+    registry: &Registry,
+    sighting: &foreign::Sighting,
+    owned: &foreign::Owned,
+    listed: &[PathBuf],
+) -> Vec<PathBuf> {
+    let candidates: Vec<(PathBuf, u16)> = registry
+        .leases
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(lease, _)| !listed.contains(&lease.repository) && lease.repository.exists())
+        .map(|(lease, port)| (lease.repository, port))
+        .collect();
+    let leased = candidates.iter().map(|(_, port)| *port).collect();
+    let held = sighting.held(&leased, owned, |listener, directory| {
+        expected::is_expected(registry, listener, directory)
+    });
+    candidates
+        .into_iter()
+        .filter(|(_, port)| held.contains(port))
+        .map(|(repository, _)| repository)
+        .collect()
 }
 
 /// The Jobs started outside any Repository that the status reports: every one with `all`, the ones started in `cwd`

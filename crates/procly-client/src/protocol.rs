@@ -864,6 +864,12 @@ pub struct StatusReport {
     pub repositories: Vec<RepositoryStatus>,
     /// Jobs started in a directory outside any Repository.
     pub jobs_outside_repositories: Vec<JobStatus>,
+    /// With `all`, every Lease the report gives to no Worktree and to no Repository: the one of a Worktree git no
+    /// longer lists, and those of a Repository that is not listed. So a port a Foreign process holds is told as
+    /// leased wherever its Lease belongs. Left out when empty, without `all`, when the Leases cannot be read, and by a
+    /// Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted_leases: Vec<LeaseHeld>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1743,8 +1749,48 @@ mod tests {
                 pinned_leases,
             }],
             jobs_outside_repositories: Vec::new(),
+            unlisted_leases: Vec::new(),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_leases_no_repository_of_the_status_carries_are_additive_in_both_directions() {
+        /// The status as a client older than the key reads it.
+        #[derive(Deserialize)]
+        struct StatusReportBefore {
+            jobs_outside_repositories: Vec<JobStatus>,
+        }
+        let unlisted = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "http".to_owned(),
+            port: 24001,
+        }];
+
+        let line = encode(Response::Status(StatusReport {
+            unlisted_leases: unlisted.clone(),
+            ..StatusReport::default()
+        }))
+        .unwrap();
+
+        assert!(
+            line.contains(r#""unlisted_leases":[{"service":"web","port_name":"http","port":24001}]"#),
+            "{line}"
+        );
+        let before: StatusReportBefore = serde_json::from_str(&line).unwrap();
+        assert!(before.jobs_outside_repositories.is_empty());
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.unlisted_leases, unlisted);
+
+        // A Daemon older than the key sends none, which a status that carries every Lease reads as too.
+        let older = status_line(worktree_status(None, true));
+        assert!(!older.contains("unlisted_leases"), "{older}");
+        let Ok(Response::Status(report)) = decode::<Response>(&older) else {
+            panic!("the line decodes to a status report: {older}");
+        };
+        assert_eq!(report.unlisted_leases, Vec::new());
     }
 
     #[test]

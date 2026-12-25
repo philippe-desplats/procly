@@ -530,6 +530,7 @@ mod tests {
                 Ok(Response::Status(StatusReport {
                     repositories: Vec::new(),
                     jobs_outside_repositories: Vec::new(),
+                    unlisted_leases: Vec::new(),
                 }))
             } else {
                 Err(CommandError::Client(ClientError::Unreachable {

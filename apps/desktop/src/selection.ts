@@ -54,7 +54,7 @@ export function targetOfLine(line: NeedsYou): Selection {
 
 /**
  * The Foreign process the Doctor takes the developer to from a failed `leased_ports` check, chosen from the Status
- * alone: the first, in Status order, that holds the port of a Lease of any Worktree or of any Pinned branch, since
+ * alone: the first, in Status order, that holds the port of a Lease the Status reports, wherever it lists it, since
  * the check fails whoever holds it, and `null` when none does. A Worktree that comes without `leases`, from a Daemon
  * older than the key, also counts the ports of its own Services for its own processes. The message of the check is
  * text for a person and is never parsed (ADR 0009).
@@ -63,7 +63,9 @@ export function foreignToShow(report: StatusReport): Selection | null {
   const worktrees = report.repositories.flatMap((repository) => repository.worktrees);
   // A Pinned branch keeps its Leases while no Worktree has it checked out, so the Repository lists them apart.
   const pinned = report.repositories.flatMap((repository) => repository.pinned_leases ?? []);
-  const leased = [...pinned, ...worktrees.flatMap((worktree) => worktree.leases ?? [])].map(
+  // The Leases no Worktree nor Repository of the report carries, such as the one of a removed Worktree.
+  const unlisted = report.unlisted_leases ?? [];
+  const leased = [...unlisted, ...pinned, ...worktrees.flatMap((worktree) => worktree.leases ?? [])].map(
     (lease) => lease.port,
   );
   for (const worktree of worktrees) {

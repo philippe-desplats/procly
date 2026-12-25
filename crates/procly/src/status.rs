@@ -379,6 +379,7 @@ mod tests {
                     },
                 ],
             }],
+            unlisted_leases: vec![],
             jobs_outside_repositories: vec![
                 job(
                     "77aa88bb",
@@ -440,6 +441,7 @@ mod tests {
                 }],
             }],
             jobs_outside_repositories: vec![],
+            unlisted_leases: vec![],
         };
 
         assert_eq!(
