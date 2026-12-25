@@ -1,0 +1,56 @@
+{
+  "response": "status",
+  "repositories": [
+    {
+      "git_common_dir": "/p/work/acme/web/.git",
+      "worktrees": [
+        {
+          "path": "/p/work/acme/web",
+          "slug": "web",
+          "main": true,
+          "branch": "main",
+          "listed": true,
+          "services": [
+            {
+              "service": "web",
+              "port": null,
+              "reattached": false,
+              "started_at": 0,
+              "restartable": false,
+              "state": "stopped"
+            }
+          ],
+          "jobs": [
+            {
+              "id": "aa7dab06",
+              "command": "true",
+              "cwd": "/p/work/acme/web",
+              "state": "ended",
+              "end": {
+                "kind": "exited",
+                "code": 0
+              }
+            }
+          ],
+          "foreign": [
+            {
+              "kind": "process",
+              "pid": 196,
+              "command": "procly-test-server",
+              "ports": [24210]
+            }
+          ],
+          "leases": []
+        }
+      ]
+    }
+  ],
+  "jobs_outside_repositories": [],
+  "unlisted_leases": [
+    {
+      "service": "web",
+      "port_name": "http",
+      "port": 24210
+    }
+  ]
+}

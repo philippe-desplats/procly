@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::daemon::mismatch::REPORT_GRACE;
 use crate::duration;
+use crate::printable;
 use crate::protocol::{
     ContainerStatus, ForeignProcess, JobEnd, JobState, JobStatus, ServiceEnd, ServicePorts, ServiceState,
     ServiceStatus, StatusReport,
@@ -37,6 +38,9 @@ pub(crate) fn text(report: &StatusReport) -> String {
                 worktree.slug,
                 worktree.path.display()
             );
+            if let Some(reason) = &status.git_unreadable {
+                let _ = writeln!(text, "    {}", printable::line(reason));
+            }
             for service in &status.services {
                 service_line(&mut text, service);
             }
@@ -324,6 +328,7 @@ mod tests {
                         },
                         branch: Some("feature/login".to_owned()),
                         listed: true,
+                        git_unreadable: None,
                         services: vec![],
                         jobs: vec![
                             job("3f9a1c2e", "sleep 30", "/src/app", JobState::Running),
@@ -360,6 +365,7 @@ mod tests {
                         },
                         branch: None,
                         listed: true,
+                        git_unreadable: None,
                         services: vec![],
                         jobs: vec![],
                         foreign: vec![],
@@ -373,6 +379,7 @@ mod tests {
                     },
                 ],
             }],
+            unlisted_leases: vec![],
             jobs_outside_repositories: vec![
                 job(
                     "77aa88bb",
@@ -425,6 +432,7 @@ mod tests {
                     },
                     branch: None,
                     listed: false,
+                    git_unreadable: None,
                     services: vec![],
                     jobs: vec![],
                     foreign: vec![],
@@ -433,6 +441,7 @@ mod tests {
                 }],
             }],
             jobs_outside_repositories: vec![],
+            unlisted_leases: vec![],
         };
 
         assert_eq!(

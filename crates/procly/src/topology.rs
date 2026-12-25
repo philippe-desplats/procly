@@ -1,17 +1,53 @@
 //! Topology: the Repository and the Worktree a directory belongs to, discovered through `git` (ADR 0011).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io;
+use std::marker::PhantomData;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 pub(crate) use procly_client::protocol::Worktree;
 
+use crate::daemon::listeners::{LOOKUP_TIMEOUT, bounded_output_within};
 use crate::spawn;
 
 /// The longest Worktree slug, leaving room for a prefix and a suffix in a 63-byte Postgres identifier.
 pub(crate) const SLUG_MAX_LEN: usize = 32;
+
+/// How long a `git` call may run: long enough that a healthy `git` never meets it on a loaded machine.
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+thread_local! {
+    /// How long the `git` calls of this thread may run.
+    static TIMEOUT: Cell<Duration> = const { Cell::new(GIT_TIMEOUT) };
+}
+
+/// While it lives, the `git` calls of this thread may run for [`LOOKUP_TIMEOUT`] only, see [`others_waiting`].
+pub(crate) struct OthersWaiting {
+    before: Duration,
+    /// Makes the guard `!Send`: it restores the limit of the thread it is dropped on, which must be the one that made
+    /// it.
+    _same_thread: PhantomData<*const ()>,
+}
+
+/// For the part of a status during which a `git` that hangs would hold up what is told of other Repositories. It holds
+/// for the calls made on this thread while the value returned lives.
+pub(crate) fn others_waiting() -> OthersWaiting {
+    OthersWaiting {
+        before: TIMEOUT.replace(LOOKUP_TIMEOUT),
+        _same_thread: PhantomData,
+    }
+}
+
+impl Drop for OthersWaiting {
+    fn drop(&mut self) {
+        TIMEOUT.set(self.before);
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TopologyError {
@@ -23,6 +59,12 @@ pub(crate) enum TopologyError {
     },
     #[error("git {args} failed in {dir}: {stderr}")]
     Git { dir: PathBuf, args: String, stderr: String },
+    #[error("git {args} did not answer within {} s in {dir}", timeout.as_secs())]
+    TimedOut {
+        dir: PathBuf,
+        args: String,
+        timeout: Duration,
+    },
     #[error("git {args} printed nothing in {dir}")]
     EmptyOutput { dir: PathBuf, args: String },
     #[error("{dir} is not in a git repository")]
@@ -37,6 +79,16 @@ pub(crate) enum TopologyError {
         #[source]
         source: io::Error,
     },
+}
+
+impl TopologyError {
+    /// Why `git` told nothing, as the status says it of a Worktree, when it was stopped for not answering.
+    pub(crate) fn unanswered(&self) -> Option<String> {
+        match self {
+            Self::TimedOut { timeout, .. } => Some(format!("git did not answer within {} s", timeout.as_secs())),
+            _ => None,
+        }
+    }
 }
 
 /// Where a directory sits: the Repository, identified by its common git directory, and the Worktree.
@@ -240,7 +292,9 @@ pub(crate) fn listed_roots(git_common_dir: &Path) -> Result<BTreeSet<PathBuf>, T
 }
 
 /// Runs `git` in `dir`, ignoring the `GIT_*` variables the Daemon inherited from whichever command started it,
-/// with messages in English so that a directory outside any Repository is recognized.
+/// with messages in English so that a directory outside any Repository is recognized. A `git` that has not ended
+/// after [`GIT_TIMEOUT`], or less while [`others_waiting`], is stopped, so that a file system that hangs never holds up
+/// the Daemon for ever.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, TopologyError> {
     let mut command = spawn::command("git");
     for (name, _) in std::env::vars_os() {
@@ -248,15 +302,23 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, TopologyError> {
             command.env_remove(name);
         }
     }
-    let output = command
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    let timeout = TIMEOUT.get();
+    let output = bounded_output_within(&mut command, timeout)
         .map_err(|source| TopologyError::Spawn {
             dir: dir.to_owned(),
             source,
+        })?
+        .ok_or_else(|| TopologyError::TimedOut {
+            dir: dir.to_owned(),
+            args: args.join(" "),
+            timeout,
         })?;
     if output.status.success() {
         let mut stdout = output.stdout;
@@ -352,6 +414,28 @@ fn parse_worktree_list(output: &[u8]) -> Vec<ListedWorktree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_call_is_given_30_s_and_5_s_only_while_other_repositories_wait() {
+        assert_eq!(TIMEOUT.get(), Duration::from_secs(30));
+        {
+            let _others_waiting = others_waiting();
+            assert_eq!(TIMEOUT.get(), Duration::from_secs(5));
+        }
+        // A thread of the blocking pool goes on to serve other requests after a status.
+        assert_eq!(TIMEOUT.get(), Duration::from_secs(30));
+    }
+
+    /// Does not compile once [`OthersWaiting`] is `Send`: 2 implementations then give `item`, and the call below no
+    /// longer says which. Held across an `.await`, the guard would restore the limit on another thread.
+    const _: () = {
+        trait NotSend<Marker> {
+            fn item() {}
+        }
+        impl<T: ?Sized> NotSend<()> for T {}
+        impl<T: ?Sized + Send> NotSend<u8> for T {}
+        let _ = <OthersWaiting as NotSend<_>>::item;
+    };
 
     #[test]
     fn the_worktree_list_keeps_every_entry_in_order_with_its_flags() {

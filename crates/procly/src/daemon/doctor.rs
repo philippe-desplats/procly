@@ -15,13 +15,14 @@ use super::container_record::ContainerDocument;
 use super::expected::ExpectedPids;
 use super::hook::{self, Standing};
 use super::index::IndexDocument;
-use super::isolated_record::IsolatedDocument;
+use super::isolated_record::{IsolatedDocument, IsolatedRecord};
 use super::lease::{LeaseDocument, LeaseKey, Scope};
 use super::managed::{ManagedBlocks, ManagedDocument};
 use super::off::{OffDocument, Offs};
 use super::portless::AliasDocument;
 use super::record::ServiceDocument;
 use super::resource::ResourceDocument;
+use super::runner::Runner;
 use super::store::{self, StoreError};
 use super::{Registry, agent, blocking, expected, foreign, gc, portless, read_config, worktrunk};
 use crate::protocol::{
@@ -119,9 +120,13 @@ fn stale_lease_fix(worktree: &Path, service: &str) -> String {
     )
 }
 
-/// Something Procly did not start that holds leased ports.
+/// What holds leased ports without being expected there.
 struct Holder {
     occupant: Occupant,
+    /// The Job or the Service of Procly it is, `None` for what Procly did not start.
+    runner: Option<Runner>,
+    /// The command the prompt offers an agent that started it: `None` for what only the agent knows how it started.
+    stop: Option<String>,
     /// The command that shows it, and stops nothing.
     look: String,
     ports: Vec<u16>,
@@ -145,9 +150,23 @@ pub(crate) fn command_lines<'a>(commands: impl IntoIterator<Item = &'a str>) -> 
     lines
 }
 
+/// What holds a port, as a message tells it: the occupant, and what of Procly it is when it is.
+pub(super) fn held_by(occupant: &Occupant, runner: Option<&Runner>) -> String {
+    let occupant = occupant_text(occupant);
+    let Some(runner) = runner else {
+        return format!("{occupant}, which Procly did not start");
+    };
+    let held_by = format!("{occupant}, which {} runs", runner.text());
+    match runner.needs() {
+        Some(needs) => format!("{held_by}, {needs}"),
+        None => held_by,
+    }
+}
+
 /// What the prompt of a coding agent gives under the `leased_ports` check: the `commands` of Procly that fix it, then,
 /// for each of the `holders`, what the agent has to find out before it stops anything. Procly never stops a process it
-/// did not start, so the agent is told to stop only what it started itself.
+/// did not start, and a Job or a Service may be in use by another session, so the agent is told to stop only what it
+/// started itself.
 fn prompt_lines(commands: &[String], holders: &[Holder]) -> Vec<String> {
     let mut lines = command_lines(commands.iter().map(String::as_str));
     for holder in holders {
@@ -162,29 +181,45 @@ fn prompt_lines(commands: &[String], holders: &[Holder]) -> Vec<String> {
             .map(u16::to_string)
             .collect::<Vec<_>>()
             .join(" and ");
+        let held_by = match &holder.runner {
+            Some(runner) => held_by(&holder.occupant, Some(runner)),
+            None => format!("{} and never stops", held_by(&holder.occupant, None)),
+        };
         lines.extend([
             format!(
-                "{subject} {ports} {verb} held by {}, which Procly did not start and never stops. Find out whether one \
-                 of your own sessions started it, for example a dev server or a container you ran. To look, you may run:",
-                occupant_text(&holder.occupant),
+                "{subject} {ports} {verb} held by {held_by}. Find out whether one of your own sessions started it, for \
+                 example a dev server or a container you ran. To look, you may run:"
             ),
             format!("- {}", holder.look),
-            "If you started it, stop it the way you started it, for example end that command in your own terminal \
-             session, then say what you stopped."
-                .to_owned(),
-            format!(
-                "If you did not start it, or you cannot tell, leave it running and tell the developer it holds {noun} \
-                 {ports}."
-            ),
         ]);
+        match &holder.stop {
+            Some(stop) => lines.extend([
+                if matches!(holder.runner, Some(Runner::Shared { .. })) {
+                    "If you started it and the Worktrees that need it can do without it, stop it with the command \
+                     below, then say what you stopped:"
+                } else {
+                    "If you started it, stop it with the command below, then say what you stopped:"
+                }
+                .to_owned(),
+                format!("- {stop}"),
+            ]),
+            None => lines.push(
+                "If you started it, stop it the way you started it, for example end that command in your own terminal \
+                 session, then say what you stopped."
+                    .to_owned(),
+            ),
+        }
+        lines.push(format!(
+            "If you did not start it, or you cannot tell, leave it running and tell the developer it holds {noun} \
+             {ports}."
+        ));
     }
     lines
 }
 
-/// Whether a Service ended on a Port mismatch, whether a running Service of the Main worktree holds a Lease that
-/// differs from its declared port, and whether something Procly did not start holds a port a Lease holds without being
-/// expected there. With it, what the prompt of a coding agent gives under it in place of its fix.
-fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
+/// The Services that ended on a Port mismatch and the Leases of running Services of the Main worktree that differ from
+/// their declared port, each as a problem and the command that fixes it.
+fn service_problems(registry: &Registry) -> (Vec<String>, Vec<String>) {
     let mut problems = Vec::new();
     let mut fixes = Vec::new();
     for (topology, status) in registry.services.statuses() {
@@ -213,6 +248,14 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             fixes.push(stale_lease_fix(&topology.worktree.path, &status.service));
         }
     }
+    (problems, fixes)
+}
+
+/// Whether a Service ended on a Port mismatch, whether a running Service of the Main worktree holds a Lease that
+/// differs from its declared port, and whether something holds a port a Lease holds without being expected there, a
+/// Job or a Service of Procly included. With it, what the prompt of a coding agent gives under it in place of its fix.
+fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
+    let (mut problems, mut fixes) = service_problems(registry);
     // What is fixed so far is fixed with the commands of Procly, which an agent may run.
     let mut commands = fixes.clone();
     let mut holders: Vec<Holder> = Vec::new();
@@ -233,6 +276,9 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             .map(|(listener, _)| listener.pid)
             .collect()
     }));
+    let containers = registry.composes.isolated();
+    // Left empty when the records cannot be read, which another check reports.
+    let records = registry.isolated.all().unwrap_or_default();
     for (lease, port) in leases {
         // A Service keeps the Leases it was started on until it stops, also once its Worktree has left their Pinned
         // branch.
@@ -246,16 +292,22 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
         else {
             continue;
         };
-        if left_on_its_isolated_container(&lease, &occupant, &registry.composes.isolated()) {
+        if left_on_its_isolated_container(&lease, &occupant, &containers, &records) {
             continue;
         }
+        let runner = Runner::of(registry, &occupant);
         problems.push(format!(
-            "lease {}.{} port {port} of {bound_to} is held by {}, which Procly did not start",
+            "lease {}.{} port {port} of {bound_to} is held by {}",
             lease.service,
             lease.port_name,
-            occupant_text(&occupant),
+            held_by(&occupant, runner.as_ref()),
         ));
-        match (stop, &occupant) {
+        // What the prompt offers to stop: what Procly has a command for, and the Shared container by its own.
+        let offered = match &runner {
+            Some(Runner::Shared { .. }) => stop.clone(),
+            runner => runner.as_ref().and_then(Runner::stop),
+        };
+        match (runner.as_ref().and_then(Runner::stop).or(stop), &occupant) {
             (Some(stop), _) => fixes.push(stop),
             (None, Occupant::Unknown { find, .. }) => fixes.push(find.clone()),
             (None, _) => {}
@@ -263,7 +315,11 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
         match holders.iter_mut().find(|holder| holder.occupant == occupant) {
             Some(holder) => holder.ports.push(port),
             None => holders.push(Holder {
-                look: look_command(port, &occupant),
+                look: runner
+                    .as_ref()
+                    .map_or_else(|| look_command(port, &occupant), Runner::look),
+                runner,
+                stop: offered,
                 occupant,
                 ports: vec![port],
             }),
@@ -287,10 +343,11 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
     (failed, prompt_lines(&commands, &holders))
 }
 
-/// What `lease` is bound to, as the message of `leased_ports` names it: its Worktree, or its Pinned branch. `None`
-/// while its Service is one of the `running` ones there, so that the Lease is in use.
+/// What `lease` is bound to, as the message of `leased_ports` names it: its Worktree, or its Pinned branch, with its
+/// Repository once that one is removed. `None` while its Service is one of the `running` ones there, so that the Lease
+/// is in use.
 fn bound_while_stopped(lease: &LeaseKey, running: &BTreeSet<(PathBuf, String)>) -> Option<String> {
-    match &lease.scope {
+    let bound_to = match &lease.scope {
         Scope::Worktree(worktree) => {
             let runs = running.contains(&(worktree.clone(), lease.service.clone()));
             (!runs).then(|| worktree.display().to_string())
@@ -299,7 +356,19 @@ fn bound_while_stopped(lease: &LeaseKey, running: &BTreeSet<(PathBuf, String)>) 
             let runs = runs_on_branch(running, &lease.repository, branch, &lease.service);
             (!runs).then(|| format!("the Pinned branch {branch}"))
         }
+    }?;
+    if lease.repository.exists() {
+        return Some(bound_to);
     }
+    // The common git directory of a Repository with a working tree is its `.git`.
+    let repository = match lease.repository.parent() {
+        Some(root) if lease.repository.ends_with(".git") => root,
+        _ => &lease.repository,
+    };
+    Some(format!(
+        "{bound_to} of the removed Repository {}",
+        printable::path_line(repository)
+    ))
 }
 
 /// Whether `service` is one of the `running` Services of a Worktree that takes the Leases of the Pinned branch `branch`
@@ -315,16 +384,18 @@ fn runs_on_branch(running: &BTreeSet<(PathBuf, String)>, repository: &Path, bran
         })
 }
 
-/// Whether `lease` is of a Pinned branch and `occupant` is one of the running Isolated `containers` of its Service,
-/// which publishes the Leases it was started on, whatever branch its Worktree has checked out since.
+/// Whether `lease` is of a Pinned branch and `occupant` is one of the running Isolated `containers` of its Service
+/// that started on that branch, as `records` tell, which publishes the Leases it was started on, whatever branch its
+/// Worktree has checked out since.
 fn left_on_its_isolated_container(
     lease: &LeaseKey,
     occupant: &Occupant,
     containers: &[(PathBuf, ContainerStatus)],
+    records: &[IsolatedRecord],
 ) -> bool {
-    if !matches!(lease.scope, Scope::Branch(_)) {
+    let Scope::Branch(branch) = &lease.scope else {
         return false;
-    }
+    };
     let Occupant::Container {
         project: Some(project),
         service: Some(compose),
@@ -333,8 +404,16 @@ fn left_on_its_isolated_container(
     else {
         return false;
     };
-    containers.iter().any(|(_, container)| {
-        container.service == lease.service && container.project == *project && container.compose == *compose
+    containers.iter().any(|(worktree, container)| {
+        container.service == lease.service
+            && container.project == *project
+            && container.compose == *compose
+            && records.iter().any(|record| {
+                record.repository == lease.repository
+                    && record.worktree == *worktree
+                    && record.service == lease.service
+                    && record.pinned.as_ref() == Some(branch)
+            })
     })
 }
 
@@ -720,6 +799,20 @@ mod tests {
             port_name: "db".to_owned(),
         };
         let pinned = lease(Scope::Branch("develop".to_owned()));
+        let record = |worktree: &str, pinned: Option<&str>| IsolatedRecord {
+            repository: PathBuf::from("/p/work/acme/.git"),
+            worktree: PathBuf::from(worktree),
+            service: "db".to_owned(),
+            compose: "postgres".to_owned(),
+            project: "acme-develop".to_owned(),
+            env: Vec::new(),
+            pinned: pinned.map(str::to_owned),
+            volumes: Vec::new(),
+            retention: crate::config::Retention::default(),
+            removed_ms: None,
+            compose_file: None,
+        };
+        let records = [record("/p/work/acme-develop", Some("develop"))];
         let running = [(
             PathBuf::from("/p/work/acme-develop"),
             ContainerStatus {
@@ -736,18 +829,48 @@ mod tests {
         };
         let its_own = published("acme-develop", "postgres");
 
-        assert!(left_on_its_isolated_container(&pinned, &its_own, &running));
+        assert!(left_on_its_isolated_container(&pinned, &its_own, &running, &records));
         let of_worktree = lease(Scope::Worktree(PathBuf::from("/p/work/acme")));
-        assert!(!left_on_its_isolated_container(&of_worktree, &its_own, &running));
+        assert!(!left_on_its_isolated_container(
+            &of_worktree,
+            &its_own,
+            &running,
+            &records
+        ));
         let of_another_service = LeaseKey {
             service: "web".to_owned(),
             ..pinned.clone()
         };
-        assert!(!left_on_its_isolated_container(&of_another_service, &its_own, &running));
+        assert!(!left_on_its_isolated_container(
+            &of_another_service,
+            &its_own,
+            &running,
+            &records
+        ));
         for foreign in [published("acme", "postgres"), published("acme-develop", "adminer")] {
             assert!(
-                !left_on_its_isolated_container(&pinned, &foreign, &running),
+                !left_on_its_isolated_container(&pinned, &foreign, &running, &records),
                 "{foreign:?}"
+            );
+        }
+        let of_another_repository = IsolatedRecord {
+            repository: PathBuf::from("/p/work/globex/.git"),
+            ..record("/p/work/acme-develop", Some("develop"))
+        };
+        for never_on_the_branch in [
+            record("/p/work/acme-develop", None),
+            record("/p/work/acme-develop", Some("staging")),
+            record("/p/work/acme-feature", Some("develop")),
+            of_another_repository,
+        ] {
+            assert!(
+                !left_on_its_isolated_container(
+                    &pinned,
+                    &its_own,
+                    &running,
+                    std::slice::from_ref(&never_on_the_branch)
+                ),
+                "{never_on_the_branch:?}"
             );
         }
     }
@@ -756,6 +879,8 @@ mod tests {
     fn the_prompt_shows_a_foreign_container_and_an_unnamed_holder_with_commands_that_stop_neither() {
         let holder = |port: u16, occupant: Occupant| Holder {
             look: look_command(port, &occupant),
+            runner: None,
+            stop: None,
             occupant,
             ports: vec![port],
         };

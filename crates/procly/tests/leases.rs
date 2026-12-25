@@ -1346,3 +1346,131 @@ fn the_status_answers_without_the_leases_when_their_document_cannot_be_read() {
     assert_eq!(status.get("leases"), None, "{status}");
     assert_eq!(status["services"][0]["service"], "web", "{status}");
 }
+
+/// The Lease `procly env <service>` prints in `dir` under `variable`.
+fn leased_as(procly: &Procly, dir: &Path, service: &str, variable: &str) -> u16 {
+    let env = stdout(&procly.procly_in(dir, &["env", service]));
+    env.lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("export {variable}='"))?
+                .strip_suffix('\'')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no {variable} in {env}"))
+}
+
+#[test]
+fn a_service_left_running_by_a_worktree_switched_to_a_pinned_branch_is_reported_where_it_listens() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let feature = worktree_on(&main, "app-feature", "feature", true);
+    write(
+        &feature,
+        "procly.toml",
+        &format!("{}[pinned.develop]\n", web_declaring(free_port())),
+    );
+    let started_on = port_of(&procly.procly_in(&feature, &["up", "web"]));
+    git(&feature, &["switch", "--quiet", "--create", "develop"]);
+    let branch_lease = leased_as(&procly, &feature, "web", "PORT");
+    assert_ne!(
+        branch_lease, started_on,
+        "the Worktree now reads the Lease of the branch"
+    );
+
+    let output = procly.procly_in(&feature, &["up", "web"]);
+
+    assert_success(&output);
+    assert_eq!(
+        stdout(&output),
+        format!("web reused http://localhost:{started_on} port {started_on}\n")
+    );
+}
+
+#[test]
+fn a_service_covered_by_a_group_left_running_on_a_switched_worktree_is_reported_where_it_listens() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let feature = worktree_on(&main, "app-feature", "feature", true);
+    write(
+        &feature,
+        "procly.toml",
+        &format!(
+            "{}[services.dev]\ncovers = ['web']\nrun = '{} --port $PORT_WEB_HTTP'\n[pinned.develop]\n",
+            web_declaring(free_port()),
+            test_server().display()
+        ),
+    );
+    assert_success(&procly.procly_in(&feature, &["up", "dev"]));
+    let started_on = leased_as(&procly, &feature, "web", "PORT");
+    git(&feature, &["switch", "--quiet", "--create", "develop"]);
+    assert_ne!(leased_as(&procly, &feature, "web", "PORT"), started_on);
+
+    let covered = procly.procly_in(&feature, &["up", "web"]);
+    let group = procly.procly_in(&feature, &["up", "dev"]);
+
+    assert_success(&covered);
+    assert_eq!(
+        stdout(&covered),
+        format!("web reused (via dev) http://localhost:{started_on} port {started_on}\n")
+    );
+    assert_success(&group);
+    assert_eq!(
+        stdout(&group),
+        format!("dev reused\nweb reused (via dev) http://localhost:{started_on} port {started_on}\n")
+    );
+    let document = common::json_succeeded(&procly.procly_in(&feature, &["up", "web", "--json"]));
+    let web = &document["services"][0];
+    assert_eq!(web["port"], started_on, "{document}");
+    assert_eq!(web["url"], format!("http://localhost:{started_on}"), "{document}");
+}
+
+#[test]
+fn a_port_name_declared_since_a_service_started_is_not_reported_until_it_starts_again() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let port = free_port();
+    write(&main, "procly.toml", &web_declaring(port));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    let declared = format!(
+        "[services.web]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {port}, https = {} }}\n\
+         health = {{ port = 'http' }}\n",
+        test_server().display(),
+        free_port()
+    );
+    write(&main, "procly.toml", &declared);
+
+    let output = procly.procly_in(&main, &["up", "web"]);
+
+    assert_success(&output);
+    assert_eq!(
+        stdout(&output),
+        format!("web reused http://localhost:{port} port {port}\n")
+    );
+}
+
+#[test]
+fn a_lease_declared_foreign_has_no_url_in_what_up_prints() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    let (port, secure) = (free_port(), free_port());
+    write(
+        &main,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = '{} --port {{ports.http}}'\n\
+             ports = {{ http = {port}, https = {{ port = {secure}, foreign = true }} }}\nhealth = {{ port = 'http' }}\n",
+            test_server().display()
+        ),
+    );
+
+    let output = procly.procly_in(&main, &["up", "web"]);
+
+    assert_success(&output);
+    assert_eq!(
+        stdout(&output),
+        format!("web started http://localhost:{port} port {port}, https port {secure}\n")
+    );
+}

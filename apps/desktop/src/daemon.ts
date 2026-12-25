@@ -37,6 +37,11 @@ export type DaemonSnapshot =
  */
 export type Failure = ClientFailure | AppFailure | ProtocolMismatch;
 
+/** What the banner and the screen of a failure are headed by: a silence is not an answer that says why it failed. */
+export function failureTitle(unanswered: boolean): string {
+  return unanswered ? "The Daemon did not answer" : "The Daemon answered with an error";
+}
+
 /** What a rejected command says, whether the Rust side sent a `Failure` or something else broke. */
 export function failureMessage(error: unknown): string {
   if (typeof error === "string") {

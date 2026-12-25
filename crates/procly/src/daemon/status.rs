@@ -28,6 +28,11 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     } = registry;
     let cwd = topology::canonicalize(cwd)?;
     let here = topology::resolve(&cwd)?;
+    // Without `all`, the one Worktree reported, the asker's own, which no other Repository waits for.
+    let mut alone = here.as_ref().filter(|_| !all).map(here_placed);
+    // Every `git` call from here on holds up what is told of other Repositories, down to where their Services are
+    // reached and whether a process on a Lease is expected there.
+    let _others_waiting = topology::others_waiting();
     let owned = owned(registry);
     let statuses = jobs.statuses();
     let mut services = services.statuses();
@@ -39,30 +44,28 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     }
     let containers = composes.isolated();
     // Every Worktree the Daemon ran something in.
-    let known: Vec<&Topology> = services
+    let known: Vec<Topology> = services
         .iter()
-        .map(|(topology, _)| topology)
-        .chain(statuses.iter().filter_map(|(topology, _)| topology.as_ref()))
+        .map(|(topology, _)| topology.clone())
+        .chain(statuses.iter().filter_map(|(topology, _)| topology.clone()))
         .collect();
 
-    let mut git_common_dirs: Vec<&PathBuf> = here.iter().map(|here| &here.git_common_dir).collect();
+    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
+    let mut git_common_dirs: Vec<PathBuf> = here.iter().map(|here| here.git_common_dir.clone()).collect();
     if all {
-        git_common_dirs.extend(known.iter().map(|topology| &topology.git_common_dir));
+        git_common_dirs.extend(known.iter().map(|topology| topology.git_common_dir.clone()));
+        git_common_dirs.extend(held_leases_only(registry, &sighting, &owned, &git_common_dirs));
     }
     git_common_dirs.sort();
     git_common_dirs.dedup();
 
     let mut repositories: Vec<RepositoryStatus> = git_common_dirs
-        .into_iter()
+        .iter()
         .map(|git_common_dir| {
-            let worktrees = match (&here, all) {
-                // One more git call, as the listing of every Worktree of the Repository is not made.
-                (Some(here), false) => vec![Placed {
-                    branch: topology::branch(&here.worktree.path).unwrap_or_default(),
-                    worktree: here.worktree.clone(),
-                    listed: true,
-                }],
-                _ => worktrees(git_common_dir, &known),
+            // Without `all`, the only Repository is the one of `alone`.
+            let worktrees = match alone.take() {
+                Some(placed) => vec![placed],
+                None => worktrees(git_common_dir, &known),
             };
             RepositoryStatus {
                 git_common_dir: git_common_dir.clone(),
@@ -84,6 +87,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                         worktree: placed.worktree,
                         branch: placed.branch,
                         listed: placed.listed,
+                        git_unreadable: placed.git_unreadable,
                         foreign: Vec::new(),
                     })
                     .collect(),
@@ -101,7 +105,6 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .iter()
         .flat_map(|repository| repository.worktrees.iter().map(|status| status.worktree.path.clone()))
         .collect();
-    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
     let mut found = sighting
         .in_worktrees(&reported, &owned, |listener, directory| {
             expected::is_expected(registry, listener, directory)
@@ -113,10 +116,74 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     {
         status.foreign = found.next().unwrap_or_default();
     }
+    let unlisted_leases = if all {
+        unlisted_leases(registry, &repositories)
+    } else {
+        Vec::new()
+    };
     Ok(StatusReport {
         repositories,
         jobs_outside_repositories: jobs_outside(&statuses, all, here.is_none(), &cwd),
+        unlisted_leases,
     })
+}
+
+/// The Leases none of `repositories` carries, under a Worktree or as a Pinned branch Lease, in the order of the
+/// document. A port is held by one Lease at most, so it tells them apart. Empty when the Leases cannot be read, which
+/// the other checks report.
+fn unlisted_leases(registry: &Registry, repositories: &[RepositoryStatus]) -> Vec<LeaseHeld> {
+    let carried: BTreeSet<u16> = repositories
+        .iter()
+        .flat_map(|repository| {
+            repository
+                .worktrees
+                .iter()
+                .flat_map(|status| status.leases.iter().flatten())
+                .chain(&repository.pinned_leases)
+        })
+        .map(|lease| lease.port)
+        .collect();
+    registry
+        .leases
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, port)| !carried.contains(port))
+        .map(|(lease, port)| LeaseHeld {
+            service: lease.service,
+            port_name: lease.port_name,
+            port,
+        })
+        .collect()
+}
+
+/// The Repositories, outside the `listed` ones, of the Leases whose port a process Procly did not start holds,
+/// wherever that process runs, as [`foreign::Sighting::held`] tells. A Repository that only holds Leases is listed for
+/// that long, so that the process Doctor names can be shown. A removed Repository has no Worktree to list. Empty when
+/// the Leases cannot be read, which the other checks report.
+fn held_leases_only(
+    registry: &Registry,
+    sighting: &foreign::Sighting,
+    owned: &foreign::Owned,
+    listed: &[PathBuf],
+) -> Vec<PathBuf> {
+    let candidates: Vec<(PathBuf, u16)> = registry
+        .leases
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(lease, _)| !listed.contains(&lease.repository) && lease.repository.exists())
+        .map(|(lease, port)| (lease.repository, port))
+        .collect();
+    let leased = candidates.iter().map(|(_, port)| *port).collect();
+    let held = sighting.held(&leased, owned, |listener, directory| {
+        expected::is_expected(registry, listener, directory)
+    });
+    candidates
+        .into_iter()
+        .filter(|(_, port)| held.contains(port))
+        .map(|(repository, _)| repository)
+        .collect()
 }
 
 /// The Jobs started outside any Repository that the status reports: every one with `all`, the ones started in `cwd`
@@ -213,24 +280,45 @@ pub(super) fn owned(registry: &Registry) -> foreign::Owned {
     }
 }
 
-/// A Worktree of a Repository, with the branch checked out in it and whether git lists it.
+/// A Worktree of a Repository, with the branch checked out in it, whether git lists it, and why git told neither when
+/// it did not answer.
 struct Placed {
     worktree: Worktree,
     branch: Option<String>,
     listed: bool,
+    git_unreadable: Option<String>,
+}
+
+/// The Worktree `here`, the only one reported without `all`, with one more `git` call to read its branch, as the
+/// listing of every Worktree of the Repository is not made.
+fn here_placed(here: &Topology) -> Placed {
+    let (branch, git_unreadable) = match topology::branch(&here.worktree.path) {
+        Ok(branch) => (branch, None),
+        Err(error) => (None, error.unanswered()),
+    };
+    Placed {
+        worktree: here.worktree.clone(),
+        branch,
+        listed: true,
+        git_unreadable,
+    }
 }
 
 /// The Worktrees git lists for a Repository, followed by the ones its Services and Jobs ran in that git no longer
-/// lists.
-fn worktrees(git_common_dir: &Path, known: &[&Topology]) -> Vec<Placed> {
+/// lists. When git does not answer, only the latter are known, and none of them is told as removed.
+fn worktrees(git_common_dir: &Path, known: &[Topology]) -> Vec<Placed> {
     // A Repository deleted since its Jobs ran is still reported, through the Worktrees they recorded.
-    let mut worktrees: Vec<Placed> = topology::worktrees_on_branches(git_common_dir)
-        .unwrap_or_default()
+    let (listed, unanswered) = match topology::worktrees_on_branches(git_common_dir) {
+        Ok(listed) => (listed, None),
+        Err(error) => (Vec::new(), error.unanswered()),
+    };
+    let mut worktrees: Vec<Placed> = listed
         .into_iter()
         .map(|(worktree, branch)| Placed {
             worktree,
             branch,
             listed: true,
+            git_unreadable: None,
         })
         .collect();
     for topology in known {
@@ -242,7 +330,8 @@ fn worktrees(git_common_dir: &Path, known: &[&Topology]) -> Vec<Placed> {
             worktrees.push(Placed {
                 worktree: topology.worktree.clone(),
                 branch: None,
-                listed: false,
+                listed: unanswered.is_some(),
+                git_unreadable: unanswered.clone(),
             });
         }
     }
@@ -336,6 +425,7 @@ mod tests {
             },
             branch: None,
             listed: true,
+            git_unreadable: None,
             services: rows
                 .iter()
                 .map(|(service, state)| ServiceStatus {

@@ -200,6 +200,9 @@ pub enum Response {
         output: String,
         /// The Service that needs this one, when `up` was asked for that one instead.
         needed_by: Option<String>,
+        /// What holds a port of a Lease of the Service, one line each. Empty from a Daemon older than the key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// The variables Procly injects into the Service, by name.
     Env {
@@ -861,6 +864,12 @@ pub struct StatusReport {
     pub repositories: Vec<RepositoryStatus>,
     /// Jobs started in a directory outside any Repository.
     pub jobs_outside_repositories: Vec<JobStatus>,
+    /// With `all`, every Lease the report gives to no Worktree and to no Repository, such as the one of a removed
+    /// Worktree that has no row, and those of a Repository that is not listed. So a port a Foreign process holds is
+    /// told as leased wherever its Lease belongs. Left out when empty, without `all`, when the Leases cannot be read,
+    /// and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted_leases: Vec<LeaseHeld>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -887,6 +896,10 @@ pub struct WorktreeStatus {
     /// Whether `git worktree list` still lists the Worktree. A Worktree the Daemon ran something in, and that git
     /// no longer lists, is reported with `false`.
     pub listed: bool,
+    /// Why `git` told nothing of the Worktree, which then has no `branch` and counts as `listed`. Left out when git
+    /// answered, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_unreadable: Option<String>,
     pub services: Vec<ServiceStatus>,
     pub jobs: Vec<JobStatus>,
     /// What runs in the Worktree without Procly having started it. Left out when empty, so that the status of a
@@ -1705,6 +1718,7 @@ mod tests {
             },
             branch: branch.map(str::to_owned),
             listed,
+            git_unreadable: None,
             services: vec![ServiceStatus {
                 service: "web".to_owned(),
                 port: Some(24000),
@@ -1735,8 +1749,48 @@ mod tests {
                 pinned_leases,
             }],
             jobs_outside_repositories: Vec::new(),
+            unlisted_leases: Vec::new(),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_leases_no_repository_of_the_status_carries_are_additive_in_both_directions() {
+        /// The status as a client older than the key reads it.
+        #[derive(Deserialize)]
+        struct StatusReportBefore {
+            jobs_outside_repositories: Vec<JobStatus>,
+        }
+        let unlisted = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "http".to_owned(),
+            port: 24001,
+        }];
+
+        let line = encode(Response::Status(StatusReport {
+            unlisted_leases: unlisted.clone(),
+            ..StatusReport::default()
+        }))
+        .unwrap();
+
+        assert!(
+            line.contains(r#""unlisted_leases":[{"service":"web","port_name":"http","port":24001}]"#),
+            "{line}"
+        );
+        let before: StatusReportBefore = serde_json::from_str(&line).unwrap();
+        assert!(before.jobs_outside_repositories.is_empty());
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.unlisted_leases, unlisted);
+
+        // A Daemon older than the key sends none, which a status that carries every Lease reads as too.
+        let older = status_line(worktree_status(None, true));
+        assert!(!older.contains("unlisted_leases"), "{older}");
+        let Ok(Response::Status(report)) = decode::<Response>(&older) else {
+            panic!("the line decodes to a status report: {older}");
+        };
+        assert_eq!(report.unlisted_leases, Vec::new());
     }
 
     #[test]
@@ -1835,6 +1889,23 @@ mod tests {
             panic!("the line decodes to a status report: {line}");
         };
         assert_eq!(report.repositories[0].worktrees[0].leases, Some(held));
+    }
+
+    #[test]
+    fn why_git_told_nothing_of_a_worktree_is_left_out_when_it_answered() {
+        let answered = status_line(worktree_status(None, true));
+        let mut unread = worktree_status(None, true);
+        unread.git_unreadable = Some("git did not answer within 5 s".to_owned());
+        let unread = status_line(unread);
+
+        assert!(!answered.contains("git_unreadable"), "{answered}");
+        for (line, expected) in [(answered, None), (unread, Some("git did not answer within 5 s"))] {
+            let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+                panic!("the line decodes to a status report: {line}");
+            };
+            let status = &report.repositories[0].worktrees[0];
+            assert_eq!(status.git_unreadable.as_deref(), expected);
+        }
     }
 
     #[test]

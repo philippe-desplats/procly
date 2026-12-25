@@ -456,6 +456,7 @@ mod tests {
                         },
                         branch: Some("main".to_owned()),
                         listed: true,
+                        git_unreadable: None,
                         services,
                         jobs: Vec::new(),
                         foreign: Vec::new(),
@@ -464,6 +465,7 @@ mod tests {
                     }],
                 }],
                 jobs_outside_repositories: Vec::new(),
+                unlisted_leases: Vec::new(),
             })),
         })
     }

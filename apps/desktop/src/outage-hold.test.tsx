@@ -152,6 +152,32 @@ const answeredBadly: { name: string; update: Update }[] = [
   },
 ];
 
+/** The Daemon states that take the window as soon as they are told, with what the toast then says. */
+const screensAtOnce: { name: string; update: Update; heading: string; refusal: string }[] = [
+  {
+    name: "no Daemon",
+    update: unreachable,
+    heading: "The Daemon is not running",
+    refusal: "The Daemon is not running, nothing was sent",
+  },
+  {
+    name: "another protocol version",
+    update: {
+      at_ms: AT + 2000,
+      failure: {
+        kind: "protocol_mismatch",
+        message: "protocol version 21 is not supported, this procly speaks version 22",
+        daemon_protocol: 21,
+        app_protocol: 22,
+      },
+      needs_you: needsYou,
+      seen: [SEEN],
+    },
+    heading: "The Daemon runs an older version",
+    refusal: "The Daemon speaks another protocol, nothing was sent",
+  },
+];
+
 interface Call {
   command: string;
   args: unknown;
@@ -544,25 +570,57 @@ describe("while the Daemon does not answer", () => {
     },
   );
 
-  // No Daemon took the connection: it did not answer either, and the screen that says so takes the whole window.
-  it.each(surfaces.filter(({ outlives }) => outlives === true))(
-    "sends nothing from $name once no Daemon accepts the connection",
-    async ({ command, reach }) => {
-      const calls = await open();
-      const gesture = await reach(calls);
-      calls.length = 0;
-      await tick(unreachable);
+  // Each of these takes the whole window at once, a context menu shown before stays open over it.
+  describe.each(screensAtOnce)("on the screen of $name", ({ update, heading, refusal }) => {
+    it.each(surfaces.filter(({ outlives }) => outlives === true))(
+      "sends nothing from $name, and says why",
+      async ({ command, reach }) => {
+        const calls = await open();
+        const gesture = await reach(calls);
+        calls.length = 0;
+        await tick(update);
+        expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
 
-      await gesture();
+        await gesture();
 
-      expect(sent(calls)).toEqual([]);
-      expect(screen.getByText(NOTHING_SENT)).toBeInTheDocument();
+        expect(sent(calls)).toEqual([]);
+        expect(screen.getByText(refusal)).toBeInTheDocument();
 
-      await tick(answered);
-      await gesture();
-      expect(sent(calls)).toContain(command);
-    },
-  );
+        await tick(answered);
+        await gesture();
+        expect(sent(calls)).toContain(command);
+      },
+    );
+  });
+
+  // A Daemon that answered badly is only blocking once the outage has lasted long enough.
+  describe.each(answeredBadly)("on the screen that follows $name", ({ update }) => {
+    it.each(surfaces.filter(({ outlives }) => outlives === true))(
+      "sends nothing from $name, and says why",
+      async ({ command, reach }) => {
+        const calls = await open();
+        const gesture = await reach(calls);
+        calls.length = 0;
+        vi.useFakeTimers();
+        await tick(update);
+        await act(async () => {
+          vi.advanceTimersByTime(31_000);
+        });
+        expect(
+          screen.getByRole("heading", { name: "The Daemon answered with an error" }),
+        ).toBeInTheDocument();
+
+        await gesture();
+
+        expect(sent(calls)).toEqual([]);
+        expect(screen.getByText("The Daemon answered with an error, nothing was sent")).toBeInTheDocument();
+
+        await tick(answered);
+        await gesture();
+        expect(sent(calls)).toContain(command);
+      },
+    );
+  });
 
   it("sends nothing once the Daemon closes the connection before it answers", async () => {
     const calls = await open();

@@ -414,6 +414,7 @@ mod tests {
             },
             branch: None,
             listed: true,
+            git_unreadable: None,
             services: Vec::new(),
             jobs: Vec::new(),
             foreign: Vec::new(),
@@ -453,6 +454,7 @@ mod tests {
                 worktrees,
             }],
             jobs_outside_repositories: Vec::new(),
+            unlisted_leases: Vec::new(),
         }
     }
 

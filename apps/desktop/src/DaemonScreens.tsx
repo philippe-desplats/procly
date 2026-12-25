@@ -3,11 +3,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
 import { CopyBox } from "./CopyBox";
-import { failureMessage, type DaemonSnapshot, type DaemonStore } from "./daemon";
+import { failureMessage, failureTitle, type DaemonSnapshot, type DaemonStore } from "./daemon";
 import { FactIcon } from "./FactIcon";
 import { daemonVersionOf, useDoctor, type DoctorStore } from "./doctor";
 import { ChecksWithoutDaemon } from "./DoctorScreen";
 import { GlyphMark } from "./Glyph";
+import { RetryButton, type Retry } from "./RetryButton";
 import { Sheet, useReturnFocus } from "./Sheet";
 import { formatMoment } from "./time";
 
@@ -70,11 +71,13 @@ export function DaemonStateScreen({
   store,
   doctor,
   lastAnswer,
+  retry,
 }: {
   snapshot: BlockingSnapshot;
   store: DaemonStore;
   doctor: DoctorStore;
   lastAnswer: number | null;
+  retry: Retry;
 }) {
   switch (snapshot.kind) {
     case "no-daemon":
@@ -83,9 +86,10 @@ export function DaemonStateScreen({
       return <DaemonOfAnotherVersion daemon={snapshot.daemon} app={snapshot.app} store={store} />;
     case "failure":
       return (
-        <DaemonDidNotAnswer
+        <DaemonGaveNoStatus
           message={snapshot.message}
-          store={store}
+          unanswered={snapshot.unanswered}
+          retry={retry}
           doctor={doctor}
           lastAnswer={lastAnswer}
         />
@@ -141,29 +145,31 @@ function FailureLine({ message, role }: { message: string; role?: "alert" }) {
  * since the window opened. The poller keeps asking, and the window recovers on the next Status. The screen has no bottom bar, and keeps
  * the release of the Daemon with the time of the last Status that answered.
  */
-function DaemonDidNotAnswer({
+function DaemonGaveNoStatus({
   message,
-  store,
+  unanswered,
+  retry,
   doctor,
   lastAnswer,
 }: {
   message: string;
-  store: DaemonStore;
+  unanswered: boolean;
+  retry: Retry;
   doctor: DoctorStore;
   lastAnswer: number | null;
 }) {
   const version = daemonVersionOf(useDoctor(doctor, null));
   const again = useRef<HTMLButtonElement>(null);
-  const retry = (): void => {
-    void store.refresh();
-  };
-  // Try Again is the default of the screen: it takes the focus, and an Enter nothing else takes.
+  // Try Again is the default of the screen: it takes the focus, and an Enter nothing else takes. It takes the focus
+  // again once an answer came, since it was disabled meanwhile.
   useEffect(() => {
-    again.current?.focus();
-  }, []);
-  useEnterOnNothing(retry);
+    if (!retry.waiting) {
+      again.current?.focus();
+    }
+  }, [retry.waiting]);
+  useEnterOnNothing(retry.ask);
   return (
-    <StateScreen title="The Daemon did not answer">
+    <StateScreen title={failureTitle(unanswered)}>
       <p className="muted">
         Its Services may still run, Procly cannot see them until it answers. This window keeps asking.
       </p>
@@ -174,10 +180,7 @@ function DaemonDidNotAnswer({
         </p>
       )}
       <p>
-        <button ref={again} type="button" className="button" onClick={retry}>
-          <FactIcon icon="refresh" />
-          Try Again
-        </button>
+        <RetryButton ref={again} retry={retry} />
       </p>
     </StateScreen>
   );
