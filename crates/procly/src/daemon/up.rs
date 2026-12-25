@@ -850,7 +850,8 @@ fn start_service(
             ..
         } => {
             // `touched` holds the Services a Group covers, and the Service itself when it is no Group.
-            registry.ended.started(&worktree, name, &touched);
+            let runs = |other: &str| registry.services.runs(&worktree, other);
+            registry.ended.started(&worktree, name, &touched, runs);
             let (registry, service) = (Arc::clone(registry), Arc::clone(service));
             tokio::spawn(async move {
                 service.ended().await;

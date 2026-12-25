@@ -245,6 +245,17 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     ]);
   });
 
+  it("says so on the tile of a Service that a listed Group covered", async () => {
+    rust({ ...ENDED, services: ["dev"], covered: ["web"] });
+
+    await section();
+
+    expect(tileMetas()).toEqual([
+      ["web", "ended by the Daemon stop"],
+      ["worker", "never started"],
+    ]);
+  });
+
   it("dismisses the list from there too", async () => {
     const { calls } = rust(ENDED);
     const ended = await section();

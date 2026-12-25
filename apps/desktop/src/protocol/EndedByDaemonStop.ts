@@ -12,6 +12,11 @@ export type EndedByDaemonStop = {
  */
 services: Array<string>, 
 /**
+ * The Services the Groups of `services` covered, which ran through them and start again with them. Left out when
+ * empty.
+ */
+covered?: Array<string>, 
+/**
  * The Jobs that never finished.
  */
 jobs: Array<InterruptedJob>, 

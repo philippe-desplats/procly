@@ -155,7 +155,10 @@ export function ServiceTile({
   };
   const failed = useFailed(key);
   const marked = isSeen(seen, key);
-  const endedByStop = worktree.ended_by_daemon_stop?.services.includes(service.service) ?? false;
+  const ended = worktree.ended_by_daemon_stop ?? null;
+  // A Service a listed Group covered ended with it, and only the Group is listed.
+  const endedByStop =
+    ended !== null && [...ended.services, ...(ended.covered ?? [])].includes(service.service);
   return (
     <Tile
       target={{ kind: "service", worktree: worktree.path, service: service.service }}

@@ -682,6 +682,7 @@ mod tests {
     #[test]
     fn what_a_daemon_stop_ended_is_one_line_per_worktree_between_the_failures_and_the_foreign_processes() {
         let ended = EndedByDaemonStop {
+            covered: Vec::new(),
             services: vec!["web".to_owned(), "worker".to_owned()],
             jobs: Vec::new(),
             start_command: Some("(cd /p/work/acme/web && procly up web && procly up worker)".to_owned()),

@@ -267,7 +267,7 @@ A Worktree carries `ended_by_daemon_stop` while Services or Jobs that a [stop of
 "ended_by_daemon_stop":{"services":["web","worker"],"jobs":[{"id":"3f9a1c2e","command":"bun test","cwd":"/home/me/app"}],"start_command":"(cd /home/me/app && procly up web && procly up worker)"}
 ```
 
-`services` holds the names of the Services, sorted, a Group under its own name. `jobs` holds the Jobs that never finished, whose `id` the Daemon no longer knows, so `wait` and `logs` do not answer for it. `start_command` starts the Services again from any directory, and is left out when only Jobs are listed. The key was added without a change of the schema version, and is left out when nothing is listed and by a Daemon older than the key.
+`services` holds the names of the Services, sorted, a Group under its own name. `covered` holds the Services the Groups of `services` covered, which ended with them, and is left out when there is none. `jobs` holds the Jobs that never finished, whose `id` the Daemon no longer knows, so `wait` and `logs` do not answer for it. `start_command` starts the Services again from any directory, and is left out when only Jobs are listed. The key was added without a change of the schema version, and is left out when nothing is listed and by a Daemon older than the key.
 
 `procly status --dismiss-ended` forgets the list of the current Worktree, then prints the status as `procly status` does, with `--json` too. It cannot be combined with `--all`, and exits with 0 when nothing was listed.
 

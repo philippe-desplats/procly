@@ -351,6 +351,7 @@ mod tests {
     fn a_name_a_worktree_holds_never_breaks_the_lines_of_what_a_daemon_stop_ended() {
         let mut text = String::new();
         let ended = EndedByDaemonStop {
+            covered: Vec::new(),
             services: vec!["we\nb".to_owned()],
             jobs: vec![InterruptedJob {
                 id: "ea79fa81".to_owned(),

@@ -100,9 +100,101 @@ fn declare_covered_api(dir: &Path) {
     declare(dir, &["api"], &group);
 }
 
-/// Starts `started` while the record cannot be written, so that what is `listed` stays on the list, then stops the
-/// Daemon with both to tell of.
-fn stop_with_a_start_the_record_missed(procly: &Procly, dir: &Path, listed: &str, started: &str) {
+/// Declares `api` and `web` in the Worktree `dir`, and `dev`, a Group that covers both.
+fn declare_covered_api_and_web(dir: &Path) {
+    let group = format!(
+        "[services.dev]\nrun = '{server} --port $PORT_WEB_HTTP & exec {server} --port $PORT_API_HTTP'\n\
+         covers = ['api', 'web']\n",
+        server = common::test_server().display()
+    );
+    declare(dir, &["api", "web"], &group);
+}
+
+/// The state of each Service the status of the Worktree `dir` has a row for, by name.
+fn states(procly: &Procly, dir: &Path) -> Vec<(String, String)> {
+    let document = json_succeeded(&procly.procly_in(dir, &["status", "--json"]));
+    let text = |value: &Value| value.as_str().expect("a text").to_owned();
+    let mut states: Vec<_> = document["repositories"][0]["worktrees"][0]["services"]
+        .as_array()
+        .expect("the rows")
+        .iter()
+        .map(|row| (text(&row["service"]), text(&row["state"])))
+        .collect();
+    states.sort();
+    states
+}
+
+/// Runs the start command of the Worktree `dir`, whose list holds `api` and `web`, and expects both to run on their own.
+fn start_api_and_web_again(procly: &Procly, dir: &Path) {
+    assert_eq!(ended_services(procly, dir), ["api", "web"]);
+    run_start_command(procly, dir);
+    let healthy = |name: &str| (name.to_owned(), "healthy".to_owned());
+    let running: Vec<_> = states(procly, dir)
+        .into_iter()
+        .filter(|(_, state)| state == "healthy")
+        .collect();
+    assert_eq!(running, [healthy("api"), healthy("web")]);
+    assert_eq!(list(procly, dir), None);
+}
+
+#[test]
+fn the_other_services_of_a_listed_group_take_its_place_once_one_it_covers_starts_on_its_own() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api_and_web(&main);
+    succeed(&procly, &main, &["up", "dev"]);
+    stop_daemon(&procly);
+    let ended = list(&procly, &main).expect("a list");
+    assert_eq!(
+        (&ended["services"], &ended["covered"]),
+        (&json!(["dev"]), &json!(["api", "web"]))
+    );
+
+    succeed(&procly, &main, &["up", "api"]);
+    let ended = list(&procly, &main).expect("a list");
+    assert_eq!(
+        ended["services"],
+        json!(["web"]),
+        "web ran in dev and nothing started it since"
+    );
+    assert_eq!(ended.get("covered"), None);
+    stop_daemon(&procly);
+
+    start_api_and_web_again(&procly, &main);
+}
+
+#[test]
+fn the_other_services_of_a_listed_group_take_its_place_once_a_stop_records_one_it_covers() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api_and_web(&main);
+
+    stop_with_a_start_the_record_missed(&procly, &main, "dev", "api");
+
+    start_api_and_web_again(&procly, &main);
+}
+
+#[test]
+fn a_group_a_killed_daemon_left_running_is_never_listed_nor_are_the_services_it_covers() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api_and_web(&main);
+    succeed(&procly, &main, &["up", "dev"]);
+    stop_daemon(&procly);
+    let record = procly.state_dir().join("ended.json");
+    let recorded = std::fs::read(&record).expect("the stop wrote its record");
+    succeed(&procly, &main, &["up", "dev"]);
+
+    // What a Daemon killed in the middle of its stop leaves: the record is written, the Group still runs.
+    procly.kill_daemon();
+    std::fs::write(&record, recorded).expect("put the record back");
+
+    assert_eq!(states(&procly, &main), [("dev".to_owned(), "healthy".to_owned())]);
+    assert_eq!(list(&procly, &main), None);
+}
+
+/// Has a stop end `listed`, then starts `started` while the record cannot be written, so that `listed` stays on the list.
+fn start_the_record_misses(procly: &Procly, dir: &Path, listed: &str, started: &str) {
     succeed(procly, dir, &["up", listed]);
     stop_daemon(procly);
     // The Daemon reads the record here, and keeps it.
@@ -117,7 +209,24 @@ fn stop_with_a_start_the_record_missed(procly: &Procly, dir: &Path, listed: &str
         "the start could not clear the list"
     );
     std::fs::remove_dir(&record).expect("remove the directory");
+}
+
+/// [`start_the_record_misses`], then a stop of the Daemon with both to tell of.
+fn stop_with_a_start_the_record_missed(procly: &Procly, dir: &Path, listed: &str, started: &str) {
+    start_the_record_misses(procly, dir, listed, started);
     stop_daemon(procly);
+}
+
+#[test]
+fn a_service_that_runs_does_not_take_the_place_of_the_listed_group_that_covered_it() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api_and_web(&main);
+    start_the_record_misses(&procly, &main, "dev", "web");
+
+    succeed(&procly, &main, &["up", "api"]);
+
+    assert_eq!(list(&procly, &main), None, "web already runs, on its own");
 }
 
 #[test]

@@ -933,6 +933,10 @@ pub struct WorktreeStatus {
 pub struct EndedByDaemonStop {
     /// The Services, by name, a Group under its own name and not under those of the Services it covers.
     pub services: Vec<String>,
+    /// The Services the Groups of `services` covered, which ran through them and start again with them. Left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<String>,
     /// The Jobs that never finished.
     pub jobs: Vec<InterruptedJob>,
     /// The command that starts `services` again from any directory. Left out when there is none.
@@ -1838,6 +1842,7 @@ mod tests {
             services: Vec<ServiceStatus>,
         }
         let ended = EndedByDaemonStop {
+            covered: Vec::new(),
             services: vec!["web".to_owned()],
             jobs: vec![InterruptedJob {
                 id: "ea79fa81".to_owned(),

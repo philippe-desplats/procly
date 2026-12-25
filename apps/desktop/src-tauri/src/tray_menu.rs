@@ -896,6 +896,7 @@ mod tests {
         let stop = |services: &[&str]| NeedsYou::DaemonStop {
             worktree: PathBuf::from("/p/work/acme/web-fix"),
             ended: EndedByDaemonStop {
+                covered: Vec::new(),
                 services: services.iter().map(|&service| service.to_owned()).collect(),
                 jobs: vec![InterruptedJob {
                     id: "ea79fa81".to_owned(),

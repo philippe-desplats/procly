@@ -153,9 +153,10 @@ impl Registry {
                 // A Daemon killed in the middle of its stop recorded Services it never ended, which run again here.
                 let (ended, running) = (Arc::clone(&self.ended), self.services.running());
                 let _ = tokio::task::spawn_blocking(move || {
+                    // The Services a Group covers are in `running` by their own name too, so each one that runs has its
+                    // turn here, whatever took the place of its Group before.
                     for (worktree, service) in running {
-                        // The Services a Group covers are in `running` by their own name too.
-                        ended.started(&worktree, &service, &[]);
+                        ended.started(&worktree, &service, &[], |_| false);
                     }
                 })
                 .await;
