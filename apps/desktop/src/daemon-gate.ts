@@ -1,9 +1,29 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef } from "react";
 
+import type { DaemonSnapshot } from "./daemon";
 import { useToast } from "./Toast";
 
-/** What a toast says when the developer asks for a command while the Daemon does not answer. */
-const NOTHING_SENT = "The Daemon did not answer, nothing was sent";
+/**
+ * What a toast says when a command is refused, `null` while commands may be sent. `answer` is what the poller last
+ * said and `snapshot` what the window draws of it. A command is refused under every screen that takes the window, and
+ * while the Daemon gives no answer, when what is on screen is old. A Daemon that answered something other than a
+ * Status is not held while its last Status stays on screen.
+ */
+export function refusalOf(answer: DaemonSnapshot, snapshot: DaemonSnapshot): string | null {
+  switch (answer.kind) {
+    case "no-daemon":
+      return "The Daemon is not running, nothing was sent";
+    case "protocol-mismatch":
+      return "The Daemon speaks another protocol, nothing was sent";
+    case "failure":
+      if (answer.unanswered) {
+        return "The Daemon did not answer, nothing was sent";
+      }
+      return snapshot.kind === "failure" ? "The Daemon answered with an error, nothing was sent" : null;
+    default:
+      return null;
+  }
+}
 
 /** Says whether a command may be sent now, and, when it may not, says so in a toast. */
 export type MaySend = () => boolean;
@@ -16,20 +36,20 @@ export function useMaySend(): MaySend {
 }
 
 /**
- * The gate of the window, shut while `held`, that is while the Daemon does not answer. The function stays the same from
- * one render to the next and reads the newest answer, so a context menu shown before an outage sends nothing during it.
+ * The gate of the window, shut while `refusal` says why. The function stays the same from one render to the next and
+ * reads the newest one, so a context menu shown before an outage sends nothing during it.
  */
-export function useDaemonGate(held: boolean): MaySend {
+export function useDaemonGate(refusal: string | null): MaySend {
   const say = useToast();
-  const shut = useRef(held);
+  const why = useRef(refusal);
   useLayoutEffect(() => {
-    shut.current = held;
-  }, [held]);
+    why.current = refusal;
+  }, [refusal]);
   return useCallback(() => {
-    if (!shut.current) {
+    if (why.current === null) {
       return true;
     }
-    say(NOTHING_SENT, "warning");
+    say(why.current, "warning");
     return false;
   }, [say]);
 }

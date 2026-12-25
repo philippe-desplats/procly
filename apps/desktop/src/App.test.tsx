@@ -1244,7 +1244,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     });
     vi.useRealTimers();
 
-    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "The Daemon answered with an error" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
     expect(document.querySelectorAll(".row-reason")).toHaveLength(0);
   });

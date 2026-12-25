@@ -15,7 +15,7 @@ import {
 import { rowMenu, useContextMenu, worktreeMenu } from "./context-menu";
 import { DaemonStateScreen, isBlocking, type BlockingSnapshot } from "./DaemonScreens";
 import { failureMessage, type DaemonSnapshot, type DaemonStore, type FailureKey } from "./daemon";
-import { MaySendContext, useDaemonGate } from "./daemon-gate";
+import { MaySendContext, refusalOf, useDaemonGate } from "./daemon-gate";
 import {
   createDoctorStore,
   daemonVersionOf,
@@ -38,6 +38,7 @@ import { useOutputTabs, type OutputTab } from "./tabs";
 import { PrimaryActionHidden, PrimaryActionSlot, ShownRepositories, type NamedAction } from "./PrimaryAction";
 import { endedItems, runningItems, type EndedItem, type RunningItem } from "./release";
 import { ReleaseSheet } from "./ReleaseSheet";
+import { useRetry } from "./RetryButton";
 import { SelectionContext, useRowDoubleClick } from "./selectable";
 import { foreignToShow, resolve, selectedKey, type Selection } from "./selection";
 import { failureKeyOf, SelectedPanel } from "./SelectedPanel";
@@ -100,12 +101,13 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
   const answer = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // What the window draws: the last Status stays on screen while a short outage lasts.
   const { snapshot, outage } = useOutage(answer);
-  // While the Daemon does not answer, what is on screen is old: no primary action is offered and no command is sent.
-  // The answer says so for as long as it lasts, past the outage too, and when no Daemon accepts the connection: the
-  // blocking screen has then taken the window and a context menu shown before is still open. A Daemon that answered
-  // something other than a Status is not held.
-  const held = answer.kind === "no-daemon" || (answer.kind === "failure" && answer.unanswered);
-  const maySend = useDaemonGate(held);
+  // While the Daemon does not answer, what is on screen is old, and under a screen that takes the window there is
+  // nothing to act on: no primary action is offered and no command is sent, a context menu shown before included.
+  const refusal = refusalOf(answer, snapshot);
+  const held = refusal !== null;
+  const maySend = useDaemonGate(refusal);
+  // Held here, so that it still waits when the blocking screen replaces the banner.
+  const retry = useRetry(answer.kind === "loading" ? null : answer.at, store.refresh);
   const [view, setCurrentView] = useState<View>({ kind: "overview" });
   const [selection, setSelection] = useState<Selection | null>(null);
   // The pane of the items, and the filter typing on it drives.
@@ -604,7 +606,15 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
 
   // Without a Daemon to read there is nothing for a sidebar or a drawer to hold, so the window is one screen.
   if (isBlocking(snapshot)) {
-    return <DaemonStateScreen snapshot={snapshot} store={store} doctor={doctor} lastAnswer={lastAnswer} />;
+    return (
+      <DaemonStateScreen
+        snapshot={snapshot}
+        store={store}
+        doctor={doctor}
+        lastAnswer={lastAnswer}
+        retry={retry}
+      />
+    );
   }
 
   return (
@@ -656,7 +666,7 @@ function Window({ store, doctor: given, orphans: givenOrphans }: AppProps) {
                     </nav>
                     {/* Greyed while the Daemon does not answer: what is on screen is the last thing it said. */}
                     <div className={outage === null ? "workspace" : "workspace stale"}>
-                      {outage === null ? null : <OutageBanner outage={outage} onRetry={refresh} />}
+                      {outage === null ? null : <OutageBanner outage={outage} retry={retry} />}
                       <main ref={center} className="pane center">
                         {openingError === null ? null : (
                           <p role="alert" className="error">

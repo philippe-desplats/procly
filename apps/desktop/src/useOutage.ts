@@ -7,9 +7,13 @@ export const OUTAGE_LIMIT_MS = 30_000;
 
 type StatusSnapshot = Extract<DaemonSnapshot, { kind: "status" }>;
 
-/** An outage still short enough for the last state to stay on screen: why, since how long, and when a Status last answered. */
+/**
+ * An outage still short enough for the last state to stay on screen: why, since how long, and when a Status last
+ * answered. `unanswered` when the Daemon gave no answer at all.
+ */
 export interface Outage {
   message: string;
+  unanswered: boolean;
   seconds: number;
   lastStatusAt: number;
 }
@@ -55,6 +59,11 @@ export function useOutage(answer: DaemonSnapshot): { snapshot: DaemonSnapshot; o
   }
   return {
     snapshot: kept,
-    outage: { message: answer.message, seconds: Math.floor(elapsed / 1000), lastStatusAt: kept.at },
+    outage: {
+      message: answer.message,
+      unanswered: answer.unanswered,
+      seconds: Math.floor(elapsed / 1000),
+      lastStatusAt: kept.at,
+    },
   };
 }
