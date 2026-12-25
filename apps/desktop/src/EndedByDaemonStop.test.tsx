@@ -225,6 +225,26 @@ describe("what the last Daemon stop ended, on the Worktree", () => {
     expect(copied).toEqual([COMMAND]);
   });
 
+  /** The last line of the tile of each Service on the screen, by its name. */
+  function tileMetas(): (string | null | undefined)[][] {
+    const services = within(screen.getByRole("main")).getByRole("region", { name: "Services" });
+    return [...services.querySelectorAll(".tile")].map((tile) => [
+      tile.querySelector(".tile-name")?.textContent,
+      tile.querySelector(".tile-meta")?.textContent,
+    ]);
+  }
+
+  it("says on the tile of a listed Service that the Daemon stop ended it, and on no other tile", async () => {
+    rust({ ...ENDED, services: ["web"] });
+
+    await section();
+
+    expect(tileMetas()).toEqual([
+      ["web", "ended by the Daemon stop"],
+      ["worker", "never started"],
+    ]);
+  });
+
   it("dismisses the list from there too", async () => {
     const { calls } = rust(ENDED);
     const ended = await section();

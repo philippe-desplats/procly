@@ -849,10 +849,8 @@ fn start_service(
             outcome: StartOutcome::Started,
             ..
         } => {
-            // A Group runs the Services it covers too, whichever of them the last Daemon stop ended.
-            registry
-                .ended
-                .started(&worktree, touched.iter().chain(std::iter::once(&name.to_owned())));
+            // `touched` holds the Services a Group covers, and the Service itself when it is no Group.
+            registry.ended.started(&worktree, name, &touched);
             let (registry, service) = (Arc::clone(registry), Arc::clone(service));
             tokio::spawn(async move {
                 service.ended().await;

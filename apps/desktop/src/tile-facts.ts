@@ -38,11 +38,17 @@ export function leaseFact(port: number | null): string {
 /**
  * The facts of a Process service or a Group, read at `at`: how long it has been up and when it started while it is
  * healthy, when it started otherwise, with its Lease while it restarts or once it failed, and that it never started when
- * the Daemon has no row for it. `failed` says whether its end is a failure.
+ * the Daemon has no row for it, unless the stop of the last Daemon ended it. `failed` says whether its end is a failure,
+ * `endedByStop` whether it is on the list of what that stop ended.
  */
-export function serviceFacts(service: ServiceStatus, failed: boolean, at: number): TileFacts {
+export function serviceFacts(
+  service: ServiceStatus,
+  failed: boolean,
+  at: number,
+  endedByStop = false,
+): TileFacts {
   if (service.state === "stopped") {
-    return { meta: "never started", fact: "" };
+    return { meta: endedByStop ? "ended by the Daemon stop" : "never started", fact: "" };
   }
   const short = formatShortMoment(service.started_at, at);
   // "started 4 Nov 19:31" does not fit the line of a tile, so the day of another day stands for the word.

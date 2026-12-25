@@ -130,7 +130,7 @@ repository /home/me/app/.git
       forget this list with procly status --dismiss-ended
 ```
 
-Procly starts none of them on its own. A Service leaves the list once it is started again, whoever starts it, a covered Service also when its Group starts. The whole list of a Worktree goes with `procly status --dismiss-ended`, run in that Worktree, with Dismiss in the desktop app, or with its [Worktree release](worktree-release.md). What is left stays listed across the next stops of the Daemon.
+Procly starts none of them on its own. A Service leaves the list once it is started again, whoever starts it, a covered Service also when its Group starts, and a Group also when a Service it covers starts on its own, since the Group could not start over it. The whole list of a Worktree goes with `procly status --dismiss-ended`, run in that Worktree, with Dismiss in the desktop app, or with its [Worktree release](worktree-release.md). What is left stays listed across the next stops of the Daemon.
 
 - A Service that had already ended, or that a `procly down` was stopping, is not listed, nor is a Compose service, whose container [keeps running](#containers-after-a-crash-or-a-restart).
 - A Job is listed as interrupted, with its command. Running the same command again starts another Job and does not take it off the list. A Job started outside any Repository has no Worktree to be listed under, and is left out.

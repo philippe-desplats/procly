@@ -145,7 +145,7 @@ export function WorktreeScreen({
                 <ServiceTile
                   key={service.service}
                   service={service}
-                  worktree={worktree.path}
+                  worktree={worktree}
                   seen={seen}
                   at={at}
                 />

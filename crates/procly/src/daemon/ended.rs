@@ -1,10 +1,11 @@
 //! What a Daemon stop ended: the Services and Jobs that ran in each Worktree when the Daemon was told to stop, written to
 //! a document of the state directory before they are ended, so that the next Daemon tells which ones to start again.
 //!
-//! Nothing here starts anything. A Service leaves the list once it is started again by any path, and the whole list of a
-//! Worktree goes once it is dismissed or the Worktree is released.
+//! Nothing here starts anything. A Service leaves the list once it is started again by any path, with the Services it
+//! covers and the Groups covering it, and the whole list of a Worktree goes once it is dismissed or the Worktree is
+//! released.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -25,13 +26,23 @@ struct EndedRecord {
     /// The common git directory identifying the Repository.
     repository: PathBuf,
     worktree: Worktree,
-    services: BTreeSet<String>,
+    /// The Services by name, each with the ones it covered when it ran, none unless it is a Group. A Group and a Service
+    /// it covers are never both there, since neither starts while the other runs on its own.
+    services: BTreeMap<String, Vec<String>>,
     jobs: Vec<InterruptedJob>,
 }
 
 impl EndedRecord {
     fn is_empty(&self) -> bool {
         self.services.is_empty() && self.jobs.is_empty()
+    }
+
+    /// Takes off the list what the run of `service`, which covers `covers`, stands for or stands in the way of: itself,
+    /// the Services it covers and the Groups that cover it.
+    fn clear(&mut self, service: &str, covers: &[String]) {
+        self.services.retain(|listed, listed_covers| {
+            listed != service && !covers.contains(listed) && !listed_covers.iter().any(|covered| covered == service)
+        });
     }
 
     fn topology(&self) -> Topology {
@@ -43,9 +54,9 @@ impl EndedRecord {
 
     fn report(&self) -> EndedByDaemonStop {
         EndedByDaemonStop {
-            services: self.services.iter().cloned().collect(),
+            services: self.services.keys().cloned().collect(),
             jobs: self.jobs.clone(),
-            start_command: start_command(&self.worktree.path, self.services.iter()),
+            start_command: start_command(&self.worktree.path, self.services.keys()),
         }
     }
 }
@@ -104,15 +115,18 @@ impl EndedRecords {
         }
     }
 
-    /// Adds what the stop of this Daemon is about to end to what is still listed, then drops the Worktrees whose
-    /// directory is gone, which nothing else would ever take off the list. A record that cannot be written costs the
-    /// list and never the stop. Blocking.
-    pub(super) fn record(&self, services: Vec<(Topology, String)>, jobs: Vec<(Topology, InterruptedJob)>) {
+    /// Adds what the stop of this Daemon is about to end to what is still listed, each Service with the ones it covers
+    /// and in place of the listed ones [`EndedRecord::clear`] names, then drops the Worktrees whose directory is gone,
+    /// which nothing else would ever take off the list. A record that cannot be written costs the list and never the
+    /// stop. Blocking.
+    pub(super) fn record(&self, services: Vec<(Topology, String, Vec<String>)>, jobs: Vec<(Topology, InterruptedJob)>) {
         let mut state = self.state();
         state.stopping = true;
         let recorded = self.change(&mut state, |table| {
-            for (topology, service) in services {
-                entry(table, topology).services.insert(service);
+            for (topology, service, covers) in services {
+                let record = entry(table, topology);
+                record.clear(&service, &covers);
+                record.services.insert(service, covers);
             }
             for (topology, job) in jobs {
                 entry(table, topology).jobs.push(job);
@@ -124,18 +138,16 @@ impl EndedRecords {
         }
     }
 
-    /// Takes `services` of `worktree` off the list, which run again. A record that cannot be written costs the start
-    /// nothing. Blocking.
-    pub(super) fn started<'a>(&self, worktree: &Path, services: impl IntoIterator<Item = &'a String>) {
+    /// Takes off the list of `worktree` what [`EndedRecord::clear`] names for `service`, which runs again and covers
+    /// `covers`. A record that cannot be written costs the start nothing. Blocking.
+    pub(super) fn started(&self, worktree: &Path, service: &str, covers: &[String]) {
         let mut state = self.state();
         if state.stopping {
             return;
         }
         let cleared = self.change(&mut state, |table| {
             if let Some(record) = table.get_mut(worktree) {
-                for service in services {
-                    record.services.remove(service);
-                }
+                record.clear(service, covers);
                 if record.is_empty() {
                     table.remove(worktree);
                 }
@@ -248,7 +260,7 @@ fn entry(table: &mut Table, topology: Topology) -> &mut EndedRecord {
     table.entry(worktree.path.clone()).or_insert_with(|| EndedRecord {
         repository: git_common_dir,
         worktree,
-        services: BTreeSet::new(),
+        services: BTreeMap::new(),
         jobs: Vec::new(),
     })
 }
@@ -272,6 +284,11 @@ mod tests {
         }
     }
 
+    /// The Service `name` of `worktree`, no Group, as a stop records it.
+    fn ending(worktree: &Path, name: &str) -> (Topology, String, Vec<String>) {
+        (topology(worktree), name.to_owned(), Vec::new())
+    }
+
     fn services(records: &EndedRecords) -> Vec<String> {
         records
             .reports()
@@ -284,16 +301,15 @@ mod tests {
     fn a_start_under_way_when_the_daemon_stops_leaves_its_service_on_the_list() {
         let dir = tempfile::tempdir().unwrap();
         let records = EndedRecords::new(dir.path().join("ended.json"));
-        let web = "web".to_owned();
-        records.record(vec![(topology(dir.path()), web.clone())], Vec::new());
+        records.record(vec![ending(dir.path(), "web")], Vec::new());
 
-        records.started(dir.path(), [&web]);
+        records.started(dir.path(), "web", &[]);
 
         assert_eq!(services(&records), ["web"]);
         // The next Daemon is not the one that stopped, so a start counts again there.
         let next = EndedRecords::new(dir.path().join("ended.json"));
         assert_eq!(services(&next), ["web"]);
-        next.started(dir.path(), [&web]);
+        next.started(dir.path(), "web", &[]);
         assert_eq!(next.reports(), []);
         assert_eq!(EndedRecords::new(dir.path().join("ended.json")).reports(), []);
     }
@@ -306,7 +322,7 @@ mod tests {
             std::fs::create_dir(worktree).unwrap();
         }
         let path = dir.path().join("ended.json");
-        let both = vec![(topology(&kept), "web".to_owned()), (topology(&gone), "api".to_owned())];
+        let both = vec![ending(&kept, "web"), ending(&gone, "api")];
         EndedRecords::new(path.clone()).record(both, Vec::new());
         std::fs::remove_dir(&gone).unwrap();
 
@@ -332,11 +348,11 @@ mod tests {
             records.forget(dir.path()),
             Err(StoreError::Version { found: 2, .. })
         ));
-        records.record(vec![(topology(dir.path()), "web".to_owned())], Vec::new());
+        records.record(vec![ending(dir.path(), "web")], Vec::new());
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         std::fs::remove_file(&path).unwrap();
-        records.record(vec![(topology(dir.path()), "web".to_owned())], Vec::new());
+        records.record(vec![ending(dir.path(), "web")], Vec::new());
         assert_eq!(services(&records), ["web"]);
     }
 
@@ -346,7 +362,7 @@ mod tests {
         let state = dir.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let records = EndedRecords::new(state.join("ended.json"));
-        records.record(vec![(topology(dir.path()), "web".to_owned())], Vec::new());
+        records.record(vec![ending(dir.path(), "web")], Vec::new());
         std::fs::remove_dir_all(&state).unwrap();
 
         assert!(records.forget(dir.path()).is_err());

@@ -454,13 +454,13 @@ impl Services {
             .collect()
     }
 
-    /// Every running Service that nothing asked to stop, with its Topology and by name, which [`Services::stop_all`] is
-    /// about to end. One that a `down` is stopping is not one of them.
-    pub(crate) fn unasked_to_stop(&self) -> Vec<(Topology, String)> {
+    /// Every running Service that nothing asked to stop, with its Topology, its name and the Services it covers, which
+    /// [`Services::stop_all`] is about to end. One that a `down` is stopping is not one of them.
+    pub(crate) fn unasked_to_stop(&self) -> Vec<(Topology, String, Vec<String>)> {
         self.table()
             .iter()
             .filter(|(_, service)| service.is_running() && !service.is_stopping())
-            .map(|((_, name), service)| (service.topology.clone(), name.clone()))
+            .map(|((_, name), service)| (service.topology.clone(), name.clone(), service.covers.clone()))
             .collect()
     }
 

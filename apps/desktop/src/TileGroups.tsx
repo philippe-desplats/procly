@@ -119,7 +119,7 @@ function WorktreeGroup({
       </header>
       <ul className="list tiles">
         {kept.services.map((service) => (
-          <ServiceTile key={service.service} service={service} worktree={worktree.path} seen={seen} at={at} />
+          <ServiceTile key={service.service} service={service} worktree={worktree} seen={seen} at={at} />
         ))}
         {kept.containers.map((container) => (
           <ComposeTile key={container.service} container={container} worktree={worktree.path} />
@@ -142,25 +142,27 @@ export function ServiceTile({
   at,
 }: {
   service: ServiceStatus;
-  worktree: string;
+  /** The Worktree of the Service, whose list of what the last Daemon stop ended the tile tells of. */
+  worktree: WorktreeStatus;
   seen: FailureKey[];
   at: number;
 }) {
   const key: FailureKey = {
     kind: "service",
-    worktree,
+    worktree: worktree.path,
     service: service.service,
     started_at: service.started_at,
   };
   const failed = useFailed(key);
   const marked = isSeen(seen, key);
+  const endedByStop = worktree.ended_by_daemon_stop?.services.includes(service.service) ?? false;
   return (
     <Tile
-      target={{ kind: "service", worktree, service: service.service }}
+      target={{ kind: "service", worktree: worktree.path, service: service.service }}
       state={serviceWord(service, failed)}
       name={service.service}
       kind="Process"
-      facts={serviceFacts(service, failed, at)}
+      facts={serviceFacts(service, failed, at, endedByStop)}
       ports={service.port === null ? [] : [service.port]}
       seen={marked}
       failed={failed && !marked}

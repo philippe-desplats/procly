@@ -73,6 +73,99 @@ fn ended_services(procly: &Procly, dir: &Path) -> Vec<String> {
     })
 }
 
+/// Runs the start command the status of the Worktree `dir` gives as a person pastes it, in a shell that is elsewhere, and
+/// expects it to succeed.
+fn run_start_command(procly: &Procly, dir: &Path) {
+    let list = list(procly, dir).expect("a list");
+    let start = list["start_command"].as_str().expect("a command");
+    let binary = Path::new(env!("CARGO_BIN_EXE_procly")).parent().expect("a directory");
+    let path = format!("{}:{}", binary.display(), std::env::var("PATH").expect("a PATH"));
+    let started = std::process::Command::new("/bin/sh")
+        .args(["-c", start])
+        .current_dir("/")
+        .env("PATH", path)
+        .env("PROCLY_STATE_DIR", procly.state_dir())
+        .env("PROCLY_CONFIG_DIR", procly.config_dir())
+        .output()
+        .expect("the shell runs");
+    assert_success(&started);
+}
+
+/// Declares `api` in the Worktree `dir`, and `zed`, a Group that covers it and comes after it by name.
+fn declare_covered_api(dir: &Path) {
+    let group = format!(
+        "[services.zed]\nrun = '{} --port $PORT_API_HTTP'\ncovers = ['api']\n",
+        common::test_server().display()
+    );
+    declare(dir, &["api"], &group);
+}
+
+/// Starts `started` while the record cannot be written, so that what is `listed` stays on the list, then stops the
+/// Daemon with both to tell of.
+fn stop_with_a_start_the_record_missed(procly: &Procly, dir: &Path, listed: &str, started: &str) {
+    succeed(procly, dir, &["up", listed]);
+    stop_daemon(procly);
+    // The Daemon reads the record here, and keeps it.
+    assert_eq!(ended_services(procly, dir), [listed]);
+    let record = procly.state_dir().join("ended.json");
+    std::fs::remove_file(&record).expect("remove the record");
+    std::fs::create_dir(&record).expect("put a directory in its way");
+    succeed(procly, dir, &["up", started]);
+    assert_eq!(
+        ended_services(procly, dir),
+        [listed],
+        "the start could not clear the list"
+    );
+    std::fs::remove_dir(&record).expect("remove the directory");
+    stop_daemon(procly);
+}
+
+#[test]
+fn the_start_command_succeeds_after_a_stop_ended_a_group_then_another_one_a_service_it_covers() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api(&main);
+    succeed(&procly, &main, &["up", "zed"]);
+    stop_daemon(&procly);
+    assert_eq!(ended_services(&procly, &main), ["zed"]);
+
+    succeed(&procly, &main, &["up", "api"]);
+    assert_eq!(
+        list(&procly, &main),
+        None,
+        "zed cannot start over api, which runs on its own"
+    );
+    stop_daemon(&procly);
+
+    assert_eq!(ended_services(&procly, &main), ["api"]);
+    run_start_command(&procly, &main);
+    assert_eq!(list(&procly, &main), None);
+}
+
+#[test]
+fn a_stop_that_records_a_service_drops_the_listed_group_that_covers_it() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api(&main);
+
+    stop_with_a_start_the_record_missed(&procly, &main, "zed", "api");
+
+    assert_eq!(ended_services(&procly, &main), ["api"]);
+    run_start_command(&procly, &main);
+}
+
+#[test]
+fn a_stop_that_records_a_group_drops_the_listed_services_it_covers() {
+    let procly = with_own_range();
+    let main = git_repository(procly.scratch(), "app");
+    declare_covered_api(&main);
+
+    stop_with_a_start_the_record_missed(&procly, &main, "api", "zed");
+
+    assert_eq!(ended_services(&procly, &main), ["zed"]);
+    run_start_command(&procly, &main);
+}
+
 #[test]
 fn the_next_daemon_reports_exactly_the_services_the_stop_ended_in_each_worktree_with_the_command_that_starts_them() {
     let procly = with_own_range();
@@ -130,20 +223,7 @@ fn the_next_daemon_reports_exactly_the_services_the_stop_ended_in_each_worktree_
     assert_eq!(rows.as_array().map(Vec::len), Some(3), "{rows}");
 
     // The command does start them, from any directory.
-    let start = status["repositories"][0]["worktrees"][0]["ended_by_daemon_stop"]["start_command"]
-        .as_str()
-        .expect("a command");
-    let binary = Path::new(env!("CARGO_BIN_EXE_procly")).parent().expect("a directory");
-    let path = format!("{}:{}", binary.display(), std::env::var("PATH").expect("a PATH"));
-    let started = std::process::Command::new("/bin/sh")
-        .args(["-c", start])
-        .current_dir("/")
-        .env("PATH", path)
-        .env("PROCLY_STATE_DIR", procly.state_dir())
-        .env("PROCLY_CONFIG_DIR", procly.config_dir())
-        .output()
-        .expect("the shell runs");
-    assert_success(&started);
+    run_start_command(&procly, &main);
     assert_eq!(list(&procly, &main), None);
     assert_eq!(ended_services(&procly, &fix), ["web"]);
 }

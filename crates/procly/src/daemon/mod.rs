@@ -154,7 +154,8 @@ impl Registry {
                 let (ended, running) = (Arc::clone(&self.ended), self.services.running());
                 let _ = tokio::task::spawn_blocking(move || {
                     for (worktree, service) in running {
-                        ended.started(&worktree, [&service]);
+                        // The Services a Group covers are in `running` by their own name too.
+                        ended.started(&worktree, &service, &[]);
                     }
                 })
                 .await;
