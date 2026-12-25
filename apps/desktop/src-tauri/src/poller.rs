@@ -23,11 +23,10 @@ pub(crate) enum WindowState {
     Closed,
 }
 
-/// How many times the duration of the last `Status` the poller waits before the next one at least.
+/// How many times what the last 2 answered `Status` both took the poller waits before the next one at least.
 const PERFORMANCE_FACTOR: u32 = 4;
 
-/// The longest wait the duration of a `Status` stretches to. One answered after a long silence says nothing of what a
-/// `Status` costs: a frozen Daemon that runs again answers what it was asked hours ago.
+/// The longest wait the duration of a `Status` stretches to, however slow the Daemon is.
 const LONGEST_STRETCHED_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest wait before the poller looks again for the answer of a `Status` that passed its deadline: well under
@@ -64,15 +63,15 @@ impl WindowState {
 
 /// The wait before the next tick, from the end of the last one, unless that one passed its deadline.
 ///
-/// While the Daemon answers, the interval of the window state, stretched to 4 times the duration of the last
-/// `Status`, 60 s at most, when that is longer. Without a Daemon, the interval to connect.
-pub(crate) fn next_delay(window: WindowState, connected: bool, last_status: Option<Duration>) -> Duration {
+/// While the Daemon answers, the interval of the window state, stretched to 4 times `slowness`, 60 s at most, when
+/// that is longer. Without a Daemon, the interval to connect.
+pub(crate) fn next_delay(window: WindowState, connected: bool, slowness: Option<Duration>) -> Duration {
     if !connected {
         return window.connect_interval();
     }
     let interval = window.status_interval();
-    last_status.map_or(interval, |last| {
-        interval.max((last * PERFORMANCE_FACTOR).min(LONGEST_STRETCHED_WAIT))
+    slowness.map_or(interval, |slowness| {
+        interval.max((slowness * PERFORMANCE_FACTOR).min(LONGEST_STRETCHED_WAIT))
     })
 }
 
@@ -136,12 +135,11 @@ struct Schedule {
     /// Whether the last tick found a Daemon. A poller starts by assuming one runs, so that its first tick is a
     /// `Status` and the window learns at once that none does.
     connected: bool,
-    /// How long the last `Status` took since it was sent, nothing while one is unanswered.
-    last_status: Option<Duration>,
+    /// How long each of the last 2 answered `Status` took since it was sent. Only what both took stretches the wait:
+    /// a freeze inflates the 1 `Status` it caught, which says nothing of what a `Status` costs.
+    took: [Duration; 2],
     /// Whether the `Status` of the last tick passed its deadline, so that the next tick waits for its answer.
     unanswered: bool,
-    /// How many answered `Status` in a row, up to the last one, came after their deadline.
-    late_in_a_row: u8,
 }
 
 impl Schedule {
@@ -149,7 +147,7 @@ impl Schedule {
         if self.unanswered {
             return self.window.status_interval().min(LONGEST_UNANSWERED_WAIT);
         }
-        next_delay(self.window, self.connected, self.last_status)
+        next_delay(self.window, self.connected, self.took.into_iter().min())
     }
 
     fn receive(&mut self, message: Message) -> Effect {
@@ -179,24 +177,16 @@ impl Schedule {
             return None;
         }
         let (answer, took) = source.status().await;
-        let waited = std::mem::take(&mut self.unanswered);
+        self.unanswered = false;
         match &answer {
             Err(error) if error.is_unreachable() => self.connected = false,
             Err(error) if error.is_unanswered() => {
                 self.connected = true;
-                self.last_status = None;
                 self.unanswered = true;
             }
             Ok(_) | Err(_) => {
                 self.connected = true;
-                // 1 late answer is what a frozen Daemon gives once it runs again, and how long it took says nothing
-                // of what a `Status` costs. 2 in a row are a slow Daemon.
-                self.late_in_a_row = if waited {
-                    self.late_in_a_row.saturating_add(1)
-                } else {
-                    0
-                };
-                self.last_status = (self.late_in_a_row != 1).then_some(took);
+                self.took = [self.took[1], took];
             }
         }
         Some(Update::now(match answer {
@@ -316,9 +306,8 @@ pub(crate) async fn run<S: Source>(
         window,
         asleep: false,
         connected: true,
-        last_status: None,
+        took: [Duration::ZERO; 2],
         unanswered: false,
-        late_in_a_row: 0,
     };
     let mut finished = Instant::now();
     let mut due = finished;
@@ -440,6 +429,8 @@ mod tests {
         misses: Arc<AtomicUsize>,
         /// When the missed `Status` that has no answer yet was sent.
         unanswered: Arc<Mutex<Option<Instant>>>,
+        /// When the Daemon freezes and when it runs again, both from the start of the test.
+        freeze: Option<(Duration, Duration)>,
         calls: Arc<Mutex<Vec<Call>>>,
     }
 
@@ -451,7 +442,17 @@ mod tests {
                 takes,
                 misses: Arc::default(),
                 unanswered: Arc::default(),
+                freeze: None,
                 calls: Arc::default(),
+            }
+        }
+
+        /// A running Daemon that says nothing from `from_ms` to `thaw_ms`, read as the app reads it: 16 s for a
+        /// `Status` just sent, then 8 s at each call.
+        fn frozen(takes: Duration, from_ms: u64, thaw_ms: u64) -> Self {
+            Self {
+                freeze: Some((Duration::from_millis(from_ms), Duration::from_millis(thaw_ms))),
+                ..Self::new(true, takes)
             }
         }
 
@@ -497,17 +498,29 @@ mod tests {
         async fn status(&self) -> (Result<Response, CommandError>, Duration) {
             self.record(Call::Status(self.ms()));
             // A `Status` that was missed is still the one being answered.
-            let sent = self
+            let held = self
                 .unanswered
                 .lock()
                 .expect("no test panics while holding the lock")
-                .take()
-                .unwrap_or_else(Instant::now);
-            sleep(self.takes).await;
-            let missed = self
-                .misses
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
-            let answer = if missed.is_ok() {
+                .take();
+            let now = Instant::now();
+            let sent = held.unwrap_or(now);
+            let (ends, late) = match self.freeze {
+                // A frozen Daemon answers what it was asked only once it runs again.
+                Some((from, thaw)) if sent < self.start + thaw && sent + self.takes > self.start + from => {
+                    let read_until = now + Duration::from_secs(if held.is_some() { 8 } else { 16 });
+                    let ready = self.start + thaw + self.takes;
+                    (ready.min(read_until), ready > read_until)
+                }
+                _ => (now + self.takes, false),
+            };
+            sleep_until(ends).await;
+            let missed = late
+                || self
+                    .misses
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                    .is_ok();
+            let answer = if missed {
                 *self.unanswered.lock().expect("no test panics while holding the lock") = Some(sent);
                 Err(CommandError::Client(ClientError::Connection {
                     path: PathBuf::from("/p/state/procly.sock"),
@@ -589,13 +602,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_slow_status_makes_the_next_one_wait_4_times_as_long_as_it_took() {
+    async fn two_slow_status_in_a_row_make_the_next_one_wait_4_times_as_long_as_they_took() {
         let rig = start(WindowState::Front, Fake::new(true, Duration::from_millis(1_500)));
 
-        pass(10_000).await;
+        pass(12_000).await;
 
-        // The first ends at 1.5 s, the next waits 6 s from there.
-        assert_eq!(rig.daemon.statuses(), [0, 7_500]);
+        // The first ends at 1.5 s and alone stretches nothing. The second ends at 5 s, the next waits 6 s from there.
+        assert_eq!(rig.daemon.statuses(), [0, 3_500, 11_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_4_s_daemon_frozen_24_s_is_asked_again_at_its_usual_interval() {
+        let rig = start(WindowState::Front, Fake::frozen(Duration::from_secs(4), 30_000, 54_000));
+
+        pass(75_000).await;
+
+        // The one sent at 46 s is answered at 58 s, before its 16 s: it is not late and took 12 s. The next one comes
+        // 16 s later, 4 times what a Status of this Daemon takes, and not 48 s later.
+        assert_eq!(rig.daemon.statuses(), [0, 6_000, 26_000, 46_000, 74_000]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -641,6 +665,20 @@ mod tests {
         assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000, 30_000, 98_000]);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_fast_daemon_frozen_14_s_is_asked_again_at_the_interval_of_the_window() {
+        let rig = start(
+            WindowState::Front,
+            Fake::frozen(Duration::from_millis(100), 5_000, 19_000),
+        );
+
+        pass(22_000).await;
+
+        // The one sent at 6.3 s is answered at 19.1 s, before its 16 s: it is not late and took 12.8 s. The next one
+        // comes 2 s later and not 51.2 s later.
+        assert_eq!(rig.daemon.statuses(), [0, 2_100, 4_200, 6_300, 21_100]);
+    }
+
     #[test]
     fn a_status_that_took_hours_does_not_put_the_next_one_hours_later() {
         // A frozen Daemon that runs again answers what it was asked an hour ago.
@@ -668,8 +706,8 @@ mod tests {
         rig.send(Message::Refresh);
         pass(15_000).await;
 
-        // The refresh found a request in flight, so it asked for nothing more, and the guard waits 12 s.
-        assert_eq!(rig.daemon.statuses(), [0, 15_000]);
+        // The refresh found a request in flight, so it asked for nothing more: the next one waits the interval.
+        assert_eq!(rig.daemon.statuses(), [0, 5_000]);
     }
 
     #[tokio::test(start_paused = true)]

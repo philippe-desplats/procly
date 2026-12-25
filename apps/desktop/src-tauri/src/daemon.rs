@@ -826,11 +826,12 @@ mod tests {
                 "{update:?}"
             );
         }
-        let first = asks.recv_timeout(PATIENCE).expect("the poller asked");
+        let _first = asks.recv_timeout(PATIENCE).expect("the poller asked");
         let second = asks.recv_timeout(PATIENCE).expect("the poller asked again");
-        // The first is answered after `takes`, then 4 times that passes before the next one.
-        assert!(second - first >= takes * 5, "{:?}", second - first);
-        assert!(second - first < takes * 8, "{:?}", second - first);
+        let third = asks.recv_timeout(PATIENCE).expect("the poller asked a third time");
+        // The second is answered after `takes` like the first, then 4 times that passes before the third.
+        assert!(third - second >= takes * 5, "{:?}", third - second);
+        assert!(third - second < takes * 8, "{:?}", third - second);
     }
 
     #[test]
