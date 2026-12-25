@@ -18,6 +18,8 @@ use common::{
     Procly, assert_success, eventually, free_port, git, git_repository, git_worktree_add, json_document,
     json_schema_version, json_succeeded, listens, stderr, stdout, test_server,
 };
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::{Value, json};
 
 /// A fake `launchctl` or `systemctl` that remembers whether the unit is loaded in a file next to it, and logs its calls.
@@ -983,6 +985,17 @@ fn a_service_that_ended_on_a_port_mismatch_is_a_problem_with_the_command_that_pr
     );
 }
 
+/// A process a Job started in a process group of its own, stopped when the test ends.
+struct OwnGroup(Pid);
+
+impl Drop for OwnGroup {
+    fn drop(&mut self) {
+        if kill(self.0, Signal::SIGTERM).is_ok() {
+            common::wait_until_gone(self.0);
+        }
+    }
+}
+
 /// A dev server started outside Procly, killed when the test ends.
 struct ForeignServer(Child);
 
@@ -1556,10 +1569,17 @@ fn a_job_whose_listener_runs_in_a_process_group_of_its_own_is_named_through_its_
     setup.declare_web(port);
     assert_success(&setup.run(&setup.main_worktree, &["env", "web"]));
     // `set -m` gives the server a process group of its own, in the session of the Job.
-    let server = format!("set -m; {} --port {port} & wait", test_server().display());
+    let pid_file = setup.procly.scratch().join("server.pid");
+    let server = format!(
+        "set -m; {} --port {port} & echo $! > {}; wait",
+        test_server().display(),
+        pid_file.display()
+    );
     let run = setup.run(&setup.main_worktree, &["run", &server]);
     assert_success(&run);
     let (job, _) = common::started(&run);
+    // The Daemon signals the group of the Job alone when it exits, which the server is not in.
+    let _server = OwnGroup(common::read_pid(&pid_file));
     eventually("the Job to listen", || listens(port));
 
     let document = problems(&setup.doctor());
