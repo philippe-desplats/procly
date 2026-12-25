@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { PortPills } from "./PortPill";
 import { SelectableRow } from "./selectable";
 import type { Selection } from "./selection";
-import type { StateWord } from "./state";
+import type { StateWord, Tone } from "./state";
 import { StateGlyph } from "./StateMark";
 
 /**
@@ -22,6 +22,9 @@ export function ItemRow({
   whereTitle,
   moment,
   ports = [],
+  className,
+  actions,
+  glyphTone = state.tone,
   children,
 }: {
   target: Selection;
@@ -41,6 +44,12 @@ export function ItemRow({
   /** When the item started, already worded. */
   moment?: string;
   ports?: number[];
+  /** The colour of the glyph, when it is not the one of the state. */
+  glyphTone?: Tone;
+  /** What tells a kind of row from the others, such as a line of Needs you. */
+  className?: string;
+  /** The buttons that act on the item without picking it, after its ports. */
+  actions?: ReactNode;
   /** What else the row says at its end, before the time: a Job id, the mark of a Seen failure. */
   children?: ReactNode;
 }) {
@@ -49,13 +58,17 @@ export function ItemRow({
       target={target}
       seen={seen}
       wide={where !== undefined}
+      className={className}
       trail={
-        <span className="item-ports">
-          <PortPills ports={ports} />
-        </span>
+        <>
+          <span className="item-ports">
+            <PortPills ports={ports} />
+          </span>
+          {actions === undefined ? null : <span className="needs-actions">{actions}</span>}
+        </>
       }
     >
-      <StateGlyph tone={state.tone} glyph={state.glyph} />
+      <StateGlyph tone={glyphTone} glyph={state.glyph} />
       <span className="item-main">
         {/* The length of the name sets the floor it keeps when the line is short, see `.item-main .item-name`. */}
         <span

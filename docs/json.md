@@ -214,7 +214,7 @@ $ procly daemon stop --json
 
 ```console
 $ procly status --json
-{"schema_version":1,"repositories":[{"git_common_dir":"/home/me/app/.git","worktrees":[{"path":"/home/me/app","slug":"app","main":true,"branch":"main","listed":true,"services":[{"service":"web","port":4101,"reattached":false,"started_at":1793900000123,"restartable":true,"urls":{"http":"http://localhost:4101"},"state":"healthy"}],"jobs":[{"id":"3f9a1c2e","command":"bun test","cwd":"/home/me/app","state":"ended","end":{"kind":"exited","code":3}}]}]}],"jobs_outside_repositories":[]}
+{"schema_version":1,"repositories":[{"git_common_dir":"/home/me/app/.git","worktrees":[{"path":"/home/me/app","slug":"app","main":true,"branch":"main","listed":true,"services":[{"service":"web","port":4101,"reattached":false,"started_at":1793900000123,"restartable":true,"urls":{"http":"http://localhost:4101"},"state":"healthy"}],"jobs":[{"id":"3f9a1c2e","command":"bun test","cwd":"/home/me/app","state":"ended","end":{"kind":"exited","code":3}}],"leases":[{"service":"web","port_name":"http","port":4101}]}]}],"jobs_outside_repositories":[]}
 ```
 
 `services` lists the Process services and Groups Procly started in the Worktree, then the declared Services that [never ran](#services-that-never-ran). A Group stands for the Services it covers: they have no row of their own while it runs, and the ended rows they had are forgotten when the Group starts, see [Groups](configuration.md#groups). The row of a running Group carries them under `covers` instead, in the order of `covers` in `procly.toml`, each as `{"service":"web","port":3000,"ports":{"http":3000},"urls":{"http":"http://localhost:3000"}}`: `port` is the Lease its health check probes, or `null` for a covered Service without a port, whose `ports` and `urls` are then empty, and `urls` follows the rule of the `urls` of [`up`](#up). The key is left out for an ended Group and any other Service, was added without a change of the schema version, and a Daemon older than the key sends none. In the text, each covered Service is a line under the line of its Group, `      covers web http://localhost:3000 port 3000`, or `      covers worker` without a port. A process the Group started that is none of the Services it covers, such as a queue worker, is not under `covers` nor in any row, and its output is in `procly logs <group>`, see [Groups](configuration.md#groups). A Service has a `state` of `starting`, `healthy`, `restarting`, `ended` or `stopped`, and an ended one carries an `end` like the one of `up`. A Shared or Logical Compose service is not listed, in the text nor in the document: its container serves every Worktree of the Repository, `procly up <service>` answers `reused` while it runs, `procly down` tells how many Worktrees still need it, and `procly logs <service>` prints its recent output. A `procly.toml` that declares only such services therefore shows no row, running or not, since whether their containers run is not a fact about this Worktree. A Worktree carries the `branch` checked out in it, as the short name git lists it under, and `listed`, whether `git worktree list` still lists it. `branch` is left out on a detached `HEAD`, and for a Worktree git no longer lists, which has `listed` set to `false` and shows as `(removed)` in the text. A Service carries `started_at`, the time it last started in milliseconds since the Unix epoch, set again by each automatic restart. For a Service a previous Daemon started, it is the time the Daemon found it running. The 3 keys were added without a change of the schema version. A Service also carries `restartable`, whether the Daemon holds the environment of its last `up`, which `procly restart` replays. It is `false` for a Service a previous Daemon started and after a Worktree release, and the environment itself is never part of the status. The key was added without a change of the schema version. In the text, `procly status` prints `  worktree app (main) /home/me/app on main`.
@@ -230,6 +230,22 @@ A Worktree lists the Isolated containers Procly runs for it under `containers` w
 ```json
 "containers":[{"service":"cache","project":"app-app_login","compose":"redis","port":24001}]
 ```
+
+A Worktree lists under `leases` every Lease it holds, main and secondary Port names alike, whether its Service runs or not, so a Lease `procly env` took for a Service that never ran is there too:
+
+```json
+"leases":[{"service":"web","port_name":"debug","port":24002},{"service":"web","port_name":"http","port":24001}]
+```
+
+A Worktree on a Pinned branch also lists the Leases of that branch, which the Main worktree never does. The list is `[]` for a Worktree that holds no Lease. The key is left out when the Leases cannot be read, and a Daemon older than the key sends none. It was added without a change of the schema version. The text of `procly status` does not show the Leases. The status lists a Repository for what the Daemon ran in it, as before: with `--all`, a Repository that only holds Leases is not listed, unless it holds the current directory.
+
+A Repository lists under `pinned_leases` every Lease bound to one of its Pinned branches, in the shape of `leases`, whether a Worktree has that branch checked out or not, so the port of a branch Lease stays known once its Worktree is removed:
+
+```json
+"pinned_leases":[{"service":"web","port_name":"http","port":24001}]
+```
+
+A Lease of a Worktree on that branch is listed both there and under the `leases` of the Worktree. The key is left out when there is none, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
 
 ### Services that never ran
 

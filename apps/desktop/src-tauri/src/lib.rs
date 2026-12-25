@@ -237,6 +237,8 @@ fn on_menu_event(app: &AppHandle, event: &MenuEvent) {
         Choice::Overview
         | Choice::Doctor
         | Choice::Orphans
+        | Choice::Actions
+        | Choice::ShowOutput
         | Choice::Restart
         | Choice::Stop
         | Choice::MarkSeen
@@ -445,6 +447,7 @@ mod tests {
             answer: Answer::Response(Response::Status(StatusReport {
                 repositories: vec![RepositoryStatus {
                     git_common_dir: PathBuf::from("/p/work/acme/web/.git"),
+                    pinned_leases: Vec::new(),
                     worktrees: vec![WorktreeStatus {
                         worktree: Worktree {
                             path: PathBuf::from("/p/work/acme/web"),
@@ -457,6 +460,7 @@ mod tests {
                         jobs: Vec::new(),
                         foreign: Vec::new(),
                         containers: Vec::new(),
+                        leases: None,
                     }],
                 }],
                 jobs_outside_repositories: Vec::new(),

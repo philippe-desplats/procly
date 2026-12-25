@@ -395,6 +395,7 @@ mod tests {
             jobs: Vec::new(),
             foreign: Vec::new(),
             containers: Vec::new(),
+            leases: None,
         }
     }
 
@@ -426,6 +427,7 @@ mod tests {
         StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/p/work/acme/web/.git"),
+                pinned_leases: Vec::new(),
                 worktrees,
             }],
             jobs_outside_repositories: Vec::new(),

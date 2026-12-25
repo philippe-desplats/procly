@@ -49,7 +49,7 @@ Doctor works without the Daemon. It runs the checks that need only the machine, 
 | `orphans` | No removed Worktree left anything behind, see [Collecting Orphans](gc.md). | `procly gc`, which lists them. `procly gc --apply` deletes them. |
 | `portless_aliases` | No [Portless alias](configuration.md#portless-aliases) Procly made outlived its Lease, which a removal that failed leaves behind. Aliases Procly did not make are not looked at. | `portless alias --remove <name>`, once for each alias. |
 
-The Leases of a Pinned branch have no Worktree, so `leased_ports` leaves them out.
+`leased_ports` checks the Leases of a [Pinned branch](configuration.md#pinnedbranch) too, and its message names the branch where it names a Worktree for the others. Such a Lease is no problem while its Service runs in a Worktree that has the branch checked out, the Main worktree aside, which never takes it. Nor is it one while a Service started on it still runs, once its Worktree has left the branch. A Job or another Service on its port is a problem, as on the Lease of a Worktree.
 
 ## When docker finds no compose plugin
 
@@ -82,6 +82,10 @@ Run `procly doctor` in a terminal, from the Worktree for `portless`, to know whe
 ## Handing the problems to your coding agent
 
 `procly doctor --agent <cli>` hands the problems to your own coding agent instead of leaving you to run the commands. Doctor builds a prompt that lists each failed check with its message and its commands, says that a command may only diagnose its problem, in which case the agent explains what it found, and runs the agent from the current directory with that prompt, the same way [`procly eject --agent`](eject.md#the-prompt) does. The agent runs in its non-interactive mode, so it applies your own permission settings. Doctor still runs no command of its own. A `warning` or a `skipped` check is not in the prompt.
+
+Procly never stops a process it did not start, and the prompt does not ask your agent to either. Under `leased_ports`, it lists the Procly commands of the check, then, for each [Foreign process](daemon.md#foreign-processes) or container holding a leased port, a command that only shows it, such as `ps` for a process. It asks the agent whether one of its own sessions started it, to stop it the way it started it if so, and to leave it to you otherwise. The `fix` that `procly doctor` prints for you still names the command that stops it.
+
+Nor does the prompt ask your agent to stop the Daemon. When the `daemon` check finds a Daemon of another version or speaking another protocol version, the prompt says that restarting it stops every Service and Job of every Repository, that this is your call, and asks the agent to report the problem to you and change nothing. The `fix` that `procly doctor` prints for you still reads `procly daemon stop`.
 
 | `--agent` | Command run |
 | --- | --- |

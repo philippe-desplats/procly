@@ -2,7 +2,8 @@
 
 /**
  * What the selection of the window allows, which the window sends each time it changes. The default is what holds
- * while nothing is selected: every item of Actions and Worktree is disabled.
+ * before the window says anything: every item of Actions and Worktree is disabled, but Actions…, and so is Show
+ * Output.
  */
 export type MenuContext = { 
 /**
@@ -10,7 +11,7 @@ export type MenuContext = {
  */
 logs_command: string | null, 
 /**
- * Whether the inspector offers Restart for the selection.
+ * Whether the Output drawer offers Restart for the selection.
  */
 restart: boolean, 
 /**
@@ -22,7 +23,8 @@ stop: boolean,
  */
 mark_seen: boolean, 
 /**
- * The path of the Worktree the inspector acts on, which the Worktree menu acts on too.
+ * The path of the Worktree of the selection, or of the one on screen while nothing is selected, which the
+ * Worktree menu acts on.
  */
 worktree: string | null, 
 /**
@@ -44,4 +46,8 @@ text_selected: boolean,
 /**
  * Whether the selection has an output to find in, which a Foreign process does not.
  */
-find: boolean, };
+find: boolean, 
+/**
+ * Whether the screen of the window draws the Output drawer, which Settings, Doctor and the Orphans do not.
+ */
+drawer: boolean, };

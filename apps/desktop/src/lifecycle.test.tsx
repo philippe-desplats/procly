@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { APP_VERSION } from "./app-version";
@@ -10,7 +10,6 @@ import machine from "./fixtures/doctor.json";
 import gc from "./fixtures/gc.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
-import { daemonLine } from "./test-rows";
 
 const status: Response = recorded as Response;
 
@@ -48,7 +47,8 @@ function clipboard(): string[] {
 /** The 3 parts of the 3-pane shell, which a Daemon that cannot be read leaves nothing to put in. */
 function expectNoShell(): void {
   expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("contentinfo", { name: "Action bar" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
   expect(screen.queryByText(/^Updated /)).not.toBeInTheDocument();
 }
@@ -89,6 +89,11 @@ function rust(last: Update | null, handlers: Record<string, () => unknown> = {})
   return commands;
 }
 
+/** The icon of the button named `name`, `null` when it draws none. */
+function iconOf(name: string): string | null {
+  return screen.getByRole("button", { name }).querySelector(".fact-icon")?.getAttribute("data-icon") ?? null;
+}
+
 async function tick(update: Update): Promise<void> {
   await act(async () => {
     await emit("daemon-update", update);
@@ -103,7 +108,7 @@ describe("a Daemon that does not answer well", () => {
 
   const UNREADABLE: Failure = { kind: "decode", message: "unreadable answer from the daemon" };
 
-  it("takes the whole window, with the brand mark, the title and why, and no sidebar, toolbar or inspector", async () => {
+  it("takes the whole window, with the brand mark, the title and why, and no sidebar, toolbar or drawer", async () => {
     rust(failed(UNREADABLE));
 
     render(<App store={createDaemonStore()} />);
@@ -114,20 +119,23 @@ describe("a Daemon that does not answer well", () => {
     expect(screen.getByText("unreadable answer from the daemon")).toBeInTheDocument();
   });
 
-  it("keeps the Daemon line with the time of the last Status that answered, and no quiet glyph", async () => {
+  it("keeps the Daemon release with the time of the last Status that answered, and no quiet glyph", async () => {
     rust(answered(), { doctor: () => machine, list_orphans: () => gc });
     render(<App store={createDaemonStore()} />);
-    const sidebar = await screen.findByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
+    await within(await screen.findByRole("contentinfo", { name: "Action bar" })).findByText("Daemon 0.5.0");
 
+    vi.useFakeTimers();
     await tick({ ...failed(UNREADABLE), at_ms: AT + 60_000 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    vi.useRealTimers();
 
-    const line = await screen.findByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"));
-    expect(within(screen.getByRole("main")).getByText(daemonLine("Daemon 0.5.0, updated at 19:35:00"))).toBe(
-      line,
-    );
-    // The quiet glyph says the Daemon answers, which it no longer does.
-    expect(line.parentElement?.querySelector("[data-glyph]")).toBeNull();
+    const column = await screen.findByRole("main");
+    expect(within(column).getByText("Daemon 0.5.0, updated at 19:35:00")).toBeInTheDocument();
+    // The quiet glyph says the Daemon answers, which it no longer does, and the bar that holds it is gone.
+    expect(column.querySelector('[data-glyph="healthy"]')).toBeNull();
+    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
   });
 
   it("names no time at all when no Status ever answered", async () => {
@@ -137,6 +145,191 @@ describe("a Daemon that does not answer well", () => {
 
     await screen.findByRole("heading", { name: "The Daemon did not answer" });
     expect(screen.queryByText(/updated at/)).not.toBeInTheDocument();
+  });
+});
+
+const UNANSWERED: Failure = {
+  kind: "no_response",
+  message: "the daemon closed the connection without answering",
+};
+
+describe("a Daemon that stops answering", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+    clearMocks();
+  });
+
+  /** A window showing a Status, then the clock of the test in place of the real one. */
+  async function answering(handlers: Record<string, () => unknown> = {}): Promise<string[]> {
+    const commands = rust(answered(), { doctor: () => machine, list_orphans: () => gc, ...handlers });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("region", { name: "Overview" });
+    vi.useFakeTimers();
+    return commands;
+  }
+
+  async function wait(seconds: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+    });
+  }
+
+  it("says so in a banner and keeps the last state on screen", async () => {
+    await answering();
+
+    await tick({ ...failed(UNANSWERED), at_ms: AT + 2000 });
+    await wait(4);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The Daemon did not answer");
+    expect(
+      screen.getByText(/the daemon closed the connection without answering\. Last Status at 19:35:00\./),
+    ).toHaveTextContent("for 4 s");
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Worktrees" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "The Daemon did not answer" })).not.toBeInTheDocument();
+  });
+
+  it("says so as well of a Status that was given up on a silent Daemon", async () => {
+    await answering();
+
+    await tick({
+      ...failed({ kind: "connection", message: "lost the connection to the daemon on /p/procly.sock" }),
+      at_ms: AT + 8000,
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The Daemon did not answer");
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "The Daemon is not running" })).not.toBeInTheDocument();
+  });
+
+  it("takes the whole window once the outage has lasted 30 s, and not before", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+
+    await wait(29);
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    // Another failure does not start the count again.
+    await tick({ ...failed(UNANSWERED), at_ms: AT + 29_000 });
+    await wait(1);
+
+    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Overview" })).not.toBeInTheDocument();
+    expectNoShell();
+  });
+
+  it("drops the banner on the next Status, and counts a new outage from its start", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+    await wait(20);
+
+    await tick(answered(AT + 20_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await tick(failed(UNANSWERED));
+    await wait(20);
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("shows the banner again after an outage that ended behind the blocking screen", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+    await wait(30);
+    await tick(answered(AT + 31_000));
+
+    await tick(failed(UNANSWERED));
+
+    expect(screen.getByRole("region", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("alert").parentElement).toHaveTextContent("for 0 s");
+  });
+
+  it("asks for a tick from the banner", async () => {
+    const commands = await answering({ refresh: () => undefined });
+    await tick(failed(UNANSWERED));
+    commands.length = 0;
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    expect(commands).toEqual(["refresh"]);
+  });
+
+  it("scans no Orphans on a Refresh while it does not answer, since the scan asks the Daemon", async () => {
+    const commands = await answering({ refresh: () => undefined });
+    await tick(failed(UNANSWERED));
+    commands.length = 0;
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    expect(commands).toContain("refresh");
+    expect(commands).not.toContain("list_orphans");
+  });
+
+  it("keeps the bar with the last Status, without the quiet glyph that says the Daemon answers", async () => {
+    await answering();
+    const bar = screen.getByRole("contentinfo", { name: "Action bar" });
+    expect(bar.querySelector('[data-glyph="healthy"]')).not.toBeNull();
+
+    await tick({ ...failed(UNANSWERED), at_ms: AT + 2000 });
+
+    expect(bar).toHaveTextContent("Daemon 0.5.0");
+    expect(bar).toHaveTextContent("Status read at 19:35:00");
+    expect(bar.querySelector('[data-glyph="healthy"]')).toBeNull();
+
+    await tick(answered(AT + 4000));
+    expect(bar.querySelector('[data-glyph="healthy"]')).not.toBeNull();
+  });
+
+  it("keeps no state across a Daemon that stopped running", async () => {
+    await answering({ doctor: () => machine });
+    await tick(failed(UNANSWERED));
+
+    await tick(failed(NOT_RUNNING));
+    expect(screen.getByRole("heading", { name: "The Daemon is not running" })).toBeInTheDocument();
+
+    await tick(failed(UNANSWERED));
+    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Overview" })).not.toBeInTheDocument();
+  });
+
+  it("gives Try Again the focus on the blocking screen, and runs it on an Enter nothing takes", async () => {
+    const commands = rust(failed(UNANSWERED), { refresh: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+    const again = screen.getByRole("button", { name: "Try Again" });
+
+    expect(again).toHaveFocus();
+    expect(iconOf("Try Again")).toBe("refresh");
+
+    again.blur();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+
+    expect(commands).toEqual(["last_update", "refresh"]);
+  });
+
+  it("lets the window be dragged by the words of the banner", async () => {
+    await answering();
+    await tick(failed(UNANSWERED));
+
+    const banner = screen.getByRole("alert").closest(".outage-banner") as HTMLElement;
+
+    expect(banner).toHaveAttribute("data-tauri-drag-region");
+    for (const words of banner.querySelectorAll("p, p b")) {
+      expect(words).toHaveAttribute("data-tauri-drag-region");
+    }
+    expect(within(banner).getByRole("button")).not.toHaveAttribute("data-tauri-drag-region");
+    expect(iconOf("Try Again")).toBe("refresh");
+  });
+
+  it("asks for a tick from the blocking screen, and says that Services may still run", async () => {
+    const commands = rust(failed(UNANSWERED), { refresh: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    expect(commands).toEqual(["last_update", "refresh"]);
+    expect(screen.getByText(/Its Services may still run/)).toBeInTheDocument();
   });
 });
 
@@ -153,6 +346,7 @@ describe("a Daemon that does not run", () => {
 
     expect(await screen.findByRole("heading", { name: "The Daemon is not running" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start the Daemon" })).toBeEnabled();
+    expect(iconOf("Start the Daemon")).toBe("play");
     expect(screen.getByText("procly unit install")).toBeInTheDocument();
     // Doctor ran on entering the state, which starts nothing.
     expect(commands).toEqual(["last_update", "doctor"]);
@@ -172,7 +366,7 @@ describe("a Daemon that does not run", () => {
     expect(screen.getByText("To start it with your session instead")).toBeInTheDocument();
   });
 
-  it("takes the whole window, with the brand mark and the title, and no sidebar, toolbar or inspector", async () => {
+  it("takes the whole window, with the brand mark and the title, and no sidebar, toolbar or drawer", async () => {
     rust(failed(NOT_RUNNING));
 
     render(<App store={createDaemonStore()} />);
@@ -225,6 +419,70 @@ describe("a Daemon that does not run", () => {
     expect(screen.getByRole("button", { name: "Start the Daemon" })).toBeEnabled();
   });
 
+  it("focuses Start the Daemon, so that Enter starts it", async () => {
+    rust(failed(NOT_RUNNING), { doctor: () => machine });
+
+    render(<App store={createDaemonStore()} />);
+
+    expect(await screen.findByRole("button", { name: "Start the Daemon" })).toHaveFocus();
+  });
+
+  it("starts the Daemon on Enter once, also when the focus was lost, and shows Starting… busy", async () => {
+    const commands = rust(failed(NOT_RUNNING), {
+      doctor: () => machine,
+      start_daemon: () => new Promise(() => undefined),
+    });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("button", { name: "Start the Daemon" });
+    commands.length = 0;
+
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    fireEvent.keyDown(document.body, { key: "Enter" });
+
+    const starting = screen.getByRole("button", { name: "Starting…" });
+    expect(starting).toBeDisabled();
+    expect(starting).toHaveAttribute("aria-busy", "true");
+    // The `↵` goes while nothing answers it.
+    expect(starting).not.toHaveClass("enter-hint");
+    fireEvent.click(starting);
+    expect(commands).toEqual(["start_daemon"]);
+  });
+
+  it("leaves Enter to another button, and to a modified or held key", async () => {
+    const commands = rust(failed(NOT_RUNNING), { doctor: () => machine });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("button", { name: "Start the Daemon" });
+    commands.length = 0;
+
+    // The first Copy is the one of the Session unit, the checks under it have theirs.
+    const copy = screen.getAllByRole("button", { name: "Copy" })[0] as HTMLElement;
+    fireEvent.keyDown(copy, { key: "Enter" });
+    fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "Enter", altKey: true });
+    fireEvent.keyDown(document.body, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Enter", repeat: true });
+    fireEvent.keyDown(document.body, { key: "a" });
+
+    expect(commands).toEqual([]);
+  });
+
+  it("says that the Daemon did not start, with the error, and gives the focus back to the button", async () => {
+    rust(failed(NOT_RUNNING), {
+      doctor: () => machine,
+      start_daemon: () => Promise.reject({ kind: "start_daemon", message: "cannot start the daemon" }),
+    });
+    render(<App store={createDaemonStore()} />);
+    const button = await screen.findByRole("button", { name: "Start the Daemon" });
+    button.blur();
+
+    fireEvent.keyDown(document.body, { key: "Enter" });
+
+    expect(await screen.findByRole("heading", { name: "The Daemon did not start" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("cannot start the daemon");
+    expect(screen.getByRole("button", { name: "Start the Daemon" })).toHaveFocus();
+  });
+
   it("follows the Daemon down when it is stopped from the CLI, and back once it runs again", async () => {
     rust(answered());
     render(<App store={createDaemonStore()} />);
@@ -255,6 +513,7 @@ describe("a Daemon of another protocol version", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/^It speaks protocol 21, this app is /)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart the Daemon…" })).toBeEnabled();
+    expect(iconOf("Restart the Daemon…")).toBe("restart");
   });
 
   it("explains an older Daemon, what a restart costs and what comes back, as the mockup words it", async () => {
@@ -273,10 +532,13 @@ describe("a Daemon of another protocol version", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        `They come back once your agents or you run procly up again. The new Daemon runs ${APP_VERSION}, the release this app ships.`,
+        `Services come back once your agents or you run procly up again. Jobs do not come back. The new Daemon runs ${APP_VERSION}, the release this app ships.`,
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Or stop it yourself from a terminal")).toBeInTheDocument();
+    expect(
+      screen.getByText("This window then offers Start the Daemon, on the new version."),
+    ).toBeInTheDocument();
   });
 
   it("names the release the new Daemon runs inside the box of an older Daemon", async () => {
@@ -378,7 +640,7 @@ describe("a Daemon of another protocol version", () => {
 
     expect(await screen.findByRole("region", { name: "Overview" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Worktrees" })).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "The Daemon runs an older version" }),
     ).not.toBeInTheDocument();
@@ -418,6 +680,34 @@ describe("a Daemon of another protocol version", () => {
     expect(within(sheet).getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
+  it("draws the restart as destructive, on the screen and in its sheet", async () => {
+    rust(failed(mismatch(21)));
+    render(<App store={createDaemonStore()} />);
+
+    const opener = await screen.findByRole("button", { name: "Restart the Daemon…" });
+    expect(opener).toHaveClass("danger");
+    fireEvent.click(opener);
+
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByRole("button", { name: "Restart the Daemon" })).toHaveClass("danger");
+    expect(within(sheet).getByRole("button", { name: "Cancel" })).not.toHaveClass("danger");
+  });
+
+  it("says in the sheet that every Service and Job stops, and that Jobs do not come back", async () => {
+    rust(failed(mismatch(21)));
+    render(<App store={createDaemonStore()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Restart the Daemon…" }));
+
+    const sheet = within(await screen.findByRole("dialog"));
+    expect(sheet.getByText("Every Service and Job stops, in every Worktree.")).toBeInTheDocument();
+    expect(
+      sheet.getByText(
+        "Services come back once your agents or you run procly up again. Jobs do not come back.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("warns that every running Service will stop behind a sheet where Cancel is the default", async () => {
     const commands = rust(failed(mismatch(21)));
     render(<App store={createDaemonStore()} />);
@@ -425,7 +715,7 @@ describe("a Daemon of another protocol version", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Restart the Daemon…" }));
 
     const sheet = await screen.findByRole("dialog", { name: "Restart the Daemon?" });
-    expect(within(sheet).getByText(/every running Service will stop/i)).toBeInTheDocument();
+    expect(within(sheet).getByText(/every Service and Job stops/i)).toBeInTheDocument();
     expect(within(sheet).getByText("procly daemon stop")).toBeInTheDocument();
     const cancel = within(sheet).getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus();
@@ -441,7 +731,7 @@ describe("a Daemon of another protocol version", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Restart the Daemon…" }));
 
     const sheet = within(await screen.findByRole("dialog", { name: "Restart the Daemon?" }));
-    expect(sheet.getByText("Every running Service will stop, in every Worktree.")).toHaveClass("loss");
+    expect(sheet.getByText("Every Service and Job stops, in every Worktree.")).toHaveClass("loss");
     expect(sheet.getByText("This stops the Daemon, then starts the one this app embeds.")).not.toHaveClass(
       "loss",
     );
@@ -459,6 +749,34 @@ describe("a Daemon of another protocol version", () => {
     fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(commands).toEqual(["last_update"]);
+  });
+
+  it("gives the focus back to the button that opened the sheet", async () => {
+    rust(failed(mismatch(21)));
+    render(<App store={createDaemonStore()} />);
+    const opener = await screen.findByRole("button", { name: "Restart the Daemon…" });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+
+    expect(opener).toHaveFocus();
+  });
+
+  it("gives the focus to Cancel when the restart fails", async () => {
+    rust(failed(mismatch(21)), {
+      restart_daemon: () => Promise.reject({ kind: "unreachable", message: "no Daemon answers" }),
+    });
+    render(<App store={createDaemonStore()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Restart the Daemon…" }));
+    const sheet = await screen.findByRole("dialog");
+
+    await act(async () => {
+      fireEvent.click(within(sheet).getByRole("button", { name: "Restart the Daemon" }));
+    });
+
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("no Daemon answers");
+    expect(within(sheet).getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
   it("restarts the Daemon once confirmed, and recovers on the answer that follows", async () => {

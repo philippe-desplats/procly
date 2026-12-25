@@ -47,7 +47,7 @@ interface Sent {
   args: Record<string, unknown>;
 }
 
-/** The Rust side of the inspector: what the window asked for, and the channels it would write to. */
+/** The Rust side of the drawer: what the window asked for, and the channels it would write to. */
 class Rust {
   readonly sent: Sent[] = [];
   readonly follows: {
@@ -119,22 +119,29 @@ class Rust {
   }
 }
 
+/** Opens the window with its drawer open, which nothing that fails opens in these scenes. */
 async function open(rust: Rust): Promise<void> {
   render(<App store={createDaemonStore()} />);
   await screen.findByRole("heading", { name: "Overview" });
+  fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
   expect(rust.count("last_update")).toBe(1);
+}
+
+/** The screen beside the sidebar, whose entries also say the command of each Job. */
+function center() {
+  return within(screen.getByRole("main"));
 }
 
 const logs = (output: string): Response => ({ response: "logs", output });
 const output = (text: string): Response => ({ response: "output", text });
 
-function inspector(): HTMLElement {
-  return screen.getByRole("complementary", { name: "Inspector" });
+function drawer(): HTMLElement {
+  return screen.getByRole("region", { name: "Output" });
 }
 
 /** The text of the output pane. */
 function shown(): string {
-  return within(inspector()).getByRole("log", { name: "Output" }).textContent;
+  return within(drawer()).getByRole("log", { name: "Output" }).textContent;
 }
 
 afterEach(() => {
@@ -142,18 +149,26 @@ afterEach(() => {
   clearMocks();
 });
 
-describe("the inspector", () => {
+describe("the drawer", () => {
   it("states a Service in words with what to do next, and follows its output", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
 
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(await panel.findByText("Running and healthy.")).toBeInTheDocument();
     expect(panel.getByText("Nothing to do.")).toBeInTheDocument();
     expect(panel.getByText("18731")).toHaveClass("port");
-    expect(panel.getByText(/Started/)).toHaveTextContent("Started");
+    expect(
+      panel.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]),
+    ).toEqual([
+      ["Branch", "main"],
+      ["Folder", "web"],
+      ["Slug", "web"],
+      ["Port", "18731"],
+      ["Started", expect.stringMatching(/\d\d:\d\d/)],
+    ]);
     await waitFor(() => {
       expect(rust.count("follow_logs")).toBe(1);
     });
@@ -163,13 +178,20 @@ describe("the inspector", () => {
   it("states a Job in words", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
 
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(await panel.findByText("Exited with code 3.")).toBeInTheDocument();
     expect(panel.getByText("Read the end of its output to see what failed.")).toBeInTheDocument();
+    expect(panel.getAllByRole("term").map((term) => term.textContent)).toEqual([
+      "Branch",
+      "Folder",
+      "Slug",
+      "Job",
+      "Directory",
+    ]);
     await waitFor(() => {
       expect(rust.follow).toMatchObject({ name: "a4e2ea77", cwd: "/p/work/acme/web-fix" });
     });
@@ -191,12 +213,12 @@ describe("the inspector", () => {
     await waitFor(() => {
       expect(shown()).toBe("booting\nready\n");
     });
-    expect(within(inspector()).getByRole("status")).toHaveTextContent("Following");
+    expect(within(drawer()).getByRole("status")).toHaveTextContent("Following");
 
     await rust.write({ response: "output_dropped", bytes: 2048 });
     await rust.write({ response: "logs_ended" });
     await waitFor(() => {
-      expect(within(inspector()).getByRole("status")).toHaveTextContent("Ended");
+      expect(within(drawer()).getByRole("status")).toHaveTextContent("Ended");
     });
     expect(shown()).toContain("2048 bytes of output were skipped");
   });
@@ -214,7 +236,7 @@ describe("the inspector", () => {
     await waitFor(() => {
       expect(shown()).toBe("fatal: port in use\n");
     });
-    const fatal = within(inspector()).getByText("fatal");
+    const fatal = within(drawer()).getByText("fatal");
     expect(fatal).toHaveClass("fg-red", "bold");
   });
 
@@ -255,8 +277,8 @@ describe("the inspector", () => {
     const first = rust.follow;
     await rust.write(logs("from the first\n"), first);
 
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sleep 61/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sleep 61/ }));
 
     await waitFor(() => {
       expect(rust.follows).toHaveLength(2);
@@ -306,7 +328,7 @@ describe("the inspector", () => {
       rust.follow.end();
     });
     await waitFor(() => {
-      expect(within(inspector()).getByRole("status")).toHaveTextContent("Paused");
+      expect(within(drawer()).getByRole("status")).toHaveTextContent("Paused");
     });
     expect(rust.follows).toHaveLength(1);
 
@@ -340,7 +362,7 @@ describe("the inspector", () => {
     });
     await rust.write(logs("last words\n"));
     await rust.write({ response: "logs_ended" });
-    expect(within(inspector()).getByText("Stopped on request.")).toBeInTheDocument();
+    expect(within(drawer()).getByText("Stopped on request.")).toBeInTheDocument();
 
     await act(async () => {
       await emit("daemon-update", answered(status, AT + 2000));
@@ -363,15 +385,15 @@ describe("the inspector", () => {
     await rust.write({ response: "error", message: "no job or service api" });
 
     await waitFor(() => {
-      expect(within(inspector()).getByRole("alert")).toHaveTextContent("no job or service api");
+      expect(within(drawer()).getByRole("alert")).toHaveTextContent("no job or service api");
     });
   });
 });
 
-describe("the inspector on a Compose service", () => {
+describe("the drawer on a Compose service", () => {
   async function openCompose(rust: Rust): Promise<void> {
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
     fireEvent.click(await screen.findByRole("button", { name: /^db/ }));
   }
 
@@ -380,7 +402,7 @@ describe("the inspector on a Compose service", () => {
     rust.snapshot = logs("database system is ready\n");
     await openCompose(rust);
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(await panel.findByText(/database system is ready/)).toBeInTheDocument();
     expect(rust.count("follow_logs")).toBe(0);
     expect(rust.last("service_logs")?.args).toEqual({ name: "db", cwd: "/p/work/acme/web" });
@@ -390,14 +412,36 @@ describe("the inspector on a Compose service", () => {
     ).toBeInTheDocument();
   });
 
+  it("names the Compose service, its facts and its actions, and offers no Follow for a snapshot", async () => {
+    const rust = new Rust(answered(withCompose()));
+    await openCompose(rust);
+
+    const header = within(within(drawer()).getByRole("region", { name: "Selection" }));
+    expect(header.getByRole("heading", { name: "db" })).toBeInTheDocument();
+    // Named by its folder, as both bars name it, never by its branch.
+    expect(header.getByText("Isolated Compose service in web")).toBeInTheDocument();
+    expect(header.getByText("Its output is a snapshot, press Refresh to read it again.")).toBeInTheDocument();
+    expect(
+      header.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]),
+    ).toEqual([
+      ["Branch", "main"],
+      ["Folder", "web"],
+      ["Slug", "web"],
+      ["Port", "24002"],
+    ]);
+    expect(header.getByRole("button", { name: "Stop db" })).toBeInTheDocument();
+    expect(within(drawer()).queryByRole("button", { name: "Follow" })).not.toBeInTheDocument();
+    expect(within(drawer()).getByRole("button", { name: "Copy Logs Command" })).toBeInTheDocument();
+  });
+
   it("reads the output again on Refresh", async () => {
     const rust = new Rust(answered(withCompose()));
     rust.snapshot = logs("first\n");
     await openCompose(rust);
-    await within(inspector()).findByText(/first/);
+    await within(drawer()).findByText(/first/);
 
     rust.snapshot = logs("first\nsecond\n");
-    fireEvent.click(within(inspector()).getByRole("button", { name: "Refresh" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Refresh" }));
 
     await waitFor(() => {
       expect(shown()).toBe("first\nsecond\n");
@@ -410,7 +454,7 @@ describe("the inspector on a Compose service", () => {
     rust.snapshot = { response: "error", message: "docker: command not found" };
     await openCompose(rust);
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(await panel.findByRole("alert")).toHaveTextContent("docker: command not found");
     expect(panel.getByText("(cd /p/work/acme/web && procly logs db)")).toBeInTheDocument();
   });
@@ -429,13 +473,12 @@ describe("the inspector on a Compose service", () => {
       },
     });
     await openCompose(rust);
-    const panel = within(inspector());
+    const panel = within(drawer());
     await panel.findByRole("alert");
 
-    // The panel holds another copy box, the command to restart the Compose service, so the one of the output is named.
-    fireEvent.click(
-      within(panel.getByRole("region", { name: "Output" })).getByRole("button", { name: "Copy" }),
-    );
+    // The header holds another copy box, the command to restart the Compose service.
+    const box = panel.getByText("(cd /p/work/acme/web && procly logs db)").closest(".copybox");
+    fireEvent.click(within(box as HTMLElement).getByRole("button", { name: "Copy" }));
 
     expect(written).toEqual(["(cd /p/work/acme/web && procly logs db)"]);
   });
@@ -458,11 +501,11 @@ function clipboard(): string[] {
 
 /** Presses Find, which reveals the field, and answers the field. */
 function revealFind(): HTMLElement {
-  fireEvent.click(within(inspector()).getByRole("button", { name: "Find" }));
-  return within(inspector()).getByRole("searchbox", { name: "Find in output" });
+  fireEvent.click(within(drawer()).getByRole("button", { name: "Find" }));
+  return within(drawer()).getByRole("searchbox", { name: "Find in output" });
 }
 
-describe("the inspector of a Job", () => {
+describe("the drawer of a Job", () => {
   it("says under the command in which Worktree the Job runs, or that it runs outside Repositories", async () => {
     const outside = structuredClone(status);
     outside.jobs_outside_repositories = [
@@ -470,10 +513,10 @@ describe("the inspector of a Job", () => {
     ];
     const rust = new Rust(answered(status));
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
-    const heading = await within(inspector()).findByRole("heading", { name: "sh -c 'exit 3'" });
+    const heading = await within(drawer()).findByRole("heading", { name: "sh -c 'exit 3'" });
     expect(heading.nextElementSibling).toHaveTextContent("Job in web-fix");
     cleanup();
     clearMocks();
@@ -483,7 +526,7 @@ describe("the inspector of a Job", () => {
     fireEvent.click(screen.getByRole("button", { name: /^\d+ Jobs?$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /sleep 5/ }));
 
-    const outsideHeading = await within(inspector()).findByRole("heading", { name: "sleep 5" });
+    const outsideHeading = await within(drawer()).findByRole("heading", { name: "sleep 5" });
     expect(outsideHeading.nextElementSibling).toHaveTextContent("Job outside Repositories");
   });
 
@@ -491,10 +534,10 @@ describe("the inspector of a Job", () => {
     const rust = new Rust(answered(status));
     const written = clipboard();
     await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: "web-fix" }));
-    fireEvent.click(await screen.findByRole("button", { name: /sh -c 'exit 3'/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     expect(await panel.findByText("Wait for it from a terminal")).toBeInTheDocument();
     const box = panel.getByText("procly wait a4e2ea77").closest(".copybox");
     expect(box).not.toBeNull();
@@ -507,27 +550,85 @@ describe("the inspector of a Job", () => {
     const rust = new Rust(answered(status));
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-    await within(inspector()).findByRole("heading", { name: "api" });
-    expect(within(inspector()).queryByText(/procly wait/)).not.toBeInTheDocument();
+    await within(drawer()).findByRole("heading", { name: "api" });
+    expect(within(drawer()).queryByText(/procly wait/)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^main/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /sleep 60/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^web,/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sleep 60/ }));
 
-    expect(await within(inspector()).findByText("procly wait ea79fa81")).toBeInTheDocument();
+    expect(await within(drawer()).findByText("procly wait ea79fa81")).toBeInTheDocument();
   });
 });
 
-describe("the inspector of a Service", () => {
-  it("says under the name that it is a Process service, and in which Repository", async () => {
+describe("the drawer of a Service", () => {
+  it("names its Worktree as the bars do when 2 of 2 Repositories read `web`", async () => {
+    const twins = structuredClone(status);
+    const [repository] = twins.repositories;
+    const main = repository?.worktrees[0];
+    if (repository === undefined || main === undefined) {
+      throw new Error("the recorded answer holds a Repository");
+    }
+    twins.repositories.push({
+      git_common_dir: "/p/work/globex/web/.git",
+      worktrees: [{ ...main, path: "/p/work/globex/web", jobs: [] }],
+    });
+    const rust = new Rust(answered(twins));
+    await open(rust);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^api/ })[0] as HTMLElement);
+
+    const panel = within(drawer());
+    expect(await panel.findByRole("heading", { name: "api" })).toBeInTheDocument();
+    expect(panel.getByText("Process service in web (/p/work/acme/web)")).toBeInTheDocument();
+  });
+
+  it("says under the name that it is a Process service, and in which Worktree", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
 
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    const panel = within(inspector());
+    const panel = within(drawer());
     const name = await panel.findByRole("heading", { name: "api" });
     expect(panel.getByText("Process service in web")).toBeInTheDocument();
     expect(name.nextElementSibling).toHaveTextContent("Process service in web");
+  });
+
+  it("gives the whole name, legend and Worktree as tooltips, for when the drawer cuts them", async () => {
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^web-fix/ }));
+    fireEvent.click(await center().findByRole("button", { name: /sh -c 'exit 3'/ }));
+
+    const header = within(within(drawer()).getByRole("region", { name: "Selection" }));
+    expect(header.getByRole("heading", { name: "sh -c 'exit 3'" })).toHaveAttribute(
+      "title",
+      "sh -c 'exit 3'",
+    );
+    expect(header.getByText("Job in web-fix")).toHaveAttribute("title", "Job in web-fix");
+    // The bar holds it in a tab, whose tooltip says the name and the Worktree whole.
+    expect(within(drawer()).getByRole("tab")).toHaveAttribute(
+      "title",
+      "sh -c 'exit 3' · web-fix, preview, double click to keep it open",
+    );
+  });
+
+  it("opens Find on a line of its own above the output, so that the bar keeps the name of the item", async () => {
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
+    await waitFor(() => {
+      expect(rust.follows).toHaveLength(1);
+    });
+    await rust.write(logs("ready\n"));
+
+    const field = revealFind();
+    fireEvent.change(field, { target: { value: "ready" } });
+
+    const line = field.parentElement as HTMLElement;
+    expect(await within(line).findByText("1 matching line")).toBeInTheDocument();
+    expect(line.nextElementSibling).toContainElement(within(drawer()).getByRole("log", { name: "Output" }));
+    expect(drawer().querySelector(".drawer-bar")).not.toContainElement(field);
   });
 
   it("offers to open localhost on the port of a Service that runs, over http when the status gives no URL", async () => {
@@ -535,7 +636,7 @@ describe("the inspector of a Service", () => {
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    fireEvent.click(await within(inspector()).findByRole("button", { name: "Open localhost:18731" }));
+    fireEvent.click(await within(drawer()).findByRole("button", { name: "Open localhost:18731" }));
 
     await waitFor(() => {
       expect(rust.last("open_localhost")?.args).toEqual({ url: "http://localhost:18731" });
@@ -550,7 +651,7 @@ describe("the inspector of a Service", () => {
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    fireEvent.click(await within(inspector()).findByRole("button", { name: "Open localhost:18731" }));
+    fireEvent.click(await within(drawer()).findByRole("button", { name: "Open localhost:18731" }));
 
     await waitFor(() => {
       expect(rust.last("open_localhost")?.args).toEqual({ url });
@@ -562,24 +663,24 @@ describe("the inspector of a Service", () => {
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    fireEvent.click(await within(inspector()).findByRole("button", { name: "Open localhost:18731" }));
+    fireEvent.click(await within(drawer()).findByRole("button", { name: "Open localhost:18731" }));
 
     await waitFor(() => {
       expect(rust.last("open_localhost")?.args).toEqual({ url: "http://localhost:18731" });
     });
   });
 
-  it("draws the port as a pill with Open localhost beside it on the same line, and no Browser row", async () => {
+  it("draws the port as a pill among the facts, and Open localhost among the actions, before Stop", async () => {
     const rust = new Rust(answered(status));
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
 
-    const button = await within(inspector()).findByRole("button", { name: "Open localhost:18731" });
-    const pill = within(inspector()).getByText("18731");
+    const button = await within(drawer()).findByRole("button", { name: "Open localhost:18731" });
+    const pill = within(drawer()).getByText("18731");
 
     expect(pill).toHaveClass("port");
-    expect(pill.parentElement).toContainElement(button);
-    expect(within(inspector()).queryByText("Browser")).not.toBeInTheDocument();
+    expect(pill.closest("dd")?.previousElementSibling).toHaveTextContent("Port");
+    expect(button.nextElementSibling).toBe(within(drawer()).getByRole("button", { name: "Stop api" }));
   });
 
   it("keeps the field of Find away until Find is pressed, and pressing Find again closes it and clears the filter", async () => {
@@ -590,7 +691,7 @@ describe("the inspector of a Service", () => {
       expect(rust.follows).toHaveLength(1);
     });
     await rust.write(logs("booting\nready\n"));
-    expect(within(inspector()).queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(within(drawer()).queryByRole("searchbox")).not.toBeInTheDocument();
 
     const field = revealFind();
     expect(field).toHaveFocus();
@@ -598,9 +699,9 @@ describe("the inspector of a Service", () => {
     await waitFor(() => {
       expect(shown()).not.toContain("booting");
     });
-    fireEvent.click(within(inspector()).getByRole("button", { name: "Find" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Find" }));
 
-    expect(within(inspector()).queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(within(drawer()).queryByRole("searchbox")).not.toBeInTheDocument();
     await waitFor(() => {
       expect(shown()).toContain("booting");
     });
@@ -615,23 +716,12 @@ describe("the inspector of a Service", () => {
     });
     await rust.write(logs("booting\n"));
 
-    const status_ = within(inspector()).getByRole("status");
+    const status_ = within(drawer()).getByRole("status");
     await waitFor(() => {
       expect(status_).toHaveTextContent("Following");
     });
-    expect(status_.parentElement).toContainElement(within(inspector()).getByRole("button", { name: "Find" }));
-    expect(status_.parentElement).toContainElement(within(inspector()).getByRole("button", { name: "Wrap" }));
-  });
-
-  it("gives the output the room that is left of the inspector", async () => {
-    const rust = new Rust(answered(status));
-    await open(rust);
-    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-
-    const output = await within(inspector()).findByRole("region", { name: "Output" });
-
-    expect(output).toHaveClass("output-pane");
-    expect(output.parentElement).toHaveClass("inspector-panel");
+    expect(status_.parentElement).toContainElement(within(drawer()).getByRole("button", { name: "Find" }));
+    expect(status_.parentElement).toContainElement(within(drawer()).getByRole("button", { name: "Wrap" }));
   });
 
   it("offers no localhost for a Service without a port, nor for one that ended", async () => {
@@ -649,9 +739,9 @@ describe("the inspector of a Service", () => {
       const rust = new Rust(answered(report));
       await open(rust);
       fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-      await within(inspector()).findByRole("heading", { name: "api" });
+      await within(drawer()).findByRole("heading", { name: "api" });
 
-      expect(within(inspector()).queryByRole("button", { name: /^Open localhost/ })).not.toBeInTheDocument();
+      expect(within(drawer()).queryByRole("button", { name: /^Open localhost/ })).not.toBeInTheDocument();
       cleanup();
       clearMocks();
     }
@@ -678,7 +768,7 @@ describe("the inspector of a Service", () => {
     expect(shown()).toContain("Ready on 18731");
     expect(shown()).toContain("ready again");
     expect(shown()).not.toContain("GET /");
-    expect(within(inspector()).getByText("2 matching lines")).toBeInTheDocument();
+    expect(within(drawer()).getByText("2 matching lines")).toBeInTheDocument();
 
     fireEvent.change(find, { target: { value: "" } });
 
@@ -686,6 +776,78 @@ describe("the inspector of a Service", () => {
       expect(shown()).toContain("booting");
     });
     expect(shown()).toContain("GET /");
+  });
+
+  it("goes from one matching line to the next with Enter, says which one it is on, and starts over after the last", async () => {
+    const shownLines: string[] = [];
+    Element.prototype.scrollIntoView = function scrolled(this: Element) {
+      shownLines.push(this.textContent);
+    };
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
+    await waitFor(() => {
+      expect(rust.follows).toHaveLength(1);
+    });
+    await rust.write(logs("ready 1\nbooting\nready 2\nready 3\n"));
+    await waitFor(() => {
+      expect(shown()).toContain("ready 3");
+    });
+    const field = revealFind();
+    fireEvent.change(field, { target: { value: "ready" } });
+    expect(within(drawer()).getByText("3 matching lines")).toBeInTheDocument();
+
+    for (const place of ["1 of 3", "2 of 3", "3 of 3", "1 of 3"]) {
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(within(drawer()).getByText(`${place} matching lines`)).toBeInTheDocument();
+    }
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(within(drawer()).getByText("3 of 3 matching lines")).toBeInTheDocument();
+    expect(shownLines).toEqual(["ready 1", "ready 2", "ready 3", "ready 1", "ready 3"]);
+    // The line is held in view, new output does not scroll it away.
+    expect(within(drawer()).getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.change(field, { target: { value: "read" } });
+    expect(within(drawer()).getByText("3 matching lines")).toBeInTheDocument();
+  });
+
+  it("starts from the last matching line with Shift and Enter, and stays put when no line matches", async () => {
+    Element.prototype.scrollIntoView = () => undefined;
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
+    await waitFor(() => {
+      expect(rust.follows).toHaveLength(1);
+    });
+    await rust.write(logs("ready 1\nready 2\n"));
+    await waitFor(() => {
+      expect(shown()).toContain("ready 2");
+    });
+    const field = revealFind();
+
+    // Nothing is looked for yet, so there is nowhere to go.
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(within(drawer()).getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(field, { target: { value: "absent" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(within(drawer()).getByText("No line holds this text.")).toBeInTheDocument();
+    expect(within(drawer()).getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(field, { target: { value: "ready" } });
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(within(drawer()).getByText("2 of 2 matching lines")).toBeInTheDocument();
+  });
+
+  it("copies the command that reads the same output in a terminal", async () => {
+    const written = clipboard();
+    const rust = new Rust(answered(status));
+    await open(rust);
+    fireEvent.click(screen.getByRole("button", { name: /^api/ }));
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Copy Logs Command" }));
+
+    expect(written).toEqual(["(cd /p/work/acme/web && procly logs api)"]);
   });
 
   it("says so when no line holds the text", async () => {
@@ -700,7 +862,7 @@ describe("the inspector of a Service", () => {
     fireEvent.change(revealFind(), { target: { value: "absent" } });
 
     await waitFor(() => {
-      expect(within(inspector()).getByText("No line holds this text.")).toBeInTheDocument();
+      expect(within(drawer()).getByText("No line holds this text.")).toBeInTheDocument();
     });
   });
 
@@ -711,18 +873,18 @@ describe("the inspector of a Service", () => {
     await waitFor(() => {
       expect(rust.follows).toHaveLength(1);
     });
-    const log = within(inspector()).getByRole("log", { name: "Output" });
+    const log = within(drawer()).getByRole("log", { name: "Output" });
     expect(log).not.toHaveClass("wrap");
 
-    fireEvent.click(within(inspector()).getByRole("button", { name: "Wrap" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap" }));
 
     expect(log).toHaveClass("wrap");
-    expect(within(inspector()).queryByRole("button", { name: "Wrap" })).not.toBeInTheDocument();
+    expect(within(drawer()).queryByRole("button", { name: "Wrap" })).not.toBeInTheDocument();
 
-    fireEvent.click(within(inspector()).getByRole("button", { name: "No Wrap" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "No Wrap" }));
 
     expect(log).not.toHaveClass("wrap");
-    expect(within(inspector()).getByRole("button", { name: "Wrap" })).toBeInTheDocument();
+    expect(within(drawer()).getByRole("button", { name: "Wrap" })).toBeInTheDocument();
   });
 
   describe("while it follows the end of the output", () => {
@@ -796,7 +958,7 @@ describe("the inspector of a Service", () => {
       await waitFor(() => {
         expect(rust.follows).toHaveLength(1);
       });
-      const log = within(inspector()).getByRole("log", { name: "Output" });
+      const log = within(drawer()).getByRole("log", { name: "Output" });
       const size = { content: 1000, box: 300 };
       const fromEnd = laidOut(log, size);
       await rust.write(logs("booting\nReady on 18731\n"));
@@ -807,12 +969,61 @@ describe("the inspector of a Service", () => {
       return { rust, log, size, fromEnd };
     }
 
-    it("follows the end again when Find opens and shrinks the box, though no line came", async () => {
+    it("follows the end again when the drawer gets lower and shrinks the box, though no line came", async () => {
       const { log, size, fromEnd } = await following();
 
-      fireEvent.click(within(inspector()).getByRole("button", { name: "Find" }));
       size.box = 273;
       resized(log);
+
+      expect(fromEnd()).toBe(0);
+    });
+
+    it("stops following when the reader scrolls up, which Follow says, and Follow goes back to the end", async () => {
+      const { rust, log, size, fromEnd } = await following();
+      const follow = within(drawer()).getByRole("button", { name: "Follow" });
+      expect(follow).toHaveAttribute("aria-pressed", "true");
+
+      log.scrollTop = 100;
+      fireEvent.scroll(log);
+      expect(follow).toHaveAttribute("aria-pressed", "false");
+      size.content = 1100;
+      await rust.write(output("late line\n"));
+      await waitFor(() => {
+        expect(shown()).toContain("late line");
+      });
+      expect(log.scrollTop).toBe(100);
+
+      fireEvent.click(follow);
+      expect(follow).toHaveAttribute("aria-pressed", "true");
+      expect(fromEnd()).toBe(0);
+    });
+
+    it("follows again once the reader scrolls back to the end, and stops when Follow is pressed", async () => {
+      const { rust, log, size, fromEnd } = await following();
+      const follow = within(drawer()).getByRole("button", { name: "Follow" });
+      log.scrollTop = 100;
+      fireEvent.scroll(log);
+
+      log.scrollTop = 700;
+      fireEvent.scroll(log);
+      expect(follow).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(follow);
+      size.content = 1100;
+      await rust.write(output("late line\n"));
+      await waitFor(() => {
+        expect(shown()).toContain("late line");
+      });
+      expect(follow).toHaveAttribute("aria-pressed", "false");
+      expect(fromEnd()).toBe(100);
+    });
+
+    it("is at the end when the drawer opens again, after lines came while it was collapsed", async () => {
+      const { size, fromEnd } = await following();
+      fireEvent.click(within(drawer()).getByRole("button", { name: "Hide Output" }));
+      size.content = 2000;
+
+      fireEvent.click(within(drawer()).getByRole("button", { name: "Show Output" }));
 
       expect(fromEnd()).toBe(0);
     });
@@ -821,7 +1032,7 @@ describe("the inspector of a Service", () => {
       const { size, fromEnd } = await following();
 
       size.content = 19_000;
-      fireEvent.click(within(inspector()).getByRole("button", { name: "Wrap" }));
+      fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap" }));
 
       expect(fromEnd()).toBe(0);
     });
@@ -831,7 +1042,6 @@ describe("the inspector of a Service", () => {
       log.scrollTop = 0;
       fireEvent.scroll(log);
 
-      fireEvent.click(within(inspector()).getByRole("button", { name: "Find" }));
       size.box = 273;
       resized(log);
 
@@ -844,11 +1054,11 @@ describe("the inspector of a Service", () => {
     const rust = new Rust(answered(status));
     await open(rust);
     fireEvent.click(screen.getByRole("button", { name: /^api/ }));
-    const button = await within(inspector()).findByRole("button", { name: "Open localhost:18731" });
+    const button = await within(drawer()).findByRole("button", { name: "Open localhost:18731" });
     rust.refusal = { kind: "launch", message: "cannot open the browser" };
 
     fireEvent.click(button);
 
-    expect(await within(inspector()).findByRole("alert")).toHaveTextContent("cannot open the browser");
+    expect(await within(drawer()).findByRole("alert")).toHaveTextContent("cannot open the browser");
   });
 });

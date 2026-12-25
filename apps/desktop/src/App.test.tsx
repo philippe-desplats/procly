@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { createDaemonStore, type FailureKey, type Failure, type NeedsYou, type Update } from "./daemon";
@@ -10,7 +10,7 @@ import overview from "./fixtures/status-overview.json";
 import { PortPill } from "./PortPill";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { Response } from "./protocol/Response";
-import { partsOf } from "./test-rows";
+import { partsOf, tileParts } from "./test-rows";
 
 /** A `Status { all: true }` answer recorded from a running Daemon, its paths replaced by neutral ones. */
 const status: Response = recorded as Response;
@@ -55,7 +55,7 @@ function poller(last: Update | null = null, onMarkSeen?: (key: unknown) => Updat
       if (command === "refresh" || command === "stop_follow") {
         return undefined;
       }
-      // The inspector follows what is picked: it waits for output that never comes.
+      // The drawer follows what is picked: it waits for output that never comes.
       if (command === "follow_logs") {
         return new Promise<void>(() => undefined);
       }
@@ -64,6 +64,27 @@ function poller(last: Update | null = null, onMarkSeen?: (key: unknown) => Updat
     { shouldMockEvents: true },
   );
   return commands;
+}
+
+/** The tiles of the group of the Worktree whose folder is `folder`, on the Overview. */
+function tiles(folder: string): HTMLElement[] {
+  const overviewPane = screen.getByRole("region", { name: "Overview" });
+  const heading = within(overviewPane).getByRole("heading", { name: folder, level: 3 });
+  return within(heading.closest("section") as HTMLElement).getAllByRole("listitem");
+}
+
+/** Every tile of the Overview, the lines of "Needs you" left out. */
+function everyTile(): HTMLElement[] {
+  return [...screen.getByRole("region", { name: "Overview" }).querySelectorAll<HTMLElement>(".tile")];
+}
+
+/** The folders of the groups of tiles, in the order the Overview draws them. */
+function groups(): string[] {
+  const overviewPane = screen.getByRole("region", { name: "Overview" });
+  return within(overviewPane)
+    .getAllByRole("heading", { level: 3 })
+    .map((heading) => heading.textContent ?? "")
+    .filter((heading) => heading !== "Needs you");
 }
 
 /** What the poller sends the window on its next tick. */
@@ -79,19 +100,17 @@ describe("the window", () => {
     clearMocks();
   });
 
-  it("draws the 3 panes and the Worktrees of the answer the poller already has", async () => {
+  it("draws the sidebar, the center and the drawer, and the Worktrees of the answer the poller already has", async () => {
     const commands = poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    expect(
-      await within(sidebar).findByRole("button", { name: /^main\s*Main worktree$/ }),
-    ).toBeInTheDocument();
-    expect(within(sidebar).getByRole("button", { name: "web-fix" })).toBeInTheDocument();
+    expect(await within(sidebar).findByRole("button", { name: /^web, Main worktree/ })).toBeInTheDocument();
+    expect(within(sidebar).getByRole("button", { name: /^web-fix/ })).toBeInTheDocument();
     expect(within(sidebar).getByRole("heading", { name: "web" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Output" })).toBeInTheDocument();
     expect(commands).toContain("last_update");
   });
 
@@ -99,9 +118,10 @@ describe("the window", () => {
     const commands = poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
-    await screen.findByRole("button", { name: "web-fix" });
+    await screen.findByRole("button", { name: /^web-fix/ });
 
-    expect(commands).toEqual(["last_update", "doctor", "list_orphans"]);
+    // The menu bar is told that the Overview draws the Output drawer, which asks the Daemon nothing.
+    expect(commands).toEqual(["last_update", "doctor", "list_orphans", "set_menu_context"]);
   });
 
   it("follows the poller: a new answer replaces the one on screen without a request", async () => {
@@ -110,18 +130,18 @@ describe("the window", () => {
     expect(await screen.findAllByText("Reading the Daemon…")).not.toHaveLength(0);
 
     await tick(answered(status));
-    expect(await screen.findByRole("button", { name: "web-fix" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^web-fix/ })).toBeInTheDocument();
 
     await tick(answered(many));
     expect(await screen.findByRole("button", { name: /^docs-old/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "web-fix" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^web-fix/ })).not.toBeInTheDocument();
   });
 
   it("opens a Worktree from the sidebar", async () => {
     poller(answered(status));
     render(<App store={createDaemonStore()} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "web-fix" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-fix/ }));
 
     const center = screen.getByRole("main");
     expect(await within(center).findByText("exited 3")).toBeInTheDocument();
@@ -158,7 +178,15 @@ describe("the window", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(commands).toEqual(["last_update", "doctor", "list_orphans", "refresh", "doctor", "list_orphans"]);
+    expect(commands).toEqual([
+      "last_update",
+      "doctor",
+      "list_orphans",
+      "set_menu_context",
+      "refresh",
+      "doctor",
+      "list_orphans",
+    ]);
   });
 });
 
@@ -168,45 +196,41 @@ describe("the Overview", () => {
     clearMocks();
   });
 
-  it("is what the window opens on, and lists every Service of every Worktree once, flat, with its port as a pill", async () => {
+  it("is what the window opens on, and draws every Service of every Worktree as a tile, its port as a pill", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
-    const rows = within(overviewPane).getAllByRole("listitem");
-    expect(rows.map(partsOf)).toEqual([
-      { glyph: "healthy", name: "api", word: "healthy", where: "web", ports: ["18731"] },
-      { glyph: "busy", name: "worker", word: "restarting", where: "web", ports: [] },
-      { glyph: "ended", name: "api", word: "exited 1", where: "web-login", ports: ["18742"] },
-      { glyph: "busy", name: "site", word: "starting", where: "docs-preview", ports: ["18755"] },
-      { glyph: "ended", name: "site", word: "stopped", where: "docs-oldRemoved", ports: ["18760"] },
+    expect(everyTile().map((tile) => [tileParts(tile).name, tileParts(tile).kind])).toEqual([
+      ["api", "Process · healthy"],
+      ["worker", "Process · restarting"],
+      ["api", "Process · exited 1"],
+      ["site", "Process · starting"],
+      ["site", "Process · stopped"],
     ]);
     // A port is a pill, never the text ":18731", and it is the pill the shared component draws.
     expect(within(overviewPane).queryByText(/^:\d+$/)).not.toBeInTheDocument();
     const pill = overviewPane.querySelector(".port");
     const { container } = render(<PortPill port={18731} />);
     expect(pill?.outerHTML).toBe(container.innerHTML);
-    // The Services are one list across the Worktrees, not a list under the heading of each Worktree.
-    expect(within(overviewPane).getAllByRole("list")).toHaveLength(1);
   });
 
-  it("starts every row with the state glyph, the word of the state following the name", async () => {
+  it("starts every tile with the state glyph", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
-    const overviewPane = await screen.findByRole("region", { name: "Overview" });
-    for (const row of within(overviewPane).getAllByRole("listitem")) {
-      const select = row.querySelector(".item-select");
-      expect(select?.firstElementChild?.querySelector("svg")).toHaveAttribute("data-glyph");
-      const main = select?.querySelector(".item-main");
-      expect(main?.firstElementChild).toHaveClass("item-name");
-      expect(main?.lastElementChild).toHaveClass("word");
+    await screen.findByRole("region", { name: "Overview" });
+    for (const tile of everyTile()) {
+      const select = tile.querySelector(".tile-select");
+      expect(select?.firstElementChild?.firstElementChild?.querySelector("svg")).toHaveAttribute(
+        "data-glyph",
+      );
     }
   });
 
-  it("lists the Isolated Compose services of each Worktree with their port, a Worktree with nothing else included", async () => {
+  it("draws the Isolated Compose services of each Worktree as tiles with their port, a Worktree with nothing else included", async () => {
     const withContainers = structuredClone(many);
     if (withContainers.response !== "status") {
       throw new Error("the recorded answer is a status");
@@ -226,41 +250,38 @@ describe("the Overview", () => {
 
     render(<App store={createDaemonStore()} />);
 
-    const overviewPane = await screen.findByRole("region", { name: "Overview" });
-    const rows = within(overviewPane).getAllByRole("listitem").map(partsOf);
-    expect(rows).toEqual([
-      { glyph: "healthy", name: "api", word: "healthy", where: "web", ports: ["18731"] },
-      { glyph: "busy", name: "worker", word: "restarting", where: "web", ports: [] },
-      { glyph: "healthy", name: "db", word: "running", where: "web", ports: ["24050"] },
-      { glyph: "ended", name: "api", word: "exited 1", where: "web-login", ports: ["18742"] },
-      { glyph: "busy", name: "site", word: "starting", where: "docs-preview", ports: ["18755"] },
-      { glyph: "ended", name: "site", word: "stopped", where: "docs-oldRemoved", ports: ["18760"] },
-      { glyph: "healthy", name: "cache", word: "running", where: "infra", ports: [] },
+    await screen.findByRole("region", { name: "Overview" });
+    expect(tiles("web").map(tileParts).at(-1)).toMatchObject({
+      name: "db",
+      kind: "Compose · Isolated · running",
+      ports: ["24050"],
+    });
+    expect(tiles("infra").map(tileParts)).toEqual([
+      expect.objectContaining({ name: "cache", kind: "Compose · Isolated · running", ports: [] }),
     ]);
   });
 
-  it("names the Worktree of a row by its folder, and gives its branch, folder and slug in a tooltip", async () => {
+  it("heads a group with the folder of its Worktree, and gives its branch, folder and slug in a tooltip", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
-    const where = overviewPane.querySelectorAll(".item-where");
-    expect(where[2]).toHaveTextContent("web-login");
-    expect(where[2]).toHaveAttribute(
+    const heading = within(overviewPane).getByRole("heading", { name: "web-login", level: 3 });
+    expect(heading.closest("header")).toHaveAttribute(
       "title",
       "Branch: feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end\nFolder: web-login\nSlug: web_login",
     );
   });
 
-  it("shows when each Service started as an absolute time, never as an age, and when the answer was read", async () => {
+  it("shows when a Service started as an absolute time, never as an age, and when the answer was read", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
     expect(within(overviewPane).queryByText(/\bago\b/)).not.toBeInTheDocument();
-    expect(within(overviewPane).getByText("2026-11-04 19:31:22")).toBeInTheDocument();
+    expect(within(overviewPane).getByText("4 Nov 19:31")).toBeInTheDocument();
     expect(screen.getByText("Updated at 19:35:00")).toBeInTheDocument();
   });
 
@@ -325,7 +346,7 @@ describe("the Overview", () => {
   it("comes back with ⌘0 from a Worktree, which the Overview item of the View menu carries", async () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "docs-preview" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^docs-preview/ }));
     expect(screen.queryByRole("region", { name: "Overview" })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -336,7 +357,7 @@ describe("the Overview", () => {
   });
 });
 
-describe("the inspector of a Worktree", () => {
+describe("the facts of the Worktree of an item", () => {
   afterEach(() => {
     cleanup();
     clearMocks();
@@ -344,46 +365,22 @@ describe("the inspector of a Worktree", () => {
 
   const BRANCH = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
-  /** The facts the inspector lists, as `name: value` pairs in the order it lists them. */
+  /** The facts the drawer lists, as `name: value` pairs in the order it lists them. */
   function facts(): string[] {
-    const inspector = screen.getByRole("complementary", { name: "Inspector" });
-    return within(inspector)
+    const drawer = screen.getByRole("region", { name: "Output" });
+    return within(drawer)
       .getAllByRole("term")
       .map((term) => `${term.textContent}: ${term.nextElementSibling?.textContent ?? ""}`);
   }
 
-  it("names the branch, the folder and the slug of the Worktree on screen", async () => {
-    poller(answered(many));
-    render(<App store={createDaemonStore()} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
-    // The title names the folder, the branch is one of the names the inspector gives.
-    await within(screen.getByRole("main")).findByRole("heading", { name: "web-login", level: 2 });
-
-    expect(facts()).toEqual(
-      expect.arrayContaining([`Branch: ${BRANCH}`, "Folder: web-login", "Slug: web_login"]),
-    );
-  });
-
-  it("titles the inspector of a Worktree with nothing picked by its folder, and says what kind it is", async () => {
-    poller(answered(many));
-    render(<App store={createDaemonStore()} />);
-
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-
-    const title = within(inspector).getByRole("heading", { name: "web-login", level: 2 });
-    expect(title.closest("header")).toHaveClass("inspector-head");
-    expect(within(inspector).getByText("Worktree")).toBeInTheDocument();
-  });
-
   it("names the branch, the folder and the slug of the Worktree of the item picked", async () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
-    fireEvent.click(await screen.findByRole("button", { name: BRANCH }));
+    fireEvent.click(await screen.findByRole("button", { name: /^web-login/ }));
     const center = screen.getByRole("main");
 
     fireEvent.click(await within(center).findByRole("button", { name: /^api/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(facts()).toEqual(
       expect.arrayContaining([`Branch: ${BRANCH}`, "Folder: web-login", "Slug: web_login"]),
@@ -394,8 +391,11 @@ describe("the inspector of a Worktree", () => {
     poller(answered(many));
     render(<App store={createDaemonStore()} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "docs-preview" }));
-    await within(screen.getByRole("main")).findByRole("heading", { name: "docs-preview", level: 2 });
+    fireEvent.click(await screen.findByRole("button", { name: /^docs-preview/ }));
+    const center = screen.getByRole("main");
+    await within(center).findByRole("heading", { name: "docs-preview", level: 2 });
+    fireEvent.click(within(center).getByRole("button", { name: /^site/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(facts()).toEqual(expect.arrayContaining(["Branch: none", "Folder: docs-preview"]));
   });
@@ -413,7 +413,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     expect(within(sidebar).queryByRole("heading", { level: 1 })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Procly" })).toBeNull();
   });
@@ -424,7 +424,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     const region = sidebar.querySelector("[data-tauri-drag-region]");
     expect(region).not.toBeNull();
     expect(sidebar.firstElementChild).toBe(region);
@@ -432,13 +432,13 @@ describe("the sidebar", () => {
     expect(region?.textContent).toBe("");
   });
 
-  it("lists the Worktrees by branch, by folder name when there is no branch, and marks the removed ones", async () => {
+  it("lists the Worktrees by folder with their branch under it, when they have one, and marks the removed ones", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    await within(sidebar).findByRole("button", { name: "docs-preview" });
+    await within(sidebar).findByRole("button", { name: /^docs-preview/ });
     const labels = within(sidebar)
       .getAllByRole("button")
       .map((button) => button.textContent)
@@ -451,12 +451,12 @@ describe("the sidebar", () => {
           text !== "Settings⌘,",
       );
     expect(labels).toEqual([
-      "mainMain worktree",
-      "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
-      "mainMain worktree",
+      "webmainMain worktree",
+      "web-loginfeature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
+      "docsmainMain worktree",
       "docs-preview",
-      "docs-oldRemoved",
-      "mainMain worktree",
+      "docs-oldRemoveddocs-old",
+      "inframainMain worktree",
     ]);
     expect(within(sidebar).queryByText(/detached/i)).not.toBeInTheDocument();
     expect(within(sidebar).getAllByText("Removed")).toHaveLength(1);
@@ -479,31 +479,29 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const long = await within(sidebar).findByRole("button", {
-      name: "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end",
-    });
+    const long = await within(sidebar).findByRole("button", { name: /^web-login/ });
     expect(long).toHaveAttribute(
       "title",
       "Branch: feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end\nFolder: web-login\nSlug: web_login",
     );
-    expect(within(long).getByText(/^feature\//)).toHaveClass("row-name");
-    const detached = within(sidebar).getByRole("button", { name: "docs-preview" });
+    expect(within(long).getByText("web-login")).toHaveClass("row-name");
+    expect(within(long).getByText(/^feature\//)).toHaveClass("row-branch");
+    const detached = within(sidebar).getByRole("button", { name: /^docs-preview/ });
     expect(detached).toHaveAttribute("title", "Branch: none\nFolder: docs-preview\nSlug: docs_preview");
   });
 
-  it("captions the Main worktree beside its label, and the label alone is the name of the row", async () => {
+  it("captions the Main worktree beside its branch, outside the element that carries the branch", async () => {
     poller(answered(status));
 
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const main = await within(sidebar).findByRole("button", { name: /^main\s*Main worktree$/ });
-    expect(within(main).getByText("Main worktree")).toBeInTheDocument();
-    expect(main.querySelector(".row-name")).toHaveTextContent(/^main$/);
-    // The legend sits beside the label, outside the element that carries it, and "main" is not said twice.
-    expect(main.querySelector(".row-name")).not.toContainElement(within(main).getByText("Main worktree"));
-    expect(within(main).getAllByText(/main/i)).toHaveLength(2);
-    expect(within(main).queryByText("main", { selector: ".caption" })).toBeNull();
+    const main = await within(sidebar).findByRole("button", { name: /^web, Main worktree/ });
+    const legend = within(main).getByText("Main worktree");
+    expect(within(main).getByText("web")).toHaveClass("row-name");
+    expect(main.querySelector(".row-branch")).toHaveTextContent(/^main$/);
+    expect(main.querySelector(".row-branch")).not.toContainElement(legend);
+    expect(main.querySelector(".row-name")).not.toContainElement(legend);
   });
 
   it("gives a Worktree that is not the Main worktree no legend", async () => {
@@ -512,7 +510,7 @@ describe("the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const fix = await within(sidebar).findByRole("button", { name: "web-fix" });
+    const fix = await within(sidebar).findByRole("button", { name: /^web-fix/ });
     expect(within(fix).queryByText("Main worktree")).toBeNull();
   });
 
@@ -547,7 +545,7 @@ describe("the sidebar", () => {
       poller(answered({ ...base, jobs_outside_repositories: [] } as Response));
       render(<App store={createDaemonStore()} />);
       const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-      await within(sidebar).findByRole("button", { name: "web-fix" });
+      await within(sidebar).findByRole("button", { name: /^web-fix/ });
 
       expect(within(sidebar).queryByRole("heading", { name: "Outside Repositories" })).toBeNull();
       expect(within(sidebar).queryByRole("button", { name: /^(No Job|\d+ Jobs?)$/ })).toBeNull();
@@ -558,7 +556,7 @@ describe("the sidebar", () => {
       poller(answered({ ...base, jobs_outside_repositories: [] } as Response));
       render(<App store={createDaemonStore()} />);
       const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-      await within(sidebar).findByRole("button", { name: "web-fix" });
+      await within(sidebar).findByRole("button", { name: /^web-fix/ });
 
       await tick(answered({ ...base, jobs_outside_repositories: [OUTSIDE_JOB] } as Response));
 
@@ -588,7 +586,7 @@ describe("the sidebar", () => {
       );
     });
 
-    it("lets go of a Job picked there when it vanishes, the inspector asks for a pick again", async () => {
+    it("lets go of a Job picked there when it vanishes, the drawer asks for a pick again", async () => {
       const base = status as Extract<Response, { response: "status" }>;
       poller(answered({ ...base, jobs_outside_repositories: [OUTSIDE_JOB] } as Response));
       render(<App store={createDaemonStore()} />);
@@ -598,14 +596,15 @@ describe("the sidebar", () => {
         name: "Outside Repositories",
       });
       fireEvent.click(within(screenOfJobs).getByRole("button", { name: /make watch/ }));
-      const inspector = screen.getByRole("complementary", { name: "Inspector" });
-      expect(await within(inspector).findByRole("heading", { name: "make watch" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
+      const drawer = screen.getByRole("region", { name: "Output" });
+      expect(await within(drawer).findByRole("heading", { name: "make watch" })).toBeInTheDocument();
 
       await tick(answered({ ...base, jobs_outside_repositories: [] } as Response));
 
       expect(await screen.findByRole("region", { name: "Overview" })).toBeInTheDocument();
-      expect(within(inspector).queryByRole("heading", { name: "make watch" })).toBeNull();
-      expect(within(inspector).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
+      expect(within(drawer).queryByRole("heading", { name: "make watch" })).toBeNull();
+      expect(within(drawer).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
     });
 
     it("does not bring the screen back when a Job runs outside a Repository again later", async () => {
@@ -656,7 +655,7 @@ describe("Needs you", () => {
     clearMocks();
   });
 
-  /** Picks the row of Needs you whose name starts with `name`, then marks it as Seen from the inspector. */
+  /** Picks the row of Needs you whose name starts with `name`, then marks it as Seen from the drawer. */
   async function markAsSeen(name: RegExp): Promise<void> {
     const needs = await screen.findByRole("region", { name: "Needs you" });
     fireEvent.click(within(needs).getByRole("button", { name }));
@@ -664,21 +663,9 @@ describe("Needs you", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Mark as Seen" }));
   }
 
-  /** The rows of the Overview that are not in "Needs you". */
-  function serviceRows(): HTMLElement[] {
-    const overviewPane = screen.getByRole("region", { name: "Overview" });
-    const needs = within(overviewPane).queryByRole("region", { name: "Needs you" });
-    return within(overviewPane)
-      .getAllByRole("listitem")
-      .filter((row) => needs === null || !needs.contains(row));
-  }
-
-  /** The row of the ended `api` of `web-login`, wherever the Overview draws it. */
-  function apiRow(): HTMLElement | undefined {
-    const overviewPane = screen.getByRole("region", { name: "Overview" });
-    return within(overviewPane)
-      .getAllByRole("listitem")
-      .find((row) => partsOf(row).name === "api" && partsOf(row).where === "web-login");
+  /** The tile of the ended `api` of `web-login`. */
+  function apiTile(): HTMLElement | undefined {
+    return tiles("web-login").find((tile) => tileParts(tile).name === "api");
   }
 
   it("is pinned on top of the Overview, with the failures and the Foreign processes it was given", async () => {
@@ -704,38 +691,39 @@ describe("Needs you", () => {
     expect(
       needs.compareDocumentPosition(firstService as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // No row carries the button, it lives in the inspector of the selection.
-    expect(screen.queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
+    // The line of a failure offers it, and names its item for a screen reader.
+    expect(within(needs).getByRole("button", { name: "Mark as Seen, api" })).toBeInTheDocument();
   });
 
-  it("lists a failed Service once: in Needs you, and not again among the Services", async () => {
+  it("keeps a failed Service as a tile of its Worktree beside its line of Needs you, that Worktree first", async () => {
     poller(answered(many, { needsYou: [API_FAILURE] }));
 
     render(<App store={createDaemonStore()} />);
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
     const needs = within(overviewPane).getByRole("region", { name: "Needs you" });
-    const failed = (row: HTMLElement): boolean =>
-      partsOf(row).name === "api" && partsOf(row).where === "web-login";
-    expect(within(needs).getAllByRole("listitem").filter(failed)).toHaveLength(1);
-    expect(serviceRows().filter(failed)).toHaveLength(0);
-    expect(within(overviewPane).getAllByRole("listitem").filter(failed)).toHaveLength(1);
+    expect(within(needs).getAllByRole("listitem").map(partsOf)).toEqual([
+      expect.objectContaining({ name: "api", word: "exited 1", where: "web-login" }),
+    ]);
+    expect(tiles("web-login").map((tile) => tileParts(tile).name)).toEqual(["api"]);
+    expect(groups()).toEqual(["web-login", "web", "docs-preview", "docs-old"]);
   });
 
-  it("lists every Service of every Worktree among the Services, without those that Needs you holds", async () => {
+  it("draws every Service of every Worktree as a tile, those of Needs you included", async () => {
     poller(answered(many, { needsYou: [API_FAILURE, FOREIGN] }));
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("region", { name: "Needs you" });
 
-    expect(serviceRows().map(partsOf)).toEqual([
-      { glyph: "healthy", name: "api", word: "healthy", where: "web", ports: ["18731"] },
-      { glyph: "busy", name: "worker", word: "restarting", where: "web", ports: [] },
-      { glyph: "busy", name: "site", word: "starting", where: "docs-preview", ports: ["18755"] },
-      { glyph: "ended", name: "site", word: "stopped", where: "docs-oldRemoved", ports: ["18760"] },
+    expect(everyTile().map((tile) => [tileParts(tile).name, tileParts(tile).kind])).toEqual([
+      ["api", "Process · healthy"],
+      ["worker", "Process · restarting"],
+      ["api", "Process · exited 1"],
+      ["site", "Process · starting"],
+      ["site", "Process · stopped"],
     ]);
   });
 
-  it("opens each section with a heading, the Services saying which ones it lists", async () => {
+  it("opens Needs you, then each group of tiles, with a heading", async () => {
     poller(answered(many, { needsYou: [API_FAILURE] }));
 
     render(<App store={createDaemonStore()} />);
@@ -745,7 +733,7 @@ describe("Needs you", () => {
       within(overviewPane)
         .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
-    ).toEqual(["Needs you", "Services every Worktree, without those above"]);
+    ).toEqual(["Needs you", "web-login", "web", "docs-preview", "docs-old"]);
   });
 
   it("puts the glyph first in a row of Needs you for a Service, a Job and a Foreign process", async () => {
@@ -780,16 +768,16 @@ describe("Needs you", () => {
     }
   });
 
-  it("selects a failed Service of Needs you into the inspector, which offers Mark as Seen", async () => {
+  it("selects a failed Service of Needs you into the drawer, which offers Mark as Seen", async () => {
     poller(answered(many, { needsYou: [API_FAILURE, FOREIGN] }));
     render(<App store={createDaemonStore()} />);
     const needs = await screen.findByRole("region", { name: "Needs you" });
-    const inspector = screen.getByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
+    const drawer = screen.getByRole("region", { name: "Output" });
+    expect(within(drawer).getByText("Select a Service or a Job to see its output.")).toBeInTheDocument();
 
     fireEvent.click(within(needs).getByRole("button", { name: /^api/ }));
 
-    const panel = await within(inspector).findByRole("region", { name: "Selection" });
+    const panel = await within(drawer).findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "api" })).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Mark as Seen" })).toBeInTheDocument();
     expect(within(needs).getByRole("button", { name: /^api/ })).toHaveAttribute("aria-pressed", "true");
@@ -799,7 +787,7 @@ describe("Needs you", () => {
     );
   });
 
-  it("puts Mark as Seen beside the state phrase of the inspector", async () => {
+  it("puts Mark as Seen in the header of the drawer, with the state it is about", async () => {
     poller(answered(many, { needsYou: [API_FAILURE] }));
     render(<App store={createDaemonStore()} />);
     const needs = await screen.findByRole("region", { name: "Needs you" });
@@ -808,7 +796,8 @@ describe("Needs you", () => {
 
     const panel = await screen.findByRole("region", { name: "Selection" });
     const button = within(panel).getByRole("button", { name: "Mark as Seen" });
-    expect(button.parentElement).toContainElement(panel.querySelector(".state"));
+    expect(panel).toContainElement(button);
+    expect(within(panel).getByText("exited 1")).toBeInTheDocument();
   });
 
   it("offers no Mark as Seen for a Service that ended in a routine way, or a failure already Seen", async () => {
@@ -816,7 +805,8 @@ describe("Needs you", () => {
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("region", { name: "Overview" });
 
-    fireEvent.click(within(apiRow() as HTMLElement).getByRole("button", { name: /^api/ }));
+    fireEvent.click(within(apiTile() as HTMLElement).getByRole("button", { name: /^api/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "api" })).toBeInTheDocument();
@@ -827,7 +817,7 @@ describe("Needs you", () => {
     expect(within(panel).queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
   });
 
-  it("picks a Foreign process of Needs you for the inspector, with the kill command and no Mark as Seen", async () => {
+  it("picks a Foreign process of Needs you for the drawer, with the kill command and no Mark as Seen", async () => {
     const withForeign: Response = JSON.parse(JSON.stringify(many)) as Response;
     if (withForeign.response !== "status") {
       throw new Error("the recorded answer is a status");
@@ -846,17 +836,18 @@ describe("Needs you", () => {
     const row = within(needs).getByRole("button", { name: /^node server.js/ });
     expect(row).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(row);
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     expect(row).toHaveAttribute("aria-pressed", "true");
     const panel = await screen.findByRole("region", { name: "Selection" });
     expect(within(panel).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
-    expect(within(panel).getByText("Foreign process in main")).toBeInTheDocument();
+    expect(within(panel).getByText("Foreign process in web")).toBeInTheDocument();
     expect(within(panel).getByText("kill 4242")).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Mark as Seen" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
   });
 
-  it("calls a Foreign container of Needs you a container in the inspector", async () => {
+  it("calls a Foreign container of Needs you a container in the drawer", async () => {
     const container: ForeignProcess = {
       kind: "container",
       name: "acme-db-1",
@@ -881,15 +872,16 @@ describe("Needs you", () => {
     const needs = await screen.findByRole("region", { name: "Needs you" });
 
     fireEvent.click(within(needs).getByRole("button", { name: /^acme-db-1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Output" }));
 
     const panel = await screen.findByRole("region", { name: "Selection" });
-    expect(within(panel).getByText("Foreign container in main")).toBeInTheDocument();
+    expect(within(panel).getByText("Foreign container in web")).toBeInTheDocument();
   });
 
-  it("draws an ended row as a failure when Rust lists it, unseen or Seen, and as routine otherwise", async () => {
-    /** The tone of the state of the ended `api` row of the Overview. */
+  it("draws an ended tile as a failure when Rust lists it, unseen or Seen, and as routine otherwise", async () => {
+    /** The tone of the state of the tile of the ended `api`. */
     const toneOfApi = (): string | undefined =>
-      apiRow()
+      apiTile()
         ?.querySelector(".word")
         ?.className.split(" ")
         .find((name) => name.startsWith("tone-"));
@@ -907,17 +899,21 @@ describe("Needs you", () => {
     expect(toneOfApi()).toBe("tone-ended");
   });
 
-  it("is left out when nothing needs the developer, however many Services ended", async () => {
+  it("says that nothing needs the developer, however many Services ended in a routine way", async () => {
     poller(answered(many));
 
     render(<App store={createDaemonStore()} />);
 
     const overviewPane = await screen.findByRole("region", { name: "Overview" });
-    expect(within(overviewPane).queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+    const needs = within(overviewPane).getByRole("region", { name: "Needs you" });
+    expect(
+      within(needs).getByText("Nothing needs you. Everything is running or ended on its own."),
+    ).toBeInTheDocument();
+    expect(within(needs).queryByRole("listitem")).not.toBeInTheDocument();
     expect(within(overviewPane).getByText("exited 1")).toBeInTheDocument();
   });
 
-  it("marks a failure as Seen: it leaves the list and the count while its row stays, dimmed", async () => {
+  it("marks a failure as Seen: it leaves the count for the lines under the separator, and its tile is set aside", async () => {
     const marked: unknown[] = [];
     poller(answered(many, { needsYou: [API_FAILURE, FOREIGN] }), (key) => {
       marked.push(key);
@@ -926,25 +922,18 @@ describe("Needs you", () => {
     render(<App store={createDaemonStore()} />);
     await markAsSeen(/^api/);
 
-    await waitFor(() => {
-      expect(within(screen.getByRole("region", { name: "Needs you" })).getAllByRole("listitem")).toHaveLength(
-        1,
-      );
-    });
+    const seen = await screen.findByRole("list", { name: "Seen" });
     expect(marked).toEqual([API_KEY]);
-    const left = screen.getByRole("region", { name: "Needs you" });
-    expect(within(left).getByRole("heading", { name: "Needs you" })).toBeInTheDocument();
-    expect(within(left).queryByText("exited 1")).not.toBeInTheDocument();
-    const row = apiRow();
-    expect(row).toBeDefined();
-    expect(serviceRows()).toContain(row);
-    expect(row).toHaveAttribute("data-seen", "true");
-    expect(row).toHaveTextContent("exited 1, seen");
-    // The healthy Service of the same answer is not dimmed.
-    expect(serviceRows().filter((candidate) => candidate.hasAttribute("data-seen"))).toHaveLength(1);
+    expect(within(seen).getByRole("listitem")).toHaveTextContent("exited 1, seen");
+    expect(screen.getByTitle("1 item needs you")).toHaveTextContent("1");
+    const tile = apiTile();
+    expect(tile).toHaveAttribute("data-seen", "true");
+    expect(tile).toHaveTextContent("exited 1, seen");
+    // The healthy Service of the same answer is not set aside.
+    expect(everyTile().filter((candidate) => candidate.hasAttribute("data-seen"))).toHaveLength(1);
   });
 
-  it("leaves the section out once the last line is Seen", async () => {
+  it("moves the last line under the separator once it is Seen, and says nothing needs the developer", async () => {
     poller(answered(many, { needsYou: [API_FAILURE] }), () =>
       answered(many, { needsYou: [], seen: [API_KEY] }),
     );
@@ -952,17 +941,19 @@ describe("Needs you", () => {
 
     await markAsSeen(/^api/);
 
-    await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
-    });
-    expect(serviceRows().some((row) => row.hasAttribute("data-seen"))).toBe(true);
+    await screen.findByRole("list", { name: "Seen" });
+    expect(
+      screen.getByText("Nothing needs you. Everything is running or ended on its own."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTitle(/need(s)? you$/)).not.toBeInTheDocument();
+    expect(apiTile()).toHaveAttribute("data-seen", "true");
   });
 
   it("brings a failure back when its Service started again and failed again", async () => {
     poller(answered(many, { seen: [API_KEY] }));
     render(<App store={createDaemonStore()} />);
     await screen.findByRole("region", { name: "Overview" });
-    expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/need(s)? you$/)).not.toBeInTheDocument();
 
     await tick(
       answered(many, {
@@ -971,7 +962,7 @@ describe("Needs you", () => {
       }),
     );
 
-    expect(await screen.findByRole("region", { name: "Needs you" })).toBeInTheDocument();
+    expect(await screen.findByTitle("1 item needs you")).toBeInTheDocument();
   });
 
   describe("counter on the Overview entry", () => {
@@ -1075,15 +1066,14 @@ describe("Needs you", () => {
     });
     render(<App store={createDaemonStore()} />);
 
-    // The inspector of a failed Job offers it as well.
+    // The drawer of a failed Job offers it as well.
     await markAsSeen(/^make test/);
-    await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^main\s*Main worktree$/ }));
+    await screen.findByRole("list", { name: "Seen" });
+    fireEvent.click(screen.getByRole("button", { name: /^web, Main worktree/ }));
 
     expect(marked).toEqual([{ kind: "job", id: "j-7" }]);
-    const row = (await screen.findByText("make test")).closest("li");
+    // The failure pinned a tab of the same name in the drawer, the row is the one of the center.
+    const row = (await within(screen.getByRole("main")).findByText("make test")).closest("li");
     expect(row).toHaveAttribute("data-seen", "true");
   });
 });
@@ -1093,8 +1083,6 @@ describe("the reason line of a Worktree in the sidebar", () => {
     cleanup();
     clearMocks();
   });
-
-  const LONG_BRANCH = "feature/a-very-long-branch-name-that-the-sidebar-has-to-cut-at-its-end";
 
   /** The sidebar entry of the Worktree whose folder is `folder`, found by the tooltip that names it. */
   async function entryOf(folder: string): Promise<HTMLElement> {
@@ -1124,7 +1112,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     expect(reason).toHaveTextContent("api exited 1");
     expect(reason?.querySelector("svg")).toHaveAttribute("data-glyph", "failure");
     // The label stays on its own line, above the reason.
-    expect(entry.querySelector(".row-line")).toHaveTextContent(LONG_BRANCH);
+    expect(entry.querySelector(".row-line")).toHaveTextContent("web-login");
     expect(entry.querySelector(".row-line")).not.toContainElement(reason as HTMLElement);
     // The glyph carries the state, the colour class repeats it.
     expect(reason).toHaveClass("tone-fail");
@@ -1184,7 +1172,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     expect(reasons()).toHaveLength(1);
     const quiet = await entryOf("docs");
     expect(quiet.querySelector(".row-reason")).toBeNull();
-    expect(quiet).toHaveTextContent(/^mainMain worktree$/);
+    expect(quiet).toHaveTextContent(/^docsmainMain worktree$/);
   });
 
   it("draws no reason line at all while nothing needs the developer", async () => {
@@ -1215,7 +1203,8 @@ describe("the reason line of a Worktree in the sidebar", () => {
     // A Job outside every Repository belongs to no Worktree of the sidebar.
     expect(reasons().map((reason) => reason.textContent)).toEqual([
       "a process outside Procly",
-      "api exited 1",
+      // `web-login` has a 2nd line, which its count says.
+      "api exited 1+1",
     ]);
   });
 
@@ -1243,14 +1232,19 @@ describe("the reason line of a Worktree in the sidebar", () => {
     render(<App store={createDaemonStore()} />);
     await entryOf("web-login");
 
+    vi.useFakeTimers();
     await tick({
       at_ms: AT,
       failure: { kind: "decode", message: "unreadable answer" },
       needs_you: [],
       seen: [],
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    vi.useRealTimers();
 
-    expect(await screen.findByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Worktrees" })).not.toBeInTheDocument();
     expect(document.querySelectorAll(".row-reason")).toHaveLength(0);
   });
@@ -1261,7 +1255,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     render(<App store={createDaemonStore()} />);
 
     const sidebar = screen.getByRole("navigation", { name: "Worktrees" });
-    const entry = await within(sidebar).findByRole("button", { name: new RegExp(`^${LONG_BRANCH}`) });
+    const entry = await within(sidebar).findByRole("button", { name: /^web-login/ });
     expect(entry).toHaveAccessibleName(/api exited 1$/);
   });
 
@@ -1280,7 +1274,7 @@ describe("the reason line of a Worktree in the sidebar", () => {
     await waitFor(() => {
       expect(reasons()).toHaveLength(0);
     });
-    expect((await entryOf("web-login")).querySelector(".row-line")).toHaveTextContent(LONG_BRANCH);
+    expect((await entryOf("web-login")).querySelector(".row-line")).toHaveTextContent("web-login");
   });
 
   it("moves to the next item of the Worktree when the first one is marked as Seen", async () => {

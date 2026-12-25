@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use super::{Registry, environment, expected, foreign, foreign_cache};
 use crate::config::{Config, IsolationMode};
 use crate::protocol::{
-    CoveredService, JobStatus, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
+    CoveredService, JobStatus, LeaseHeld, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport,
+    WorktreeStatus,
 };
 use crate::topology::{self, Topology, Worktree};
 
@@ -65,6 +66,8 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
             };
             RepositoryStatus {
                 git_common_dir: git_common_dir.clone(),
+                // Left empty when the Leases cannot be read, which the other checks report.
+                pinned_leases: registry.leases.pinned(git_common_dir).unwrap_or_default(),
                 worktrees: worktrees
                     .into_iter()
                     .map(|placed| WorktreeStatus {
@@ -77,6 +80,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                             .filter(|(root, _)| *root == placed.worktree.path)
                             .map(|(_, container)| container.clone())
                             .collect(),
+                        leases: leases_of(registry, git_common_dir, &placed),
                         worktree: placed.worktree,
                         branch: placed.branch,
                         listed: placed.listed,
@@ -109,19 +113,23 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     {
         status.foreign = found.next().unwrap_or_default();
     }
-    let jobs_outside_repositories = if all {
-        jobs_where(&statuses, |topology| topology.is_none())
-    } else if here.is_none() {
-        let mut jobs = jobs_where(&statuses, |topology| topology.is_none());
-        jobs.retain(|job| job.cwd == cwd);
-        jobs
-    } else {
-        Vec::new()
-    };
     Ok(StatusReport {
         repositories,
-        jobs_outside_repositories,
+        jobs_outside_repositories: jobs_outside(&statuses, all, here.is_none(), &cwd),
     })
+}
+
+/// The Jobs started outside any Repository that the status reports: every one with `all`, the ones started in `cwd`
+/// when it is itself `outside` any Repository, none otherwise.
+fn jobs_outside(statuses: &[(Option<Topology>, JobStatus)], all: bool, outside: bool, cwd: &Path) -> Vec<JobStatus> {
+    if !all && !outside {
+        return Vec::new();
+    }
+    let mut jobs = jobs_where(statuses, |topology| topology.is_none());
+    if !all {
+        jobs.retain(|job| job.cwd == cwd);
+    }
+    jobs
 }
 
 /// Adds to `status` the Services its `procly.toml` declares that have no row, as [`list_stopped`] does. A
@@ -241,6 +249,17 @@ fn worktrees(git_common_dir: &Path, known: &[&Topology]) -> Vec<Placed> {
     worktrees
 }
 
+/// The Leases the Worktree `placed` of the Repository `git_common_dir` holds, those of a Pinned branch only outside the
+/// Main worktree, which never takes them (ADR 0006). `None` when the Leases cannot be read, which the other checks
+/// report. Blocking: it reads the document on the first request.
+fn leases_of(registry: &Registry, git_common_dir: &Path, placed: &Placed) -> Option<Vec<LeaseHeld>> {
+    let branch = placed.branch.as_deref().filter(|_| !placed.worktree.main);
+    registry
+        .leases
+        .held_by(git_common_dir, &placed.worktree.path, branch)
+        .ok()
+}
+
 /// The Leases of the Service `status` of the Main worktree of `topology`, or of the Services it covers when it is a
 /// Group, that differ from their declared port while it runs. Empty for an ended Service, outside the Main worktree,
 /// and when the configuration or the Leases cannot be read, which the other checks report. Blocking: it reads the
@@ -342,6 +361,7 @@ mod tests {
                     port: None,
                 })
                 .collect(),
+            leases: None,
         }
     }
 

@@ -28,7 +28,8 @@ export type DaemonSnapshot =
   | { kind: "status"; report: StatusReport; at: number; needsYou: NeedsYou[]; seen: FailureKey[] }
   | { kind: "no-daemon"; at: number }
   | { kind: "protocol-mismatch"; daemon: number; app: number; at: number }
-  | { kind: "failure"; message: string; at: number };
+  /** `unanswered` when the Daemon gave no answer at all, as opposed to one that is no Status. */
+  | { kind: "failure"; message: string; at: number; unanswered: boolean };
 
 /**
  * A command failure as the Rust side sends it: a `ClientFailure`, an `AppFailure` for a failure that is not the
@@ -83,6 +84,11 @@ export interface DaemonStore {
 }
 
 const NO_DAEMON: ClientFailureKind = "unreachable";
+/**
+ * A Daemon that runs gave no answer: it said nothing in time, or closed the connection before it answered. `NO_DAEMON`
+ * gave none either.
+ */
+const NO_ANSWER: Failure["kind"][] = ["connection", "no_response"];
 
 function fromResponse(update: Update, response: Response): DaemonSnapshot {
   const at = update.at_ms;
@@ -90,9 +96,11 @@ function fromResponse(update: Update, response: Response): DaemonSnapshot {
     case "status":
       return { kind: "status", report: response, at, needsYou: update.needs_you, seen: update.seen };
     case "error":
-      return { kind: "failure", message: response.message, at };
-    default:
-      return { kind: "failure", message: `unexpected answer from the Daemon: ${response.response}`, at };
+      return { kind: "failure", message: response.message, at, unanswered: false };
+    default: {
+      const message = `unexpected answer from the Daemon: ${response.response}`;
+      return { kind: "failure", message, at, unanswered: false };
+    }
   }
 }
 
@@ -111,7 +119,12 @@ function fromUpdate(update: Update): DaemonSnapshot {
   }
   return failure.kind === NO_DAEMON
     ? { kind: "no-daemon", at: update.at_ms }
-    : { kind: "failure", message: failure.message, at: update.at_ms };
+    : {
+        kind: "failure",
+        message: failure.message,
+        at: update.at_ms,
+        unanswered: NO_ANSWER.includes(failure.kind),
+      };
 }
 
 export function createDaemonStore(): DaemonStore {

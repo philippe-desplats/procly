@@ -47,7 +47,7 @@ describe("a duration in words", () => {
   });
 });
 
-describe("what the inspector says of a Service", () => {
+describe("what the drawer says of a Service", () => {
   it.each<[string, ServiceStatus, string, string, string]>([
     [
       "starting",
@@ -169,7 +169,7 @@ describe("what the inspector says of a Service", () => {
   });
 });
 
-describe("what the inspector says of a Job", () => {
+describe("what the drawer says of a Job", () => {
   it.each<[string, JobStatus, string, string, string]>([
     ["running", job("running"), "running", "Running.", "Follow its output below."],
     [
@@ -209,7 +209,7 @@ describe("what the inspector says of a Job", () => {
   });
 });
 
-describe("what the inspector says of a Compose service", () => {
+describe("what the drawer says of a Compose service", () => {
   it("says it runs, and that its output is read again on request", () => {
     const container: ContainerStatus = {
       service: "db",

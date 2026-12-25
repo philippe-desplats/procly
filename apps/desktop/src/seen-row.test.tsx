@@ -3,8 +3,14 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { FailureKey, NeedsYou } from "./daemon";
+import recorded from "./fixtures/status-tiles.json";
 import { ItemRow } from "./ItemRow";
+import { FailuresContext } from "./needs-you";
+import { NeedsYouSection } from "./NeedsYou";
+import type { Response } from "./protocol/Response";
 import { foreignWord, jobEndWord, jobWord, serviceEndWord, serviceWord, type StateWord } from "./state";
+import { TileGroups } from "./TileGroups";
 const css = readFileSync(resolve(import.meta.dirname, "styles.css"), "utf8");
 
 type Theme = "light" | "dark";
@@ -19,9 +25,9 @@ function palette(): Record<Theme, Map<string, string>> {
         (match[2] ?? "").toLowerCase(),
       ]),
     );
-  const [lightBlock = "", afterDark = ""] = css.split("@media (prefers-color-scheme: dark)");
-  const light = tokens(lightBlock);
-  const dark = new Map([...light, ...tokens(afterDark.slice(0, afterDark.indexOf("@supports")))]);
+  const light = tokens(/:root\s*\{[^}]*\}/.exec(css)?.[0] ?? "");
+  const darkBlock = /@media \(prefers-color-scheme: dark\)\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? "";
+  const dark = new Map([...light, ...tokens(darkBlock)]);
   return { light, dark };
 }
 
@@ -117,6 +123,101 @@ function opacityOf(element: Element): number {
   return alpha;
 }
 
+/** The Overview's Seen line and tiles: a failed Service marked as Seen, and the same one not Seen. */
+function overviewItems(seen: boolean): HTMLElement {
+  const answer = recorded as Response;
+  if (answer.response !== "status") {
+    throw new Error("the recorded answer is a status");
+  }
+  const key: FailureKey = {
+    kind: "service",
+    worktree: "/p/work/acme/web-login",
+    service: "api",
+    started_at: 1793820682000,
+  };
+  const line: NeedsYou = { ...key, end: { kind: "exited", code: 1 } };
+  const marked = seen ? [key] : [];
+  const { container } = render(
+    <FailuresContext.Provider value={[key]}>
+      <NeedsYouSection
+        lines={seen ? [] : [line]}
+        report={answer}
+        seen={marked}
+        onShowOutput={() => undefined}
+        onMarkSeen={() => undefined}
+        onMarkUnseen={() => undefined}
+        onChanged={() => undefined}
+      />
+      <TileGroups report={answer} needsYou={[]} seen={marked} at={1793907300000} />
+    </FailuresContext.Provider>,
+  );
+  return container;
+}
+
+/** The texts of the line of Needs you and of the tile of the ended `api`. */
+function textsOfApi(drawn: HTMLElement): Element[] {
+  const line = drawn.querySelector(".needs-line");
+  const tile = [...drawn.querySelectorAll(".tile")].find((candidate) =>
+    candidate.textContent.includes("exited 1"),
+  );
+  if (line === null || tile === undefined) {
+    throw new Error("the ended api has a line and a tile");
+  }
+  return [
+    ...line.querySelectorAll(".item-name, .word, .item-where"),
+    ...tile.querySelectorAll(".tile-name, .tile-kind, .word, .tile-meta, .tile-fact"),
+  ];
+}
+
+describe("the lines and tiles of the Overview", () => {
+  afterEach(() => {
+    cleanup();
+    document.head.innerHTML = "";
+  });
+
+  it.each([
+    ["light", true],
+    ["dark", true],
+    ["light", false],
+    ["dark", false],
+  ] as const)(
+    "keep every text at 4.5:1 or more in the %s theme, Seen: %s, picked or not, never faded",
+    (theme, seen) => {
+      install(theme);
+      const colours = palette()[theme];
+      const token = (name: string): Rgb => channels(colours.get(name) ?? "");
+      const tile = token("--tile");
+      // A tile of a failure that is not Seen takes a tint of 6% of its red, under the tint of a pick.
+      const tinted = seen ? tile : blend(token("--fail"), tile, 0.06);
+      const lime = theme === "light" ? 0.14 : 0.06;
+      const texts = textsOfApi(overviewItems(seen));
+
+      expect(texts).toHaveLength(8);
+      for (const text of texts) {
+        const what = `.${text.className}, ${theme}`;
+        expect(opacityOf(text), what).toBe(1);
+        const under = text.closest(".tile") === null ? tile : tinted;
+        for (const background of [under, blend(token("--brand-lime"), under, lime)]) {
+          expect(contrast(colourOf(text), background), what).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    },
+  );
+
+  it("set a Seen failure apart in the muted grey", () => {
+    install("light");
+    const muted = channels(palette().light.get("--muted") ?? "");
+
+    const drawn = overviewItems(true);
+
+    for (const text of drawn.querySelectorAll(
+      ".needs-line .item-name, .needs-line .word, .needs-line .glyph, .tile[data-seen] .tile-name, .tile[data-seen] .word, .tile[data-seen] .glyph",
+    )) {
+      expect(colourOf(text), `.${text.className}`).toEqual(muted);
+    }
+  });
+});
+
 describe("a Seen row", () => {
   afterEach(() => {
     cleanup();
@@ -129,8 +230,8 @@ describe("a Seen row", () => {
       install(theme);
       const colours = palette()[theme];
       const panel = channels(colours.get("--panel") ?? "");
-      const accent = channels(colours.get("--accent") ?? "");
-      const picked = blend(accent, panel, theme === "light" ? 0.14 : 0.22);
+      const lime = channels(colours.get("--brand-lime") ?? "");
+      const picked = blend(lime, panel, theme === "light" ? 0.14 : 0.06);
       for (const state of WORDS) {
         cleanup();
         const word = row(state, true, true).querySelector(".word");

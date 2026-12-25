@@ -28,12 +28,14 @@ describe("a Worktree released through its sheet", () => {
     await openingWorktree(scene.folder);
     await browser.waitUntil(() => press("Release…"), { timeout: 60_000, interval: 500 });
 
-    // The dry run names the Service it would stop, and the Daemon has not touched it.
+    // The dry run names the Service it would stop and the logs it would delete, which the button names once it answered,
+    // and the Daemon has not touched anything.
     await showingTitle("Release web-release?");
-    await showingText(SHEET, ["Will stop", scene.service]);
+    const confirm = "Release and Delete Logs";
+    await showingText(SHEET, ["Deletes the logs", "Will stop", scene.service, confirm]);
     expect((await reportedService(scene, scene.service))?.state).toBe("healthy");
 
-    expect(await press("Release")).toBe(true);
+    expect(await press(confirm)).toBe(true);
 
     await showingTitle("Released web-release");
     await showingText(SHEET, ["Stopped", scene.service]);

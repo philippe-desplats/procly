@@ -30,13 +30,17 @@ pub(crate) enum Choice {
     Doctor,
     /// Shows the Orphans.
     Orphans,
+    /// Shows the Output drawer, or collapses it when it is open.
+    ShowOutput,
     /// Asks the poller for an answer at once. It never restarts anything.
     Refresh,
+    /// Opens the Actions panel of the window, or closes it when it is open.
+    Actions,
     /// Copies the `procly logs` command of the selection.
     CopyLogsCommand,
-    /// Restarts the selection, as the inspector does.
+    /// Restarts the selection, as the Output drawer does.
     Restart,
-    /// Stops the selection, as the inspector does.
+    /// Stops the selection, as the Output drawer does.
     Stop,
     /// Marks the selected ended failure as Seen.
     MarkSeen,
@@ -66,12 +70,14 @@ pub(crate) enum Choice {
 pub(crate) const HELP_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#readme");
 
 /// Every [`Choice`], so that an id is read back and every item is drawn.
-const CHOICES: [Choice; 18] = [
+const CHOICES: [Choice; 20] = [
     Choice::Settings,
     Choice::Overview,
     Choice::Doctor,
     Choice::Orphans,
+    Choice::ShowOutput,
     Choice::Refresh,
+    Choice::Actions,
     Choice::CopyLogsCommand,
     Choice::Restart,
     Choice::Stop,
@@ -101,7 +107,9 @@ impl Choice {
             Self::Overview => "overview",
             Self::Doctor => "doctor",
             Self::Orphans => "orphans",
+            Self::ShowOutput => "show-output",
             Self::Refresh => "refresh",
+            Self::Actions => "actions",
             Self::CopyLogsCommand => "copy-logs-command",
             Self::Restart => "restart",
             Self::Stop => "stop",
@@ -133,7 +141,9 @@ impl Choice {
             Self::Overview => "Overview",
             Self::Doctor => "Doctor",
             Self::Orphans => "Orphans",
+            Self::ShowOutput => "Show Output",
             Self::Refresh => "Refresh",
+            Self::Actions => "Actions…",
             Self::CopyLogsCommand => "Copy Logs Command",
             Self::Restart => "Restart",
             Self::Stop => "Stop",
@@ -157,7 +167,9 @@ impl Choice {
             Self::Settings => Some("CmdOrCtrl+,"),
             Self::Overview => Some("CmdOrCtrl+0"),
             Self::Doctor => Some("CmdOrCtrl+Shift+D"),
+            Self::ShowOutput => Some("CmdOrCtrl+J"),
             Self::Refresh => Some("CmdOrCtrl+R"),
+            Self::Actions => Some("CmdOrCtrl+K"),
             Self::Stop => Some("CmdOrCtrl+."),
             Self::OpenInEditor => Some("CmdOrCtrl+E"),
             Self::OpenInTerminal => Some("CmdOrCtrl+T"),
@@ -185,10 +197,18 @@ impl Choice {
     }
 
     /// Whether the item can be chosen with what the window has selected. The items of the Procly and View menus always
-    /// can.
+    /// can, but Show Output, which needs the window to draw the drawer. So can Actions, whose panel lists what the
+    /// selection allows.
     fn enabled(self, context: &MenuContext) -> bool {
         match self {
-            Self::Settings | Self::Overview | Self::Doctor | Self::Orphans | Self::Refresh | Self::Help => true,
+            Self::Settings
+            | Self::Overview
+            | Self::Doctor
+            | Self::Orphans
+            | Self::Refresh
+            | Self::Actions
+            | Self::Help => true,
+            Self::ShowOutput => context.drawer,
             Self::CopyLogsCommand => context.logs_command.is_some(),
             Self::Restart => context.restart,
             Self::Stop => context.stop,
@@ -309,6 +329,8 @@ const BAR: [Submenu; 8] = [
             Entry::Item(Choice::Doctor),
             Entry::Item(Choice::Orphans),
             Entry::Separator,
+            Entry::Item(Choice::ShowOutput),
+            Entry::Separator,
             Entry::Item(Choice::Refresh),
         ],
     },
@@ -316,6 +338,8 @@ const BAR: [Submenu; 8] = [
         title: "Actions",
         id: None,
         entries: &[
+            Entry::Item(Choice::Actions),
+            Entry::Separator,
             Entry::Item(Choice::CopyLogsCommand),
             Entry::Item(Choice::Restart),
             Entry::Separator,
@@ -355,7 +379,8 @@ const BAR: [Submenu; 8] = [
 ];
 
 /// What the selection of the window allows, which the window sends each time it changes. The default is what holds
-/// while nothing is selected: every item of Actions and Worktree is disabled.
+/// before the window says anything: every item of Actions and Worktree is disabled, but Actions…, and so is Show
+/// Output.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[expect(
@@ -365,13 +390,14 @@ const BAR: [Submenu; 8] = [
 pub(crate) struct MenuContext {
     /// The `procly logs` command of the selection, which Copy Logs Command copies.
     pub(crate) logs_command: Option<String>,
-    /// Whether the inspector offers Restart for the selection.
+    /// Whether the Output drawer offers Restart for the selection.
     pub(crate) restart: bool,
     /// Whether the selection is a Service or an Isolated Compose service that runs.
     pub(crate) stop: bool,
     /// Whether the selection is an ended failure that is not Seen.
     pub(crate) mark_seen: bool,
-    /// The path of the Worktree the inspector acts on, which the Worktree menu acts on too.
+    /// The path of the Worktree of the selection, or of the one on screen while nothing is selected, which the
+    /// Worktree menu acts on.
     pub(crate) worktree: Option<String>,
     /// The slug of that Worktree, which Copy Slug copies.
     pub(crate) slug: Option<String>,
@@ -383,6 +409,8 @@ pub(crate) struct MenuContext {
     pub(crate) text_selected: bool,
     /// Whether the selection has an output to find in, which a Foreign process does not.
     pub(crate) find: bool,
+    /// Whether the screen of the window draws the Output drawer, which Settings, Doctor and the Orphans do not.
+    pub(crate) drawer: bool,
 }
 
 impl MenuContext {
@@ -617,6 +645,7 @@ mod tests {
             slug: Some("acme_web".to_owned()),
             port: Some(4101),
             find: true,
+            drawer: true,
             ..MenuContext::default()
         }
     }
@@ -754,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn view_goes_to_the_overview_doctor_and_the_orphans_and_refreshes() {
+    fn view_goes_to_the_overview_doctor_and_the_orphans_shows_the_output_and_refreshes() {
         assert_eq!(
             lines("View"),
             [
@@ -762,16 +791,20 @@ mod tests {
                 "Doctor CmdOrCtrl+Shift+D",
                 "Orphans",
                 "---",
+                "Show Output CmdOrCtrl+J",
+                "---",
                 "Refresh CmdOrCtrl+R"
             ]
         );
     }
 
     #[test]
-    fn actions_offers_restart_with_no_key_equivalent_and_stop_with_command_period() {
+    fn actions_offers_the_panel_with_command_k_restart_with_no_key_equivalent_and_stop_with_command_period() {
         assert_eq!(
             lines("Actions"),
             [
+                "Actions… CmdOrCtrl+K",
+                "---",
                 "Copy Logs Command",
                 "Restart",
                 "---",
@@ -851,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_selected_only_the_procly_and_view_items_are_enabled() {
+    fn before_the_window_says_anything_only_the_items_that_need_no_selection_and_no_drawer_are_enabled() {
         let enabled: Vec<_> = CHOICES
             .into_iter()
             .filter(|choice| choice.enabled(&MenuContext::default()))
@@ -860,8 +893,33 @@ mod tests {
 
         assert_eq!(
             enabled,
-            ["Settings…", "Overview", "Doctor", "Orphans", "Refresh", "Procly Help"]
+            [
+                "Settings…",
+                "Overview",
+                "Doctor",
+                "Orphans",
+                "Refresh",
+                "Actions…",
+                "Procly Help"
+            ]
         );
+    }
+
+    #[test]
+    fn show_output_is_enabled_only_while_the_window_draws_the_drawer_whatever_is_selected() {
+        let drawn = MenuContext {
+            drawer: true,
+            ..MenuContext::default()
+        };
+        // Settings, Doctor and the Orphans draw no drawer, and Settings keeps nothing selected.
+        let not_drawn = MenuContext {
+            drawer: false,
+            ..service_on_4101()
+        };
+
+        assert!(Choice::ShowOutput.enabled(&drawn));
+        assert!(!Choice::ShowOutput.enabled(&MenuContext::default()));
+        assert!(!Choice::ShowOutput.enabled(&not_drawn));
     }
 
     #[test]

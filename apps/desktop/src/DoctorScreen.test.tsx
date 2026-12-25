@@ -6,12 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { createDaemonStore, type Failure, type Update } from "./daemon";
 import { REFRESH_REQUESTED, checksWithoutDaemon, type DoctorDocument } from "./doctor";
+import { MENU_CHOICE } from "./menu";
 import machine from "./fixtures/doctor.json";
+import leasedEnvDoctor from "./fixtures/doctor-leased-env.json";
+import leasedSecondaryDoctor from "./fixtures/doctor-leased-secondary.json";
 import noDaemon from "./fixtures/doctor-no-daemon.json";
 import drift from "./fixtures/doctor-release-drift.json";
 import repairs from "./fixtures/doctor-worktree-repairs.json";
 import ofWorktree from "./fixtures/doctor-worktree.json";
 import recordedGc from "./fixtures/gc.json";
+import leasedEnv from "./fixtures/status-leased-env.json";
+import leasedPinned from "./fixtures/status-leased-pinned.json";
+import leasedSecondary from "./fixtures/status-leased-secondary.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
 
@@ -158,7 +164,7 @@ function listed(list: HTMLElement): string[] {
 
 /** Opens the fold the passed and skipped checks sit behind. */
 function showTheFolded(list: HTMLElement): void {
-  fireEvent.click(within(list).getByRole("button", { name: "Show" }));
+  fireEvent.click(within(list).getByRole("button", { name: /Show$/ }));
 }
 
 async function openDoctor(): Promise<HTMLElement> {
@@ -199,7 +205,7 @@ describe("the Doctor screen", () => {
     expect(doctorCalls(calls)).toEqual([{ cwd: null }, { cwd: null }]);
   });
 
-  it("opens with one title line, the time of the answer and Refresh at its end, and a subtitle under it", async () => {
+  it("opens with one title line, the time of the answer and Check Again at its end, and a subtitle under it", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
 
@@ -207,11 +213,26 @@ describe("the Doctor screen", () => {
 
     const title = within(doctor).getByRole("heading", { name: "Doctor", level: 2 });
     const line = title.closest("header");
-    expect(line).toContainElement(within(doctor).getByRole("button", { name: "Refresh" }));
+    const again = within(doctor).getByRole("button", { name: "Check Again" });
+    expect(line).toContainElement(again);
+    expect(again.querySelector("svg")).toHaveAttribute("data-icon", "refresh");
+    expect(within(doctor).queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
     expect(line).toContainElement(within(doctor).getByText(/^Updated at /));
     expect(line).toHaveTextContent(/This Mac and the Daemon.*Doctor runs none of the fixes\./);
     // Nothing sits above the title line.
     expect(doctor.parentElement?.querySelector("header.toolbar")).toBeNull();
+  });
+
+  it("heads the commands of a fix with Fix, the word of the report", async () => {
+    rust(answered(), () => MACHINE);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    const fixes = doctor.querySelectorAll(".check-fixes");
+    expect(fixes.length).toBeGreaterThan(0);
+    for (const fix of fixes) {
+      expect(fix.querySelector(".fix-label")).toHaveTextContent("Fix");
+    }
   });
 
   it("draws each check with the glyph of its status: a cross, a triangle, a tick or a dash", async () => {
@@ -256,14 +277,29 @@ describe("the Doctor screen", () => {
 
     // One command per line: the 2 aliases to remove are 2 buttons, and a line is never merged with the next.
     expect(written).toEqual([
-      "kill 4812",
       // The fix for a Port mismatch moves to the Worktree, so it is pasted in parentheses and moves nothing else.
-      "(cd /p/work/acme/web-fix && procly env web)",
+      "(cd /p/work/acme/web-fix && procly env api)",
+      "kill 4812",
       "procly gc",
-      "portless alias --remove web.acme",
-      "portless alias --remove api.acme",
+      "portless alias --remove acme.web",
+      "portless alias --remove acme.api",
       "procly unit install",
     ]);
+  });
+
+  it("highlights what Enter does in the Actions panel, first", async () => {
+    rust(answered(), () => MACHINE);
+    const written = clipboard();
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByRole("group", { name: "Prompt for your agent" });
+
+    await act(() => emit(MENU_CHOICE, "actions"));
+
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Copy the prompt");
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(written).toEqual([MACHINE.prompt]);
+    expect(screen.getByRole("region", { name: "Doctor" })).toBeInTheDocument();
   });
 
   it("shows the prompt to hand to the developer's own agent, and copies it whole", async () => {
@@ -273,10 +309,15 @@ describe("the Doctor screen", () => {
     const doctor = await openDoctor();
 
     const prompt = await within(doctor).findByRole("group", { name: "Prompt for your agent" });
-    fireEvent.click(within(prompt).getByRole("button", { name: "Copy" }));
+    expect(within(prompt).getByRole("heading", { name: "Hand it to your agent" })).toBeInTheDocument();
+    fireEvent.click(within(prompt).getByRole("button", { name: "Copy the prompt" }));
 
     expect(written).toEqual([MACHINE.prompt]);
-    expect(prompt).toHaveTextContent("kill 4812");
+    // Every line of the prompt the Daemon side built is on show, line breaks included.
+    expect(within(prompt).getByLabelText("Prompt").textContent).toBe(MACHINE.prompt);
+    // The sample is what the CLI builds now: it asks the agent to look at the process, never to stop it by its pid.
+    expect(prompt).toHaveTextContent("ps -o pid,ppid,command -p 4812");
+    expect(prompt).not.toHaveTextContent(/kill 4812/);
   });
 
   it("offers no prompt when no check failed", async () => {
@@ -308,9 +349,67 @@ describe("the Doctor screen", () => {
     ).toBeInTheDocument();
 
     failing = false;
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
     expect(await within(doctor).findByText("orphans")).toBeInTheDocument();
     expect(doctorCalls(calls)).toHaveLength(3);
+  });
+});
+
+/** The glyph the summary line of the screen starts with. */
+function summaryGlyph(text: HTMLElement): string | null {
+  return text.parentElement?.querySelector("svg")?.getAttribute("data-glyph") ?? null;
+}
+
+describe("the summary of the Doctor screen", () => {
+  it("says how many checks failed and how many warn, and how many checks there are", async () => {
+    rust(answered(), () => MACHINE);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    const text = await within(doctor).findByText("3 checks failed, 1 warning");
+
+    expect(within(doctor).getByText("7 checks in all")).toBeInTheDocument();
+    expect(summaryGlyph(text)).toBe("failure");
+  });
+
+  it("counts only the checks it lists, not those of a Worktree", async () => {
+    const broken: DoctorDocument = {
+      ...MACHINE,
+      checks: MACHINE.checks.map((check) =>
+        check.name === "configuration" ? { ...check, status: "failed" } : check,
+      ),
+    };
+    rust(answered(), () => broken);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    expect(await within(doctor).findByText("3 checks failed, 1 warning")).toBeInTheDocument();
+    expect(within(doctor).getByText("7 checks in all")).toBeInTheDocument();
+  });
+
+  it("warns, with no failed check to name, when checks only warn", async () => {
+    const warning: DoctorDocument = {
+      ...MACHINE,
+      checks: MACHINE.checks.filter((check) => check.status !== "failed"),
+    };
+    rust(answered(), () => warning);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    expect(summaryGlyph(await within(doctor).findByText("1 warning"))).toBe("warning");
+  });
+
+  it("says that no problem was found, in the singular count of a single check", async () => {
+    const quiet: DoctorDocument = {
+      ...MACHINE,
+      checks: MACHINE.checks.filter((check) => check.name === "daemon"),
+    };
+    rust(answered(), () => quiet);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    expect(summaryGlyph(await within(doctor).findByText("No problem found"))).toBe("passed");
+    expect(within(doctor).getByText("1 check in all")).toBeInTheDocument();
   });
 });
 
@@ -360,15 +459,67 @@ describe("the row of a check", () => {
     expect(caption.tagName).toBe("CODE");
   });
 
-  it("puts the fix beside the message, after the caption", async () => {
+  it("says the status of a problem in words between its message and its check name", async () => {
+    rust(answered(), () => MACHINE);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByText("orphans");
+
+    for (const [name, word] of [
+      ["orphans", "failed"],
+      ["session_unit", "warning"],
+    ] as const) {
+      const row = within(rowOf(doctor, name));
+      const status = row.getByText(word);
+      expect(before(row.getByText(/./, { selector: "p" }), status)).toBe(true);
+      expect(before(status, row.getByText(name))).toBe(true);
+    }
+  });
+
+  it("keeps the status of a passed check for a screen reader, with its message and name on one line", async () => {
+    rust(answered(), () => MACHINE);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByText("orphans");
+    showTheFolded(doctor);
+
+    const row = within(rowOf(doctor, "daemon"));
+
+    expect(row.getByText("passed")).toBeInTheDocument();
+    const message = row.getByText("the Daemon answers and runs procly 0.5.0");
+    // A message too long for its line is cut on screen, so the line gives all of it on hover.
+    expect(message).toHaveAttribute("title", "the Daemon answers and runs procly 0.5.0");
+    expect(before(message, row.getByText("daemon"))).toBe(true);
+    expect(row.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("keeps the copy box of a check that did not run and still names a fix", async () => {
+    const skipped: DoctorDocument = {
+      ...MACHINE,
+      checks: MACHINE.checks.map((check) =>
+        check.name === "session_unit" ? { ...check, status: "skipped" } : check,
+      ),
+    };
+    rust(answered(), () => skipped);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByText("orphans");
+    showTheFolded(doctor);
+
+    expect(within(rowOf(doctor, "session_unit")).getByText("procly unit install")).toBeInTheDocument();
+  });
+
+  it("puts where to look beside the message and the fix under both", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
     const doctor = await openDoctor();
     await within(doctor).findByText("orphans");
 
     const row = within(rowOf(doctor, "orphans"));
+    const action = row.getByRole("button", { name: "Show Orphans" });
 
-    expect(before(row.getByText("orphans"), row.getByText("procly gc"))).toBe(true);
+    expect(before(row.getByText("orphans"), action)).toBe(true);
+    expect(before(action, row.getByText("procly gc"))).toBe(true);
   });
 });
 
@@ -392,7 +543,7 @@ describe("the passed checks of the Doctor screen", () => {
 
     // Only the failed check is on show.
     expect(listed(doctor)).toEqual(["leased_ports"]);
-    expect(within(doctor).getByRole("button", { name: "Show" })).toHaveAttribute("aria-expanded", "false");
+    expect(within(doctor).getByRole("button", { name: /Show$/ })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("unfolds them on Show, and the button then reads Hide", async () => {
@@ -412,24 +563,23 @@ describe("the passed checks of the Doctor screen", () => {
       "portless_aliases",
       "session_unit",
     ]);
-    expect(within(doctor).queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
-    fireEvent.click(within(doctor).getByRole("button", { name: "Hide" }));
+    expect(within(doctor).queryByRole("button", { name: /Show$/ })).not.toBeInTheDocument();
+    fireEvent.click(within(doctor).getByRole("button", { name: /Hide$/ }));
     expect(listed(doctor)).toEqual(["leased_ports"]);
-    expect(within(doctor).getByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(within(doctor).getByRole("button", { name: /Show$/ })).toBeInTheDocument();
   });
 
-  it("puts Show right beside the text of the line, not at the far end of the row", async () => {
+  it("unfolds on a click anywhere on the line, which is one button", async () => {
     rust(answered(), () => FOLDING);
     render(<App store={createDaemonStore()} />);
     const doctor = await openDoctor();
 
     const text = await within(doctor).findByText("5 checks passed, 1 skipped");
+    fireEvent.click(text);
 
-    // Both sit in one line of their own, which the row does not stretch, instead of in 2 columns of the row.
-    const button = within(doctor).getByRole("button", { name: "Show" });
-    expect(text.parentElement).toBe(button.parentElement);
-    expect(text.parentElement?.tagName).toBe("DIV");
-    expect(text.nextElementSibling).toBe(button);
+    expect(listed(doctor)).toContain("daemon");
+    expect(text.closest("button")).toHaveAttribute("aria-expanded", "true");
+    expect(text.closest("button")).toHaveTextContent(/5 checks passed, 1 skipped.*Hide/);
   });
 
   it("keeps the failed and the warning checks in view, failed first", async () => {
@@ -496,11 +646,74 @@ describe("the actions that show where a problem is", () => {
 
     fireEvent.click(within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }));
 
-    const inspector = await screen.findByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
-    expect(within(inspector).getByText("Foreign process in web-fix")).toBeInTheDocument();
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(within(drawer).getByRole("heading", { name: "node server.js" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Foreign process in web-fix")).toBeInTheDocument();
     // The Worktree screen of the process is on show, with the row of the process pressed.
-    expect(screen.getByRole("button", { name: /node server\.js/ })).toHaveAttribute("aria-pressed", "true");
+    const center = screen.getByRole("main");
+    expect(within(center).getByRole("button", { name: /node server\.js/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  // Both pairs are what a real Daemon answered: a Foreign process holds a Lease the Status gives to no Service row.
+  it.each([
+    { lease: "of a Service that never ran", recordedStatus: leasedEnv, recordedDoctor: leasedEnvDoctor },
+    {
+      lease: "of a secondary Port name",
+      recordedStatus: leasedSecondary,
+      recordedDoctor: leasedSecondaryDoctor,
+    },
+  ])(
+    "offers Show the Process for a Foreign process on the Lease $lease, and it selects it",
+    async ({ recordedStatus, recordedDoctor }) => {
+      rust(answered(AT, recordedStatus as Response), () => recordedDoctor as DoctorDocument);
+      render(<App store={createDaemonStore()} />);
+      const doctor = await openDoctor();
+      await within(doctor).findByText("leased_ports");
+
+      fireEvent.click(
+        within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }),
+      );
+
+      const drawer = await screen.findByRole("region", { name: "Output" });
+      expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
+      expect(within(drawer).getByText("Foreign process in web")).toBeInTheDocument();
+      // The entry of the Worktree in the sidebar says the same command, so the tile is looked for in the center.
+      const center = screen.getByRole("main");
+      expect(within(center).getByRole("button", { name: /procly-test-server/ })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    },
+  );
+
+  // What a real Daemon answered once the Worktree of `develop` was removed: no Worktree holds the Lease of the branch.
+  it("offers Show the Process for a Foreign process on the Lease of a Pinned branch no Worktree is on", async () => {
+    const onBranch: DoctorDocument = {
+      ...(leasedEnvDoctor as DoctorDocument),
+      checks: (leasedEnvDoctor as DoctorDocument).checks.map((check) =>
+        check.name === "leased_ports"
+          ? {
+              ...check,
+              message:
+                "lease web.http port 23280 of the Pinned branch develop is held by process 96683 procly-test-server, which Procly did not start",
+              fix: "kill 96683",
+            }
+          : check,
+      ),
+    };
+    rust(answered(AT, leasedPinned as Response), () => onBranch);
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+    await within(doctor).findByText("leased_ports");
+
+    fireEvent.click(within(rowOf(doctor, "leased_ports")).getByRole("button", { name: "Show the Process" }));
+
+    const drawer = await screen.findByRole("region", { name: "Output" });
+    expect(within(drawer).getByRole("heading", { name: "procly-test-server" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Foreign process in web")).toBeInTheDocument();
   });
 
   it("offers no Show the Process when the Status reports no Foreign process to show", async () => {
@@ -551,7 +764,7 @@ describe("the actions that show where a problem is", () => {
 });
 
 describe("the foot of the Doctor screen", () => {
-  it("says where the checks of a Worktree are, under the checks", async () => {
+  it("says where the checks of a Worktree are, at the end of the screen", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
     const doctor = await openDoctor();
@@ -560,18 +773,19 @@ describe("the foot of the Doctor screen", () => {
     );
 
     expect(before(rowOf(doctor, "session_unit"), foot)).toBe(true);
+    expect(before(within(doctor).getByRole("group", { name: "Prompt for your agent" }), foot)).toBe(true);
   });
 });
 
-describe("the inspector on the Doctor screen", () => {
+describe("the drawer on the Doctor screen", () => {
   it("shows none, and gives the width to the checks, where the Overview has one", async () => {
     rust(answered(), () => MACHINE);
     render(<App store={createDaemonStore()} />);
-    expect(await screen.findByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Output" })).toBeInTheDocument();
 
     await openDoctor();
 
-    expect(screen.queryByRole("complementary", { name: "Inspector" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Output" })).not.toBeInTheDocument();
   });
 });
 
@@ -687,7 +901,7 @@ describe("when doctor runs", () => {
     render(<App store={createDaemonStore()} />);
     await openDoctor();
     await screen.findByText("orphans");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check Again" }));
     await settle();
     const before = doctorCalls(calls).length;
 
@@ -771,7 +985,7 @@ describe("Daemon not running", () => {
     // 8 checks run without the Daemon and 2 of them are problems, the passed and the skipped ones are not listed.
     expect(listed(checks)).toEqual(["daemon", "session_unit"]);
     expect(checks.querySelectorAll("li")).toHaveLength(2);
-    expect(within(checks).queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+    expect(within(checks).queryByRole("button", { name: /Show$/ })).not.toBeInTheDocument();
     expect(within(checks).queryByText(/checks? passed/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "The Daemon is not running" })).toBeInTheDocument();
   });
@@ -804,6 +1018,8 @@ describe("Daemon not running", () => {
 
     expect(await within(checks).findByText("No problem found.")).toBeInTheDocument();
     expect(checks.querySelectorAll("li")).toHaveLength(0);
+    const card = checks.querySelector(".checks-none");
+    expect(card?.querySelector("svg")).toHaveAttribute("data-glyph", "passed");
   });
 
   it("heads the checks with the time they ran at, once they ran", async () => {

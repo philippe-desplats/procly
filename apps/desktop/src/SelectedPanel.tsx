@@ -1,8 +1,8 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import type { FailureKey } from "./daemon";
-import { useTauriEvent } from "./doctor";
+import { DrawerContent, type DrawerControl } from "./Drawer";
 import {
   composeStatement,
   foreignStatement,
@@ -10,23 +10,25 @@ import {
   serviceStatement,
   type Statement,
 } from "./inspect";
-import { worktreeLabel, worktreeNames } from "./labels";
-import { MENU_CHOICE, stopCommand } from "./menu";
+import { worktreeNames } from "./labels";
+import { logsCommand, stopCommand } from "./menu";
 import { isSeen, useFailed } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
-import type { MenuChoice } from "./protocol/MenuChoice";
 import type { ServiceStatus } from "./protocol/ServiceStatus";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
-import { useOutput, type OutputTarget, type OutputView } from "./output";
+import { useOutput, type OutputTarget } from "./output";
+import { OutputFind, OutputLines, OutputTools, useOutputReading } from "./OutputReader";
 import { PortPill, PortPills } from "./PortPill";
+import { PrimaryAction, useWorktreeName, type ActionTarget } from "./PrimaryAction";
+import { foreignName } from "./Rows";
 import type { Followed, Selected } from "./selection";
 import { ServiceActions } from "./ServiceActions";
 import { failureOf, openLocalhost } from "./settings";
 import { inWorktree } from "./shell";
-import { runs } from "./state";
+import { runs, type StateWord } from "./state";
 import { State } from "./StateMark";
 import { formatMoment } from "./time";
-import type { Line } from "./transcript";
+import { useCopy } from "./Toast";
 
 /** What to follow or read for the selection. A Service or a Job is followed, a Compose service is read once. */
 function targetOf(selected: Followed): OutputTarget {
@@ -94,36 +96,42 @@ function statementOf(selected: Followed, failed: boolean): Statement {
   }
 }
 
-/**
- * Stop and Restart of the selection. A Job has none, and a Service a Group covers has no row of its own, so the
- * Group's row, selected, holds the actions that reach what runs.
- */
-function Actions({ selected, onChanged }: { selected: Followed; onChanged: () => void }) {
+/** The state of what is selected, as its glyph draws it. */
+export function stateOf(selected: Selected, failed: boolean): StateWord {
+  return selected.kind === "foreign" ? foreignStatement().state : statementOf(selected, failed).state;
+}
+
+/** The name of what is selected, and what it is with where it runs. */
+interface Naming {
+  name: string;
+  /** Whether the name is a command line, which is drawn in the monospace face. */
+  mono: boolean;
+  where: string;
+}
+
+function namingOf(selected: Followed, nameOf: (path: string) => string): Naming {
   switch (selected.kind) {
     case "service":
-      return (
-        <ServiceActions
-          name={selected.service.service}
-          cwd={selected.worktree.path}
-          running={runs(selected.service)}
-          restartable={selected.service.restartable}
-          neverStarted={selected.service.state === "stopped"}
-          onChanged={onChanged}
-        />
-      );
-    case "compose":
-      // The status lists the containers that run, and does not tell whether the Daemon holds their environment.
-      return (
-        <ServiceActions
-          name={selected.container.service}
-          cwd={selected.worktree.path}
-          running
-          restartable={false}
-          onChanged={onChanged}
-        />
-      );
+      return {
+        name: selected.service.service,
+        mono: false,
+        where: `Process service in ${nameOf(selected.worktree.path)}`,
+      };
     case "job":
-      return null;
+      return {
+        name: selected.job.command,
+        mono: true,
+        where:
+          selected.worktree === null
+            ? "Job outside Repositories"
+            : `Job in ${nameOf(selected.worktree.path)}`,
+      };
+    case "compose":
+      return {
+        name: selected.container.service,
+        mono: false,
+        where: `Isolated Compose service in ${nameOf(selected.worktree.path)}`,
+      };
     default: {
       const unhandled: never = selected;
       throw new Error(`unhandled selection: ${JSON.stringify(unhandled)}`);
@@ -132,16 +140,67 @@ function Actions({ selected, onChanged }: { selected: Followed; onChanged: () =>
 }
 
 /**
- * The inspector on the selection: what it is in words, what to do next, its actions, its facts, and its output. `at`
- * is when the answer was read, `onChanged` asks for a fresh answer after an action.
+ * The directory the selection runs in, which the bottom bar and the Actions panel name: its Worktree, else the
+ * directory of the Job.
+ */
+export function placeOf(selected: Selected): string {
+  // Only a Job runs outside any Repository.
+  if (selected.kind === "job") {
+    return selected.worktree === null ? selected.job.cwd : selected.worktree.path;
+  }
+  return selected.worktree.path;
+}
+
+/**
+ * The header of the drawer: the state of the item, its name and where it runs, then `children`, which explain it, its
+ * `facts` on a line of their own, and at the end of the first lines its `actions`.
+ */
+function Header({
+  state,
+  naming,
+  facts,
+  actions,
+  children,
+}: {
+  state: StateWord;
+  naming: Naming;
+  facts: ReactNode;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-label="Selection" className="drawer-head">
+      <div className="drawer-about">
+        <header className="drawer-title">
+          <State {...state} />
+          <h2 className={naming.mono ? "title mono" : "title"} title={naming.name}>
+            {naming.name}
+          </h2>
+          <p className="caption" title={naming.where}>
+            {naming.where}
+          </p>
+        </header>
+        {children}
+      </div>
+      <dl className="facts">{facts}</dl>
+      <div className="drawer-actions">{actions}</div>
+    </section>
+  );
+}
+
+/**
+ * The drawer on the selection: in its header, what the item is in words, what to do next, its facts and its actions,
+ * then its output. `at` is when the answer was read, `onChanged` asks for a fresh answer after an action.
  */
 export function SelectedPanel({
+  drawer,
   selected,
   at,
   seen,
   onMarkSeen,
   onChanged,
 }: {
+  drawer: DrawerControl;
   selected: Selected;
   at: number;
   /** The failures the developer marked as Seen, which offer no mark any more. */
@@ -151,21 +210,33 @@ export function SelectedPanel({
 }) {
   // A Foreign process has no output to follow and no action, and the follow is a hook, so it has a panel of its own.
   if (selected.kind === "foreign") {
-    return <ForeignPanel worktree={selected.worktree} process={selected.process} />;
+    return <ForeignPanel drawer={drawer} worktree={selected.worktree} process={selected.process} />;
   }
   return (
-    <FollowedPanel selected={selected} at={at} seen={seen} onMarkSeen={onMarkSeen} onChanged={onChanged} />
+    <FollowedPanel
+      drawer={drawer}
+      selected={selected}
+      at={at}
+      seen={seen}
+      onMarkSeen={onMarkSeen}
+      onChanged={onChanged}
+    />
   );
 }
 
-/** The inspector on a Service, a Job or a Compose service, whose output it follows. */
+/**
+ * The drawer on a Service, a Job or a Compose service, whose output it follows. The follow goes on while the drawer is
+ * collapsed, so that the output is there when it opens.
+ */
 function FollowedPanel({
+  drawer,
   selected,
   at,
   seen,
   onMarkSeen,
   onChanged,
 }: {
+  drawer: DrawerControl;
   selected: Followed;
   at: number;
   seen: FailureKey[];
@@ -176,67 +247,159 @@ function FollowedPanel({
   const failed = useFailed(key);
   const statement = statementOf(selected, failed);
   const output = useOutput(targetOf(selected));
+  const reading = useOutputReading(output.lines, drawer.show);
+  const naming = namingOf(selected, useWorktreeName());
+  const logs = logsCommand(selected);
+  const markSeen =
+    key !== null && failed && !isSeen(seen, key) ? (
+      <button
+        type="button"
+        className="button"
+        onClick={() => {
+          onMarkSeen(key);
+        }}
+      >
+        Mark as Seen
+      </button>
+    ) : null;
   return (
-    <section aria-label="Selection" className="inspector-panel">
-      <Heading selected={selected} />
-      <div className="state-line">
-        <State {...statement.state} />
-        {key !== null && failed && !isSeen(seen, key) ? (
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              onMarkSeen(key);
-            }}
-          >
-            Mark as Seen
-          </button>
-        ) : null}
-      </div>
-      <p>{statement.summary}</p>
-      <p>
-        <span className="caption">Next</span> {statement.next}
-      </p>
-      <Actions selected={selected} onChanged={onChanged} />
-      {selected.kind === "job" ? (
-        <>
-          <p className="caption">Wait for it from a terminal</p>
-          <CopyBox text={`procly wait ${selected.job.id}`} />
-        </>
+    <DrawerContent
+      drawer={drawer}
+      tools={
+        <OutputTools
+          output={output}
+          reading={reading}
+          snapshot={selected.kind === "compose"}
+          onCopyLogs={() => {
+            if (logs !== null) {
+              void navigator.clipboard.writeText(logs);
+            }
+          }}
+        />
+      }
+    >
+      {/* A failure of a Job has no other action than the mark, which is what Enter does on it. */}
+      {selected.kind === "job" && markSeen !== null && key !== null ? (
+        <PrimaryAction
+          label="Mark as Seen"
+          target={{ name: naming.name, where: placeOf(selected) }}
+          run={() => {
+            onMarkSeen(key);
+          }}
+        />
       ) : null}
-      <Facts selected={selected} at={at} />
-      <OutputPane selected={selected} output={output} />
-    </section>
+      <Header
+        state={statement.state}
+        naming={naming}
+        facts={<Facts selected={selected} at={at} />}
+        actions={
+          <Actions selected={selected} failed={failed} onChanged={onChanged} onRefused={drawer.show}>
+            {markSeen}
+          </Actions>
+        }
+      >
+        <p>{statement.summary}</p>
+        <p>
+          <span className="caption">Next</span> {statement.next}
+        </p>
+      </Header>
+      {output.status === "failed" ? (
+        <div className="output-failure">
+          <p role="alert" className="error">
+            {output.message}
+          </p>
+          {selected.kind === "compose" ? (
+            <CopyBox text={inWorktree(selected.worktree.path, ["logs", selected.container.service])} />
+          ) : null}
+        </div>
+      ) : null}
+      <OutputFind reading={reading} />
+      <OutputLines reading={reading} open={drawer.open} />
+    </DrawerContent>
   );
 }
 
-/** The title block of the inspector, set apart from what is under it by a rule, as the one of a Foreign process is. */
-function Heading({ selected }: { selected: Followed }) {
+/**
+ * The actions of the selection, after `children`: Open localhost for a Service that listens, Stop and Restart. A Job has
+ * none of them and gives the command that waits for it. A Service a Group covers has no row of its own, so the Group's
+ * row, selected, holds the actions that reach what runs. `onRefused` is told that one of them failed.
+ */
+function Actions({
+  selected,
+  failed,
+  onChanged,
+  onRefused,
+  children,
+}: {
+  selected: Followed;
+  /** Whether the item ended in a failure. */
+  failed: boolean;
+  onChanged: () => void;
+  onRefused: () => void;
+  children: ReactNode;
+}) {
+  const copy = useCopy();
   switch (selected.kind) {
-    case "service":
+    case "service": {
+      const { service } = selected;
       return (
-        <header className="inspector-head">
-          <h2 className="title">{selected.service.service}</h2>
-          <p className="caption foreign-where">{`Process service in ${selected.repository}`}</p>
-        </header>
+        <ServiceActions
+          name={service.service}
+          cwd={selected.worktree.path}
+          running={runs(service)}
+          restartable={service.restartable}
+          neverStarted={service.state === "stopped"}
+          failed={failed}
+          onChanged={onChanged}
+          onRefused={onRefused}
+        >
+          {children}
+          {service.port !== null && runs(service) ? (
+            <OpenLocalhost
+              port={service.port}
+              url={leaseUrl(service, service.port)}
+              // Enter opens a healthy Service that listens.
+              primaryOf={
+                service.state === "healthy" ? { name: service.service, where: placeOf(selected) } : null
+              }
+              onRefused={onRefused}
+            />
+          ) : null}
+        </ServiceActions>
       );
+    }
+    case "compose": {
+      const { service, port } = selected.container;
+      // The status lists the containers that run, and does not tell whether the Daemon holds their environment.
+      return (
+        <ServiceActions
+          name={service}
+          cwd={selected.worktree.path}
+          running
+          restartable={false}
+          onChanged={onChanged}
+          onRefused={onRefused}
+        >
+          {children}
+          {port === null ? null : (
+            <PrimaryAction
+              label={`Copy port ${String(port)}`}
+              target={{ name: service, where: placeOf(selected) }}
+              run={() => {
+                copy(String(port), `Copied port ${String(port)}`);
+              }}
+            />
+          )}
+        </ServiceActions>
+      );
+    }
     case "job":
       return (
-        <header className="inspector-head">
-          <h2 className="title mono">{selected.job.command}</h2>
-          <p className="caption foreign-where">
-            {selected.worktree === null
-              ? "Job outside Repositories"
-              : `Job in ${worktreeLabel(selected.worktree)}`}
-          </p>
-        </header>
-      );
-    case "compose":
-      return (
-        <header className="inspector-head">
-          <h2 className="title">{selected.container.service}</h2>
-          <p className="caption foreign-where">{`Isolated Compose service in ${worktreeLabel(selected.worktree)}`}</p>
-        </header>
+        <div className="controls">
+          <div className="controls-buttons">{children}</div>
+          <p className="caption">Wait for it from a terminal</p>
+          <CopyBox text={`procly wait ${selected.job.id}`} />
+        </div>
       );
     default: {
       const unhandled: never = selected;
@@ -245,74 +408,100 @@ function Heading({ selected }: { selected: Followed }) {
   }
 }
 
-/** The branch, the folder and the slug of a Worktree, as terms of a list of facts. */
-export function WorktreeNames({ worktree }: { worktree: WorktreeStatus }) {
+/** One fact of the header, its label then its value, which stay together when the facts wrap. */
+function Fact({
+  name,
+  className,
+  title,
+  children,
+}: {
+  name: string;
+  className?: string | undefined;
+  title?: string;
+  children: ReactNode;
+}) {
   return (
-    <>
-      {worktreeNames(worktree).map(([name, value]) => (
-        <Fragment key={name}>
-          <dt>{name}</dt>
-          <dd className={name === "Branch" ? undefined : "mono"}>{value}</dd>
-        </Fragment>
-      ))}
-    </>
+    <div className="fact">
+      <dt>{name}</dt>
+      <dd className={className} title={title}>
+        {children}
+      </dd>
+    </div>
   );
 }
 
 /**
- * The inspector on a Foreign process: what it is, the port and the pid, and the command to stop it, which the
- * developer runs. Procly never stops a process it did not start, so there is no Stop. A container has no pid, so it
- * has no command.
+ * The drawer on a Foreign process: what it is, the port and the pid, and the command to stop it, which the developer
+ * runs. Procly never stops a process it did not start, so there is no Stop. A container has no pid, so it has no
+ * command.
  */
-function ForeignPanel({ worktree, process }: { worktree: WorktreeStatus; process: ForeignProcess }) {
+function ForeignPanel({
+  drawer,
+  worktree,
+  process,
+}: {
+  drawer: DrawerControl;
+  worktree: WorktreeStatus;
+  process: ForeignProcess;
+}) {
   const statement = foreignStatement();
   const stop = stopCommand(process);
+  const name = foreignName(process);
+  const copy = useCopy();
+  const nameOf = useWorktreeName();
   return (
-    <section aria-label="Selection">
-      <header className="inspector-head">
-        <h2 className="title">{process.kind === "process" ? process.command : process.name}</h2>
-        <p className="caption foreign-where">{`Foreign ${process.kind} in ${worktreeLabel(worktree)}`}</p>
-      </header>
-      <div className="state-line">
-        <State {...statement.state} />
-      </div>
-      <dl className="facts facts-grid">
-        {process.ports.length === 0 ? null : (
-          <>
-            <dt>Port</dt>
-            <dd>
-              <PortPills ports={process.ports} />
-            </dd>
-          </>
-        )}
-        {process.kind === "process" ? (
-          <>
-            <dt>Process</dt>
-            <dd className="facts-line" title={`${process.command}, pid ${String(process.pid)}`}>
-              <code className="mono">{process.command}</code>
-              {`, pid ${String(process.pid)}`}
-            </dd>
-          </>
-        ) : (
-          <>
-            <dt>Compose</dt>
-            <dd>
-              {"project "}
-              <code className="mono">{process.project}</code>
-              {", service "}
-              <code className="mono">{process.service}</code>
-            </dd>
-          </>
-        )}
-      </dl>
-      <p className="muted">{statement.summary}</p>
+    <DrawerContent drawer={drawer}>
       {stop === null ? null : (
-        <>
-          <p className="caption">Stop it yourself</p>
-          <CopyBox text={stop} />
-        </>
+        <PrimaryAction
+          label={`Copy ${stop}`}
+          target={{ name, where: worktree.path }}
+          run={() => {
+            copy(stop, `Copied ${stop}`);
+          }}
+        />
       )}
-    </section>
+      <Header
+        state={statement.state}
+        naming={{ name, mono: true, where: `Foreign ${process.kind} in ${nameOf(worktree.path)}` }}
+        facts={
+          <>
+            {process.ports.length === 0 ? null : (
+              <Fact name="Port">
+                <PortPills ports={process.ports} />
+              </Fact>
+            )}
+            {process.kind === "process" ? (
+              <Fact
+                name="Process"
+                className="facts-line"
+                title={`${process.command}, pid ${String(process.pid)}`}
+              >
+                <code className="mono">{process.command}</code>
+                {`, pid ${String(process.pid)}`}
+              </Fact>
+            ) : (
+              <Fact name="Compose">
+                {"project "}
+                <code className="mono">{process.project}</code>
+                {", service "}
+                <code className="mono">{process.service}</code>
+              </Fact>
+            )}
+          </>
+        }
+        actions={
+          stop === null ? null : (
+            <div className="controls">
+              <p className="caption">Stop it yourself</p>
+              <CopyBox text={stop} />
+            </div>
+          )
+        }
+      >
+        <p className="muted">{statement.summary}</p>
+      </Header>
+      <p className="hint">Procly has no output for a process it did not start.</p>
+    </DrawerContent>
   );
 }
 
@@ -322,7 +511,7 @@ function ForeignPanel({ worktree, process }: { worktree: WorktreeStatus; process
  * for a scheme a browser does not open such as `smtp` or `postgresql`, and for a Daemon older than the `urls` of
  * `Status`.
  */
-function leaseUrl(service: ServiceStatus, port: number): string {
+export function leaseUrl(service: ServiceStatus, port: number): string {
   const address = `localhost:${String(port)}`;
   const urls = Object.values(service.urls ?? {});
   return (
@@ -330,23 +519,36 @@ function leaseUrl(service: ServiceStatus, port: number): string {
   );
 }
 
-/** Opens the Lease of a Service in the browser at `url`. A failure of Rust to open it stays under the button. */
-function OpenLocalhost({ port, url }: { port: number; url: string }) {
+/**
+ * Opens the Lease of a Service in the browser at `url`. A failure of Rust to open it stays under the buttons, and
+ * `onRefused` is told. `primaryOf` is the Service when this is what Enter does on it, which the bottom bar then says.
+ */
+function OpenLocalhost({
+  port,
+  url,
+  primaryOf,
+  onRefused,
+}: {
+  port: number;
+  url: string;
+  primaryOf: ActionTarget | null;
+  onRefused: () => void;
+}) {
   const [error, setError] = useState<string | null>(null);
+  const label = `Open localhost:${String(port)}`;
+  const open = (): void => {
+    setError(null);
+    openLocalhost(url).catch((reason: unknown) => {
+      setError(failureOf(reason).message);
+      onRefused();
+    });
+  };
   return (
     <>
-      <button
-        type="button"
-        className="button"
-        onClick={() => {
-          setError(null);
-          openLocalhost(url).catch((reason: unknown) => {
-            setError(failureOf(reason).message);
-          });
-        }}
-      >
-        {`Open localhost:${String(port)}`}
+      <button type="button" className="button" onClick={open}>
+        {label}
       </button>
+      {primaryOf === null ? null : <PrimaryAction label={label} target={primaryOf} run={open} />}
       {error === null ? null : (
         <p role="alert" className="error">
           {error}
@@ -358,234 +560,42 @@ function OpenLocalhost({ port, url }: { port: number; url: string }) {
 
 function Facts({ selected, at }: { selected: Followed; at: number }) {
   return (
-    <dl className="facts facts-grid">
-      {selected.worktree === null ? null : (
-        <>
-          <dt>Worktree</dt>
-          <dd>{worktreeLabel(selected.worktree)}</dd>
-          <WorktreeNames worktree={selected.worktree} />
-        </>
-      )}
+    <>
+      {selected.worktree === null
+        ? null
+        : worktreeNames(selected.worktree).map(([name, value]) => (
+            <Fact key={name} name={name} className={name === "Branch" ? undefined : "mono"}>
+              {value}
+            </Fact>
+          ))}
       {selected.kind === "service" ? (
         <>
           {selected.service.port === null ? null : (
-            <>
-              <dt>Port</dt>
-              <dd className="port-line">
-                <PortPill port={selected.service.port} />
-                {runs(selected.service) ? (
-                  <OpenLocalhost
-                    port={selected.service.port}
-                    url={leaseUrl(selected.service, selected.service.port)}
-                  />
-                ) : null}
-              </dd>
-            </>
+            <Fact name="Port">
+              <PortPill port={selected.service.port} />
+            </Fact>
           )}
           {/* A Service that never ran has no start to tell. */}
           {selected.service.state === "stopped" ? null : (
-            <>
-              <dt>Started</dt>
-              <dd>{formatMoment(selected.service.started_at, at)}</dd>
-            </>
+            <Fact name="Started">{formatMoment(selected.service.started_at, at)}</Fact>
           )}
         </>
       ) : null}
       {selected.kind === "compose" && selected.container.port !== null ? (
-        <>
-          <dt>Port</dt>
-          <dd>
-            <PortPill port={selected.container.port} />
-          </dd>
-        </>
+        <Fact name="Port">
+          <PortPill port={selected.container.port} />
+        </Fact>
       ) : null}
       {selected.kind === "job" ? (
         <>
-          <dt>Job</dt>
-          <dd className="mono">{selected.job.id}</dd>
-          <dt>Directory</dt>
-          <dd className="mono">{selected.job.cwd}</dd>
+          <Fact name="Job" className="mono">
+            {selected.job.id}
+          </Fact>
+          <Fact name="Directory" className="mono">
+            {selected.job.cwd}
+          </Fact>
         </>
       ) : null}
-    </dl>
-  );
-}
-
-const WORDS: Record<Exclude<OutputView["status"], "snapshot">, string> = {
-  connecting: "Connecting…",
-  following: "Following",
-  ended: "Ended",
-  paused: "Paused while the window is hidden",
-  failed: "",
-};
-
-/** The text of a line, which is what Find looks in. */
-function textOf(line: Line): string {
-  return line.spans.map((span) => span.text).join("");
-}
-
-function OutputPane({ selected, output }: { selected: Followed; output: OutputView }) {
-  const snapshot = selected.kind === "compose";
-  // The field of Find is revealed by its button, and closing it drops the filter.
-  const [finding, setFinding] = useState(false);
-  const [query, setQuery] = useState("");
-  const [wrap, setWrap] = useState(false);
-  // Find in Output of the menu bar opens the field and focuses it, also when it is already open.
-  const field = useRef<HTMLInputElement>(null);
-  const [findAsked, setFindAsked] = useState(0);
-  useTauriEvent<MenuChoice>(MENU_CHOICE, (choice) => {
-    if (choice === "find-in-output") {
-      setFinding(true);
-      setFindAsked((asked) => asked + 1);
-    }
-  });
-  useEffect(() => {
-    if (findAsked > 0) {
-      field.current?.focus();
-    }
-  }, [findAsked]);
-  const needle = finding ? query.toLowerCase() : "";
-  const lines =
-    needle === "" ? output.lines : output.lines.filter((line) => textOf(line).toLowerCase().includes(needle));
-  return (
-    <section aria-label="Output" className="output-pane">
-      <h3 className="caption">Output</h3>
-      <div className="output-tools">
-        {output.status === "failed" ? (
-          <p role="alert" className="error output-status">
-            {output.message}
-          </p>
-        ) : (
-          <p role="status" className="caption output-status">
-            {output.status === "snapshot" && output.at !== null
-              ? `Snapshot at ${formatMoment(output.at, output.at)}`
-              : WORDS[output.status === "snapshot" ? "connecting" : output.status]}
-          </p>
-        )}
-        {snapshot ? (
-          <button type="button" className="button" onClick={output.refresh}>
-            Refresh
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="button"
-          aria-expanded={finding}
-          onClick={() => {
-            setFinding(!finding);
-            setQuery("");
-          }}
-        >
-          Find
-        </button>
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            setWrap(!wrap);
-          }}
-        >
-          {wrap ? "No Wrap" : "Wrap"}
-        </button>
-      </div>
-      {output.status === "failed" && snapshot ? (
-        <CopyBox text={inWorktree(selected.worktree.path, ["logs", selected.container.service])} />
-      ) : null}
-      {finding ? (
-        <input
-          ref={field}
-          type="search"
-          className="output-find"
-          aria-label="Find in output"
-          placeholder="Find"
-          autoFocus
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-          }}
-        />
-      ) : null}
-      {needle === "" ? null : (
-        <p className="caption">
-          {lines.length === 0
-            ? "No line holds this text."
-            : `${String(lines.length)} matching ${lines.length === 1 ? "line" : "lines"}`}
-        </p>
-      )}
-      <Lines lines={lines} wrap={wrap} />
-    </section>
-  );
-}
-
-/** Whether the reader sits at the end of the output, so that new lines keep it there. */
-function atEnd(element: HTMLElement): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight < 8;
-}
-
-function Lines({ lines, wrap }: { lines: Line[]; wrap: boolean }) {
-  const pane = useRef<HTMLPreElement>(null);
-  const following = useRef(true);
-  // While Following, the end is followed again whenever it moves: new lines, Wrap folding or unfolding them, and the
-  // box changing size, which Find does when it opens or closes.
-  useLayoutEffect(() => {
-    const element = pane.current;
-    if (element !== null && following.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [lines, wrap]);
-  useEffect(() => {
-    const element = pane.current;
-    // jsdom has no ResizeObserver, the window always has one.
-    if (element === null || typeof ResizeObserver === "undefined") {
-      return undefined;
-    }
-    const observer = new ResizeObserver(() => {
-      if (following.current) {
-        element.scrollTop = element.scrollHeight;
-      }
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-  return (
-    <div className="output-box">
-      <pre
-        ref={pane}
-        role="log"
-        aria-label="Output"
-        className={wrap ? "output mono wrap" : "output mono"}
-        onScroll={(event) => {
-          following.current = atEnd(event.currentTarget);
-        }}
-      >
-        {lines.map((line, index) => (
-          <OutputLine key={line.id} line={line} last={index === lines.length - 1} />
-        ))}
-      </pre>
-    </div>
-  );
-}
-
-/** One line, drawn again only when it changed. The output is untrusted text and is only ever drawn as text. */
-const OutputLine = memo(function OutputLine({ line, last }: { line: Line; last: boolean }) {
-  return (
-    <>
-      <span className={line.note ? "line note" : "line"}>
-        {line.spans.map((span, index) => (
-          <span
-            // A line is rewritten as a whole, its runs have no identity of their own.
-            key={index}
-            className={[span.colour === null ? "" : `fg-${span.colour}`, span.bold ? "bold" : ""]
-              .filter((name) => name !== "")
-              .join(" ")}
-          >
-            {span.text}
-          </span>
-        ))}
-      </span>
-      {last ? null : "\n"}
     </>
   );
-});
+}

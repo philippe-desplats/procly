@@ -602,12 +602,27 @@ fn fake_daemon(state_dir: &Path, answer: Value, speaks: Option<u64>) -> std::thr
     })
 }
 
+/// Asserts that the prompt of `document` leaves the restart of the Daemon to the developer under its `daemon` check,
+/// and gives the agent no command that stops it.
+fn assert_the_restart_is_left_to_the_developer(document: &Value) {
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    let listed = format!(
+        "daemon: {}\n   Restarting the Daemon stops every Service and Job of every Repository, those of other agents and \
+         of the developer included, so this is the developer's call.\n   Report this problem to the developer and \
+         change nothing.\n",
+        message(document, "daemon")
+    );
+    assert!(prompt.contains(&listed), "{prompt}");
+    assert!(!prompt.contains("daemon stop"), "{prompt}");
+}
+
 #[test]
 fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
     let setup = Setup::new();
+    let orphans = json!({ "name": "orphans", "status": "failed", "message": "1 Orphan", "fix": "procly gc" });
     let daemon = fake_daemon(
         setup.procly.state_dir(),
-        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [] }),
+        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [orphans] }),
         None,
     );
 
@@ -621,6 +636,29 @@ fn a_daemon_of_another_version_is_a_problem_and_the_fix_restarts_it() {
         message(&document, "daemon")
     );
     assert_eq!(check(&document, "daemon")["fix"], json!("procly daemon stop"));
+    assert_the_restart_is_left_to_the_developer(&document);
+    // The other problems keep their commands.
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(
+        prompt.contains("orphans: 1 Orphan\n   Commands:\n   - procly gc\n"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn the_text_of_a_daemon_of_another_version_still_gives_the_developer_the_command_that_stops_it() {
+    let setup = Setup::new();
+    let daemon = fake_daemon(
+        setup.procly.state_dir(),
+        json!({ "response": "doctor", "procly_version": "0.0.1", "checks": [] }),
+        None,
+    );
+
+    let output = setup.run(&setup.main_worktree, &["doctor"]);
+
+    daemon.join().expect("the fake Daemon ends");
+    let text = stdout(&output);
+    assert!(text.contains("        fix: procly daemon stop\n"), "{text}");
 }
 
 #[test]
@@ -638,6 +676,7 @@ fn a_daemon_speaking_another_protocol_version_is_a_problem_and_its_checks_are_sk
     assert_eq!(status(&document, "daemon"), "failed");
     assert!(message(&document, "daemon").contains("speaks protocol version 1"));
     assert_eq!(check(&document, "daemon")["fix"], json!("procly daemon stop"));
+    assert_the_restart_is_left_to_the_developer(&document);
     assert_eq!(status(&document, "leased_ports"), "skipped");
     assert_eq!(status(&document, "orphans"), "skipped");
 }
@@ -655,6 +694,9 @@ fn doctor_reports_a_daemon_that_does_not_run_and_never_starts_one() {
         message(&document, "daemon")
     );
     assert_eq!(check(&document, "daemon")["fix"], json!("procly status"));
+    // An agent may run that one, which stops nothing.
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("\n   Commands:\n   - procly status\n"), "{prompt}");
     assert_eq!(status(&document, "leased_ports"), "skipped");
     assert_eq!(status(&document, "orphans"), "skipped");
     assert_eq!(status(&document, "state_documents"), "passed");
@@ -994,6 +1036,88 @@ fn a_foreign_process_on_a_leased_port_is_a_problem_with_the_command_that_stops_i
     assert_eq!(check(&document, "leased_ports")["fix"], json!(format!("kill {pid}")));
 }
 
+#[test]
+fn the_prompt_asks_the_agent_whether_it_started_the_foreign_process_and_never_to_stop_it_by_its_pid() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    setup.declare_web(port);
+    assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["down", "web"]));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("found 1 problem listed below"), "{prompt}");
+    assert!(!prompt.contains("kill"), "{prompt}");
+    // What a Foreign process asks for is allowed by the rules of the prompt.
+    assert!(
+        prompt.contains("Run no other command and change nothing else, unless the lines under a problem ask you to."),
+        "{prompt}"
+    );
+    let listed = format!(
+        "\n1. leased_ports: lease web.http port {port} of {worktree} is held by process {pid} procly-test-server, \
+         which Procly did not start\n   \
+         Port {port} is held by process {pid} procly-test-server, which Procly did not start and never stops. Find \
+         out whether one of your own sessions started it, for example a dev server or a container you ran. To look, \
+         you may run:\n   \
+         - ps -o pid,ppid,command -p {pid}\n   \
+         If you started it, stop it the way you started it, for example end that command in your own terminal \
+         session, then say what you stopped.\n   \
+         If you did not start it, or you cannot tell, leave it running and tell the developer it holds port {port}.\n",
+        worktree = setup.main_worktree.display()
+    );
+    assert!(prompt.ends_with(&listed), "{prompt}");
+}
+
+#[test]
+fn the_prompt_keeps_the_commands_of_procly_and_names_once_a_foreign_process_holding_2_leased_ports() {
+    let setup = Setup::healthy();
+    let (http, admin) = (free_port(), free_port());
+    let (held_http, held_test) = (free_port(), free_port());
+    let declare = |http: u16, admin: u16| {
+        write(
+            &setup.main_worktree,
+            "procly.toml",
+            &format!(
+                "[services.web]\nrun = '{server} --port {{ports.http}} & exec {server} --port {{ports.admin}}'\n\
+                 ports = {{ http = {http}, admin = {admin} }}\nhealth = {{ port = 'http' }}\n\
+                 [services.api]\nrun = '{server} --port {{ports.http}}'\n\
+                 ports = {{ http = {held_http}, test = {held_test} }}\nhealth = {{ port = 'http' }}\n",
+                server = test_server().display()
+            ),
+        );
+    };
+    declare(http, admin);
+    assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["env", "api"]));
+    // Both Leases of the running `web` now differ from their declared ports, and one restart moves them.
+    declare(free_port(), free_port());
+    let server = ForeignServer::also_on(&setup.main_worktree, held_http, &[held_test]);
+
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(prompt.contains("found 1 problem listed below"), "{prompt}");
+    assert!(!prompt.contains("kill"), "{prompt}");
+    let steps = format!(
+        "\n   Commands:\n   \
+         - cd {worktree} && procly down web && procly up web\n   \
+         Ports {held_http} and {held_test} are held by process {pid} procly-test-server, which Procly did not start \
+         and never stops. Find out whether one of your own sessions started it, for example a dev server or a \
+         container you ran. To look, you may run:\n   \
+         - ps -o pid,ppid,command -p {pid}\n   \
+         If you started it, stop it the way you started it, for example end that command in your own terminal \
+         session, then say what you stopped.\n   \
+         If you did not start it, or you cannot tell, leave it running and tell the developer it holds ports \
+         {held_http} and {held_test}.\n",
+        worktree = setup.main_worktree.display()
+    );
+    assert!(prompt.ends_with(&steps), "{prompt}");
+}
+
 /// Declares `api` in the Repository with a Port name `test` for a test runner, `keys` after its declared port, and
 /// returns the Lease of `test` in the Main worktree, granted to a test runner that read it.
 fn test_port_of_api(setup: &Setup, keys: &str) -> u16 {
@@ -1078,9 +1202,363 @@ fn a_process_on_a_lease_declared_foreign_and_on_another_port_is_a_problem() {
 }
 
 #[test]
+fn another_service_listening_on_the_lease_of_a_stopped_one_in_a_worktree_is_a_problem() {
+    let setup = Setup::healthy();
+    let port = free_port();
+    write(
+        &setup.main_worktree,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {port} }}\n\
+             [services.squatter]\nrun = '{server} --port {port}'\n",
+            server = test_server().display()
+        ),
+    );
+    assert_success(&setup.run(&setup.main_worktree, &["env", "web"]));
+    assert_success(&setup.run(&setup.main_worktree, &["up", "squatter"]));
+    assert!(listens(port));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert!(
+        message(&document, "leased_ports").starts_with(&format!(
+            "lease web.http port {port} of {} is held by process ",
+            setup.main_worktree.display()
+        )),
+        "{}",
+        message(&document, "leased_ports")
+    );
+}
+
+#[test]
 fn a_service_listening_on_its_own_lease_is_no_foreign_process() {
     let setup = Setup::healthy();
     assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
+}
+
+/// Adds the Worktree `app-develop` on the Pinned branch `develop`, grants it the Leases of the branch through `web`,
+/// which declares `web_keys` after its command and is left stopped, and returns its root with the port of `web.http`.
+fn pinned_develop(setup: &Setup, web_keys: &str) -> (PathBuf, u16) {
+    setup.procly.narrow_range();
+    let develop = setup.main_worktree.with_file_name("app-develop");
+    git(
+        &setup.main_worktree,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "develop",
+            &develop.to_string_lossy(),
+        ],
+    );
+    let develop = develop.canonicalize().expect("canonicalize the Worktree");
+    write(
+        &develop,
+        "procly.toml",
+        &format!(
+            "[services.web]\nrun = '{} --port {{ports.http}}'\n{web_keys}\n[pinned.develop]\n",
+            test_server().display()
+        ),
+    );
+    let up = setup.run(&develop, &["up", "web"]);
+    assert_success(&up);
+    let port = stdout(&up)
+        .trim()
+        .rsplit(' ')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("no port in {:?}", stdout(&up)));
+    assert_success(&setup.run(&develop, &["down", "web"]));
+    (develop, port)
+}
+
+/// The Lease `procly env web` prints in the Worktree `worktree` under the variable `variable`.
+fn printed_lease(setup: &Setup, worktree: &Path, variable: &str) -> u16 {
+    let env = stdout(&setup.run(worktree, &["env", "web"]));
+    env.lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("export {variable}='"))?
+                .strip_suffix('\'')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no {variable} in {env}"))
+}
+
+/// The problem `doctor` reports for `server`, which holds the Lease `port` of `web.http` of the Pinned branch
+/// `develop`.
+fn develop_lease_held_by(port: u16, server: &ForeignServer) -> String {
+    format!(
+        "lease web.http port {port} of the Pinned branch develop is held by process {} procly-test-server, which \
+         Procly did not start",
+        server.0.id()
+    )
+}
+
+#[test]
+fn a_foreign_process_on_the_lease_of_a_pinned_branch_is_a_problem_that_names_the_branch() {
+    let setup = Setup::healthy();
+    let (_develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+    assert_eq!(
+        check(&document, "leased_ports")["fix"],
+        json!(format!("kill {}", server.0.id()))
+    );
+}
+
+#[test]
+fn the_status_lists_the_lease_of_a_pinned_branch_no_worktree_has_checked_out() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    git(
+        &setup.main_worktree,
+        &["worktree", "remove", "--force", &develop.to_string_lossy()],
+    );
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+    let output = setup.run(&setup.main_worktree, &["status", "--all", "--json"]);
+    assert_success(&output);
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the status is JSON");
+
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+    let repository = &report["repositories"][0];
+    assert_eq!(
+        repository["pinned_leases"],
+        json!([{ "service": "web", "port_name": "http", "port": port }]),
+        "{report}"
+    );
+    // No Worktree holds the Lease of the branch, and the Foreign process that holds its port is listed.
+    let worktrees = repository["worktrees"].as_array().expect("the status lists Worktrees");
+    let held: Vec<&Value> = worktrees
+        .iter()
+        .flat_map(|worktree| worktree["leases"].as_array().into_iter().flatten())
+        .filter(|lease| lease["port"] == json!(port))
+        .collect();
+    assert_eq!(held, Vec::<&Value>::new(), "{report}");
+    assert!(
+        worktrees
+            .iter()
+            .flat_map(|worktree| worktree["foreign"].as_array().into_iter().flatten())
+            .any(|process| process["ports"] == json!([port])),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_lease_of_a_pinned_branch_held_by_the_service_of_a_worktree_on_that_branch_is_no_problem() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    // Stopped, the same Lease held by something else is a problem, so what passes below is the running Service.
+    let server = ForeignServer::start(&setup.main_worktree, port);
+    assert_eq!(status(&problems(&setup.doctor()), "leased_ports"), "failed");
+    drop(server);
+    assert_success(&setup.run(&develop, &["up", "web"]));
+    assert!(listens(port));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
+}
+
+#[test]
+fn a_service_running_on_the_lease_of_a_pinned_branch_its_worktree_has_since_left_is_no_foreign_process() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    assert_success(&setup.run(&develop, &["up", "web"]));
+    assert!(listens(port));
+    git(&develop, &["switch", "--quiet", "--create", "feature"]);
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
+}
+
+#[test]
+fn a_service_of_a_worktree_on_a_pinned_branch_runs_on_every_lease_of_that_service() {
+    let setup = Setup::healthy();
+    let (develop, _http) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    assert_success(&setup.run(&develop, &["up", "web"]));
+    // A Port name declared once `web` runs gets a Lease it was not started on, as in a Worktree.
+    let declared = std::fs::read_to_string(develop.join("procly.toml")).expect("read the configuration");
+    let with_admin = declared.replacen(
+        "ports = { http = ",
+        &format!(
+            "health = {{ port = 'http' }}\nports = {{ admin = {}, http = ",
+            free_port()
+        ),
+        1,
+    );
+    write(&develop, "procly.toml", &with_admin);
+    let _server = ForeignServer::start(&setup.main_worktree, printed_lease(&setup, &develop, "PORT_ADMIN"));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
+}
+
+#[test]
+fn a_service_running_on_another_branch_does_not_run_on_the_lease_of_a_pinned_branch() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let feature = setup.main_worktree.with_file_name("app-feature");
+    git_worktree_add(&setup.main_worktree, "app-feature");
+    std::fs::copy(develop.join("procly.toml"), feature.join("procly.toml")).expect("copy the configuration");
+    assert_success(&setup.run(&feature, &["up", "web"]));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+}
+
+#[test]
+fn the_main_worktree_on_a_pinned_branch_does_not_run_on_the_lease_of_that_branch() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    std::fs::remove_file(develop.join("procly.toml")).expect("remove the configuration");
+    git(
+        &setup.main_worktree,
+        &["worktree", "remove", "--force", &develop.to_string_lossy()],
+    );
+    git(&setup.main_worktree, &["switch", "--quiet", "develop"]);
+    assert_success(&setup.run(&setup.main_worktree, &["up", "web"]));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+}
+
+#[test]
+fn another_service_running_on_a_pinned_branch_does_not_run_on_the_lease_of_a_stopped_one() {
+    let setup = Setup::healthy();
+    let api = format!(
+        "ports = {{ http = {} }}\n[services.api]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {} }}",
+        free_port(),
+        test_server().display(),
+        free_port()
+    );
+    let (develop, port) = pinned_develop(&setup, &api);
+    assert_success(&setup.run(&develop, &["up", "api"]));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(message(&document, "leased_ports"), develop_lease_held_by(port, &server));
+}
+
+#[test]
+fn a_process_on_the_lease_of_a_pinned_branch_declared_foreign_is_no_problem() {
+    let setup = Setup::healthy();
+    let ports = format!(
+        "ports = {{ http = {}, test = {{ port = {}, foreign = true }} }}\nhealth = {{ port = 'http' }}",
+        free_port(),
+        free_port()
+    );
+    let (develop, _http) = pinned_develop(&setup, &ports);
+    let _suite = ForeignServer::start(&develop, printed_lease(&setup, &develop, "PORT_TEST"));
+
+    let document = json_succeeded(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "passed");
+}
+
+#[test]
+fn the_prompt_treats_a_foreign_process_on_the_lease_of_a_pinned_branch_as_on_the_lease_of_a_worktree() {
+    let setup = Setup::healthy();
+    let (_develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let server = ForeignServer::start(&setup.main_worktree, port);
+
+    let document = problems(&setup.doctor());
+
+    let pid = server.0.id();
+    let prompt = document["prompt"].as_str().expect("the document carries the prompt");
+    assert!(!prompt.contains("kill"), "{prompt}");
+    let listed = format!(
+        "\n1. leased_ports: {problem}\n   \
+         Port {port} is held by process {pid} procly-test-server, which Procly did not start and never stops. Find \
+         out whether one of your own sessions started it, for example a dev server or a container you ran. To look, \
+         you may run:\n   \
+         - ps -o pid,ppid,command -p {pid}\n   \
+         If you started it, stop it the way you started it, for example end that command in your own terminal \
+         session, then say what you stopped.\n   \
+         If you did not start it, or you cannot tell, leave it running and tell the developer it holds port {port}.\n",
+        problem = develop_lease_held_by(port, &server)
+    );
+    assert!(prompt.ends_with(&listed), "{prompt}");
+}
+
+/// The start of the problem `doctor` reports for a process holding the Lease `port` of `web.http` of the Pinned branch
+/// `develop`, up to the name of that process.
+fn develop_lease_held(port: u16) -> String {
+    format!("lease web.http port {port} of the Pinned branch develop is held by process ")
+}
+
+#[test]
+fn a_job_of_procly_on_the_lease_of_a_pinned_branch_is_a_problem() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let server = format!("{} --port {port}", test_server().display());
+    assert_success(&setup.run(&develop, &["run", &server]));
+    eventually("the Job to listen", || listens(port));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert!(
+        message(&document, "leased_ports").starts_with(&develop_lease_held(port)),
+        "{}",
+        message(&document, "leased_ports")
+    );
+}
+
+#[test]
+fn another_service_listening_on_the_lease_of_a_pinned_branch_is_a_problem() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    let configuration = std::fs::read_to_string(develop.join("procly.toml")).expect("read the configuration");
+    write(
+        &develop,
+        "procly.toml",
+        &format!(
+            "{configuration}[services.squatter]\nrun = '{} --port {port}'\n",
+            test_server().display()
+        ),
+    );
+    assert_success(&setup.run(&develop, &["up", "squatter"]));
+    assert!(listens(port));
+
+    let document = problems(&setup.doctor());
+
+    assert_eq!(status(&document, "leased_ports"), "failed");
+    assert!(
+        message(&document, "leased_ports").starts_with(&develop_lease_held(port)),
+        "{}",
+        message(&document, "leased_ports")
+    );
+}
+
+#[test]
+fn a_service_reattached_on_the_lease_of_a_pinned_branch_its_worktree_has_since_left_is_no_foreign_process() {
+    let setup = Setup::healthy();
+    let (develop, port) = pinned_develop(&setup, &format!("ports = {{ http = {} }}", free_port()));
+    assert_success(&setup.run(&develop, &["up", "web"]));
+    git(&develop, &["switch", "--quiet", "--create", "feature"]);
+    setup.procly.kill_daemon();
+    assert_success(&setup.run(&develop, &["status"]));
+    assert!(listens(port));
 
     let document = json_succeeded(&setup.doctor());
 

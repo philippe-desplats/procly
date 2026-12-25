@@ -1,5 +1,5 @@
 /**
- * The output of a Service or a Job as the inspector shows it: lines of styled runs, built chunk by chunk as the Daemon
+ * The output of a Service or a Job as the drawer shows it: lines of styled runs, built chunk by chunk as the Daemon
  * sends them. The colours and the bold of SGR sequences are kept, `\r` rewrites the current line, every other escape
  * sequence is removed, and at most 1 MiB is kept, the newest.
  *

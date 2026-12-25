@@ -16,7 +16,7 @@ use super::expected::ExpectedPids;
 use super::hook::{self, Standing};
 use super::index::IndexDocument;
 use super::isolated_record::IsolatedDocument;
-use super::lease::LeaseDocument;
+use super::lease::{LeaseDocument, LeaseKey, Scope};
 use super::managed::{ManagedBlocks, ManagedDocument};
 use super::off::{OffDocument, Offs};
 use super::portless::AliasDocument;
@@ -24,7 +24,9 @@ use super::record::ServiceDocument;
 use super::resource::ResourceDocument;
 use super::store::{self, StoreError};
 use super::{Registry, agent, blocking, expected, foreign, gc, portless, read_config, worktrunk};
-use crate::protocol::{Check, CheckStatus, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState};
+use crate::protocol::{
+    Check, CheckStatus, ContainerStatus, DaemonChecks, Occupant, Response, ServiceEnd, ServiceState,
+};
 use crate::state_dir::StateDir;
 use crate::{printable, topology};
 
@@ -45,7 +47,7 @@ pub(crate) const PORTLESS: &str = "portless";
 /// The check of the Worktrunk hooks in the Worktree.
 pub(crate) const WORKTRUNK_HOOKS: &str = "worktrunk_hooks";
 /// The check of the ports Leases hold.
-const LEASED_PORTS: &str = "leased_ports";
+pub(crate) const LEASED_PORTS: &str = "leased_ports";
 /// The check of the Orphans.
 const ORPHANS: &str = "orphans";
 /// The check of the Portless aliases.
@@ -60,29 +62,40 @@ pub(super) async fn run(registry: &Arc<Registry>) -> Response {
     // Reading the documents and asking git, Docker and `lsof` are blocking.
     let checks = blocking("the checks could not run", move || Ok(checks(&registry, reconciled))).await;
     match checks {
-        Ok(checks) => Response::Doctor(DaemonChecks {
-            procly_version: env!("CARGO_PKG_VERSION").to_owned(),
-            checks,
-        }),
+        Ok(checks) => Response::Doctor(checks),
         Err(message) => Response::Error { message, kind: None },
     }
 }
 
-/// The checks only the Daemon can answer, in the order `doctor` lists them. A later check is appended to the array and
-/// to the call that fills it.
-fn checks(registry: &Registry, reconciled: Result<(), String>) -> Vec<Check> {
-    match reconciled {
-        Ok(()) => vec![leased_ports(registry), orphans(registry), portless_aliases(registry)],
+/// The checks only the Daemon can answer, in the order `doctor` lists them, with what the prompt of an agent says of
+/// them. A later check is appended to the array and to the call that fills it.
+fn checks(registry: &Registry, reconciled: Result<(), String>) -> DaemonChecks {
+    let (checks, leased_ports_prompt) = match reconciled {
+        Ok(()) => {
+            let (leased_ports, prompt) = leased_ports(registry);
+            (
+                vec![leased_ports, orphans(registry), portless_aliases(registry)],
+                prompt,
+            )
+        }
         // What it recorded is unreadable, which the check of the state documents reports.
-        Err(error) => DAEMON_CHECKS
-            .into_iter()
-            .map(|name| {
-                Check::skipped(
-                    name,
-                    format!("the Daemon cannot read what it recorded, see {STATE_DOCUMENTS}: {error}"),
-                )
-            })
-            .collect(),
+        Err(error) => (
+            DAEMON_CHECKS
+                .into_iter()
+                .map(|name| {
+                    Check::skipped(
+                        name,
+                        format!("the Daemon cannot read what it recorded, see {STATE_DOCUMENTS}: {error}"),
+                    )
+                })
+                .collect(),
+            Vec::new(),
+        ),
+    };
+    DaemonChecks {
+        procly_version: env!("CARGO_PKG_VERSION").to_owned(),
+        checks,
+        leased_ports_prompt,
     }
 }
 
@@ -106,10 +119,72 @@ fn stale_lease_fix(worktree: &Path, service: &str) -> String {
     )
 }
 
+/// Something Procly did not start that holds leased ports.
+struct Holder {
+    occupant: Occupant,
+    /// The command that shows it, and stops nothing.
+    look: String,
+    ports: Vec<u16>,
+}
+
+/// The command that shows `occupant`, which holds `port`, and stops nothing.
+fn look_command(port: u16, occupant: &Occupant) -> String {
+    match occupant {
+        Occupant::Process { pid, .. } => format!("ps -o pid,ppid,command -p {pid}"),
+        Occupant::Container { .. } => format!("docker ps --filter publish={port}"),
+        Occupant::Unknown { find, .. } => find.clone(),
+    }
+}
+
+/// `commands` as the prompt of a coding agent lists them under a problem, nothing when there is none.
+pub(crate) fn command_lines<'a>(commands: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut lines: Vec<String> = commands.into_iter().map(|command| format!("- {command}")).collect();
+    if !lines.is_empty() {
+        lines.insert(0, "Commands:".to_owned());
+    }
+    lines
+}
+
+/// What the prompt of a coding agent gives under the `leased_ports` check: the `commands` of Procly that fix it, then,
+/// for each of the `holders`, what the agent has to find out before it stops anything. Procly never stops a process it
+/// did not start, so the agent is told to stop only what it started itself.
+fn prompt_lines(commands: &[String], holders: &[Holder]) -> Vec<String> {
+    let mut lines = command_lines(commands.iter().map(String::as_str));
+    for holder in holders {
+        let (subject, noun, verb) = if holder.ports.len() == 1 {
+            ("Port", "port", "is")
+        } else {
+            ("Ports", "ports", "are")
+        };
+        let ports = holder
+            .ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(" and ");
+        lines.extend([
+            format!(
+                "{subject} {ports} {verb} held by {}, which Procly did not start and never stops. Find out whether one \
+                 of your own sessions started it, for example a dev server or a container you ran. To look, you may run:",
+                occupant_text(&holder.occupant),
+            ),
+            format!("- {}", holder.look),
+            "If you started it, stop it the way you started it, for example end that command in your own terminal \
+             session, then say what you stopped."
+                .to_owned(),
+            format!(
+                "If you did not start it, or you cannot tell, leave it running and tell the developer it holds {noun} \
+                 {ports}."
+            ),
+        ]);
+    }
+    lines
+}
+
 /// Whether a Service ended on a Port mismatch, whether a running Service of the Main worktree holds a Lease that
 /// differs from its declared port, and whether something Procly did not start holds a port a Lease holds without being
-/// expected there.
-fn leased_ports(registry: &Registry) -> Check {
+/// expected there. With it, what the prompt of a coding agent gives under it in place of its fix.
+fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
     let mut problems = Vec::new();
     let mut fixes = Vec::new();
     for (topology, status) in registry.services.statuses() {
@@ -138,9 +213,15 @@ fn leased_ports(registry: &Registry) -> Check {
             fixes.push(stale_lease_fix(&topology.worktree.path, &status.service));
         }
     }
-    let leases = match registry.leases.bound_to_worktrees() {
+    // What is fixed so far is fixed with the commands of Procly, which an agent may run.
+    let mut commands = fixes.clone();
+    let mut holders: Vec<Holder> = Vec::new();
+    let leases = match registry.leases.all() {
         Ok(leases) => leases,
-        Err(error) => return Check::skipped(LEASED_PORTS, format!("{:#}", anyhow::Error::from(error))),
+        Err(error) => {
+            let why = format!("{:#}", anyhow::Error::from(error));
+            return (Check::skipped(LEASED_PORTS, why), Vec::new());
+        }
     };
     let running = registry.running();
     // The whole system is looked at only when a process holds a Lease, and again for a process that look does not
@@ -152,21 +233,26 @@ fn leased_ports(registry: &Registry) -> Check {
             .map(|(listener, _)| listener.pid)
             .collect()
     }));
-    for lease in leases {
-        if running.contains(&(lease.worktree.clone(), lease.service.clone())) {
+    for (lease, port) in leases {
+        // A Service keeps the Leases it was started on until it stops, also once its Worktree has left their Pinned
+        // branch.
+        if registry.services.runs_on(port) {
             continue;
         }
-        let Some((occupant, stop)) =
-            foreign::unexpected_occupant(lease.port, |pid| expected.borrow_mut().contains(pid))
+        let Some(bound_to) = bound_while_stopped(&lease, &running) else {
+            continue;
+        };
+        let Some((occupant, stop)) = foreign::unexpected_occupant(port, |pid| expected.borrow_mut().contains(pid))
         else {
             continue;
         };
+        if left_on_its_isolated_container(&lease, &occupant, &registry.composes.isolated()) {
+            continue;
+        }
         problems.push(format!(
-            "lease {}.{} port {} of {} is held by {}, which Procly did not start",
+            "lease {}.{} port {port} of {bound_to} is held by {}, which Procly did not start",
             lease.service,
             lease.port_name,
-            lease.port,
-            lease.worktree.display(),
             occupant_text(&occupant),
         ));
         match (stop, &occupant) {
@@ -174,21 +260,88 @@ fn leased_ports(registry: &Registry) -> Check {
             (None, Occupant::Unknown { find, .. }) => fixes.push(find.clone()),
             (None, _) => {}
         }
+        match holders.iter_mut().find(|holder| holder.occupant == occupant) {
+            Some(holder) => holder.ports.push(port),
+            None => holders.push(Holder {
+                look: look_command(port, &occupant),
+                occupant,
+                ports: vec![port],
+            }),
+        }
     }
     if problems.is_empty() {
-        return Check::passed(
+        let passed = Check::passed(
             LEASED_PORTS,
             "every leased port is free or held by what it is leased to",
         );
+        return (passed, Vec::new());
     }
     // A process holding 2 leased ports is stopped once.
-    let mut seen = BTreeSet::new();
-    fixes.retain(|fix| seen.insert(fix.clone()));
-    Check::failed(
+    once_each(&mut fixes);
+    once_each(&mut commands);
+    let failed = Check::failed(
         LEASED_PORTS,
         problems.join("\n"),
         (!fixes.is_empty()).then(|| fixes.join("\n")),
-    )
+    );
+    (failed, prompt_lines(&commands, &holders))
+}
+
+/// What `lease` is bound to, as the message of `leased_ports` names it: its Worktree, or its Pinned branch. `None`
+/// while its Service is one of the `running` ones there, so that the Lease is in use.
+fn bound_while_stopped(lease: &LeaseKey, running: &BTreeSet<(PathBuf, String)>) -> Option<String> {
+    match &lease.scope {
+        Scope::Worktree(worktree) => {
+            let runs = running.contains(&(worktree.clone(), lease.service.clone()));
+            (!runs).then(|| worktree.display().to_string())
+        }
+        Scope::Branch(branch) => {
+            let runs = runs_on_branch(running, &lease.repository, branch, &lease.service);
+            (!runs).then(|| format!("the Pinned branch {branch}"))
+        }
+    }
+}
+
+/// Whether `service` is one of the `running` Services of a Worktree that takes the Leases of the Pinned branch `branch`
+/// of `repository`: one that has the branch checked out, the Main worktree aside (ADR 0006).
+fn runs_on_branch(running: &BTreeSet<(PathBuf, String)>, repository: &Path, branch: &str, service: &str) -> bool {
+    topology::worktrees_on_branches(repository)
+        .unwrap_or_default()
+        .iter()
+        .any(|(worktree, on)| {
+            !worktree.main
+                && on.as_deref() == Some(branch)
+                && running.contains(&(worktree.path.clone(), service.to_owned()))
+        })
+}
+
+/// Whether `lease` is of a Pinned branch and `occupant` is one of the running Isolated `containers` of its Service,
+/// which publishes the Leases it was started on, whatever branch its Worktree has checked out since.
+fn left_on_its_isolated_container(
+    lease: &LeaseKey,
+    occupant: &Occupant,
+    containers: &[(PathBuf, ContainerStatus)],
+) -> bool {
+    if !matches!(lease.scope, Scope::Branch(_)) {
+        return false;
+    }
+    let Occupant::Container {
+        project: Some(project),
+        service: Some(compose),
+        ..
+    } = occupant
+    else {
+        return false;
+    };
+    containers.iter().any(|(_, container)| {
+        container.service == lease.service && container.project == *project && container.compose == *compose
+    })
+}
+
+/// Leaves each command of `commands` once, where it first stands.
+fn once_each(commands: &mut Vec<String>) {
+    let mut seen = BTreeSet::new();
+    commands.retain(|command| seen.insert(command.clone()));
 }
 
 /// What holds a port, as the message of a check tells it.
@@ -557,6 +710,89 @@ pub(crate) fn portless_binary(on: Option<bool>) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinned_lease_is_spared_for_the_isolated_container_of_its_service_only() {
+        let lease = |scope: Scope| LeaseKey {
+            repository: PathBuf::from("/p/work/acme/.git"),
+            scope,
+            service: "db".to_owned(),
+            port_name: "db".to_owned(),
+        };
+        let pinned = lease(Scope::Branch("develop".to_owned()));
+        let running = [(
+            PathBuf::from("/p/work/acme-develop"),
+            ContainerStatus {
+                service: "db".to_owned(),
+                project: "acme-develop".to_owned(),
+                compose: "postgres".to_owned(),
+                port: Some(5433),
+            },
+        )];
+        let published = |project: &str, compose: &str| Occupant::Container {
+            name: "acme-1".to_owned(),
+            project: Some(project.to_owned()),
+            service: Some(compose.to_owned()),
+        };
+        let its_own = published("acme-develop", "postgres");
+
+        assert!(left_on_its_isolated_container(&pinned, &its_own, &running));
+        let of_worktree = lease(Scope::Worktree(PathBuf::from("/p/work/acme")));
+        assert!(!left_on_its_isolated_container(&of_worktree, &its_own, &running));
+        let of_another_service = LeaseKey {
+            service: "web".to_owned(),
+            ..pinned.clone()
+        };
+        assert!(!left_on_its_isolated_container(&of_another_service, &its_own, &running));
+        for foreign in [published("acme", "postgres"), published("acme-develop", "adminer")] {
+            assert!(
+                !left_on_its_isolated_container(&pinned, &foreign, &running),
+                "{foreign:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_prompt_shows_a_foreign_container_and_an_unnamed_holder_with_commands_that_stop_neither() {
+        let holder = |port: u16, occupant: Occupant| Holder {
+            look: look_command(port, &occupant),
+            occupant,
+            ports: vec![port],
+        };
+        let container = Occupant::Container {
+            name: "acme-db-1".to_owned(),
+            project: None,
+            service: None,
+        };
+        let unnamed = Occupant::Unknown {
+            find: "lsof -nP -iTCP:6379 -sTCP:LISTEN".to_owned(),
+            container: false,
+        };
+
+        let lines = prompt_lines(&[], &[holder(5432, container), holder(6379, unnamed)]);
+
+        let started = "If you started it, stop it the way you started it, for example end that command in your own \
+                       terminal session, then say what you stopped.";
+        assert_eq!(
+            lines,
+            [
+                "Port 5432 is held by container acme-db-1, which Procly did not start and never stops. Find out \
+                 whether one of your own sessions started it, for example a dev server or a container you ran. To \
+                 look, you may run:",
+                "- docker ps --filter publish=5432",
+                started,
+                "If you did not start it, or you cannot tell, leave it running and tell the developer it holds port \
+                 5432.",
+                "Port 6379 is held by something Procly cannot name, which Procly did not start and never stops. Find \
+                 out whether one of your own sessions started it, for example a dev server or a container you ran. \
+                 To look, you may run:",
+                "- lsof -nP -iTCP:6379 -sTCP:LISTEN",
+                started,
+                "If you did not start it, or you cannot tell, leave it running and tell the developer it holds port \
+                 6379.",
+            ]
+        );
+    }
 
     #[test]
     fn the_fix_of_a_port_mismatch_quotes_a_worktree_path_the_shell_would_split() {

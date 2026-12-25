@@ -13,4 +13,10 @@ procly_version: string,
 /**
  * The checks only the Daemon can answer.
  */
-checks: Array<Check>, };
+checks: Array<Check>, 
+/**
+ * What the prompt of a coding agent gives under the `leased_ports` check in place of its fix, which may stop what
+ * Procly did not start, one line each. Empty when that check names no command for an agent, and from a Daemon
+ * that sends none, whose fix the prompt leaves out all the same.
+ */
+leased_ports_prompt: Array<string>, };

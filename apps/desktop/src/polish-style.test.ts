@@ -19,25 +19,12 @@ describe("the sheets of a screen that holds the whole window", () => {
   });
 });
 
-describe("Release… under the title line of a Worktree", () => {
-  // The line sits at the top of the pane, so a margin of 18px leaves the 18px of air of the mockup.
-  it("sits 18px under the line", () => {
-    expect(declarations(".actions-row.release-row")).toMatch(/margin-top:\s*18px\s*;/);
-  });
-});
-
 describe("the title line of a screen", () => {
   // The line is pinned by the 16px of padding of the pane it bleeds into, so it sticks 16px above where 0 would put it:
   // with 0 it sat 16px under its place in the flow, and the first row under it touched its rule (measured in the window).
   it("sticks at the place it takes in the flow, so that the content starts under its rule", () => {
     expect(declarations(".title-bar")).toMatch(/top:\s*-16px\s*;/);
     expect(declarations(".pane")).toMatch(/padding:\s*16px\s*;/);
-  });
-});
-
-describe("the effects of a sheet", () => {
-  it("are one bulleted list, indented as the mockup indents it", () => {
-    expect(declarations(".bullets")).toMatch(/padding-left:\s*18px\s*;/);
   });
 });
 
@@ -51,16 +38,26 @@ describe("the pid of a Foreign process", () => {
 });
 
 describe("an Orphan row", () => {
-  it("is one line of 3 columns: its glyph, what it is, and what deleting it does", () => {
+  it("is one line of 4 columns: its checkbox, its glyph, what it is, and what deleting it does", () => {
     const row = declarations(".item-orphan");
     expect(row).toMatch(/display:\s*grid\s*;/);
-    expect(row).toMatch(/grid-template-columns:\s*14px minmax\(0, 1fr\) minmax\(0, 1\.5fr\)\s*;/);
+    expect(row).toMatch(/grid-template-columns:\s*14px 14px minmax\(0, 1fr\) minmax\(0, 1\.5fr\)\s*;/);
+    // The label wraps the 4 of them for the click, and leaves them the columns of the row.
+    expect(declarations(".item-orphan > label")).toMatch(/display:\s*contents\s*;/);
+    expect(declarations(".orphan-effect")).toMatch(/text-align:\s*right\s*;/);
+  });
+
+  it("lets the button that names every checked kind wrap rather than leave its line", () => {
+    const button = declarations(".title-bar .button.delete-orphans");
+    expect(button).toMatch(/flex:\s*0 1 auto\s*;/);
+    expect(button).toMatch(/min-width:\s*0\s*;/);
   });
 });
 
 describe("a port pill", () => {
   it("answers the pointer and the keyboard, being a button", () => {
     expect(declarations(".port:hover")).toMatch(/border-color:\s*var\(--faint\)\s*;/);
-    expect(declarations(".port:focus-visible")).toMatch(/outline:\s*2px solid var\(--accent\)\s*;/);
+    // The keyboard is answered by the one ring of the app.
+    expect(declarations(":focus-visible")).toMatch(/outline:\s*2px solid var\(--focus\)\s*;/);
   });
 });

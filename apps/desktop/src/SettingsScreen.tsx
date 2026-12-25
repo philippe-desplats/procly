@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { APP_VERSION } from "./app-version";
+import { FactIcon, type FactIconName } from "./FactIcon";
 import {
   type DetectedApps,
   detectedApps,
@@ -12,6 +14,7 @@ import {
   type Settings,
   setNotifyOnFailure,
 } from "./settings";
+import { TitleBar } from "./TitleBar";
 
 /** The value of the pop-up entry that asks for a name to be typed. */
 const OTHER = "__other__";
@@ -21,9 +24,16 @@ const NONE = "";
 
 /**
  * The Settings screen. Every change applies at once, there is no Save button. The "General", "Notifications" and
- * "Open with" sections live here, the others come with the behaviour they set.
+ * "Open with" sections live here, the others come with the behaviour they set. Under them, the release of the app and
+ * the one of the Daemon, `null` while doctor named none.
  */
-export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
+export function SettingsScreen({
+  focusEditor,
+  daemonVersion,
+}: {
+  focusEditor: boolean;
+  daemonVersion: string | null;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [apps, setApps] = useState<DetectedApps | null>(null);
   const [openAtLogin, setOpenAtLogin] = useState<boolean | null>(null);
@@ -101,114 +111,201 @@ export function SettingsScreen({ focusEditor }: { focusEditor: boolean }) {
 
   return (
     <section aria-label="Settings">
-      <h2 className="title">Settings</h2>
-      {error === null ? null : (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {settings === null || apps === null || openAtLogin === null ? null : (
-        <section aria-labelledby="general">
-          <h3 id="general" className="subtitle">
-            General
-          </h3>
-          <Switch
-            label="Show in Dock while the window is open"
-            checked={settings.show_in_dock}
-            onChange={(show_in_dock) => {
-              apply({ ...settings, show_in_dock });
-            }}
-          />
-          <Switch label="Open at login" checked={openAtLogin} onChange={switchOpenAtLogin} />
-        </section>
-      )}
-      {settings === null ? null : (
-        <section aria-labelledby="notifications">
-          <h3 id="notifications" className="subtitle">
-            Notifications
-          </h3>
-          <Switch
-            label="Notify on failure"
-            checked={settings.notify_on_failure}
-            onChange={switchNotifications}
-          />
-          <p className="caption">
-            A banner tells you when a failure enters Needs you while Procly is in the background. macOS
-            decides whether the banner shows: allow Procly in System Settings &gt; Notifications.
+      <TitleBar title="Settings" under="Changes apply at once." />
+      <div className="settings">
+        {error === null ? null : (
+          <p role="alert" className="error">
+            {error}
           </p>
-          {refused ? (
-            <p role="alert" className="error">
-              Notifications are not allowed for Procly, so Notify on failure stays off. Allow them in System
-              Settings &gt; Notifications, then turn it on again.
-            </p>
-          ) : null}
-          <button type="button" className="button" onClick={showNotificationSettings}>
-            Open notification settings
-          </button>
-        </section>
-      )}
-      {settings === null || apps === null ? null : (
-        <section aria-labelledby="open-with">
-          <h3 id="open-with" className="subtitle">
-            Open with
-          </h3>
-          {apps.editors.length === 0 && apps.terminals.length === 0 ? (
-            <p className="caption">
-              No installed app was detected, so each field takes the name of an app as text. Outside macOS
-              this is not guaranteed.
-            </p>
-          ) : null}
-          <AppField
-            label="Editor"
-            value={settings.editor}
-            detected={apps.editors}
-            allowNone
-            focus={focusEditor}
-            onChange={(editor) => {
-              apply({ ...settings, editor });
-            }}
-          />
-          <AppField
-            label="Terminal"
-            value={settings.terminal}
-            detected={apps.terminals}
-            allowNone={false}
-            focus={false}
-            onChange={(terminal) => {
-              // A terminal cannot be none: a cleared name keeps the one in use.
-              if (terminal !== null) {
-                apply({ ...settings, terminal });
-              }
-            }}
-          />
-        </section>
-      )}
+        )}
+        {settings === null || apps === null || openAtLogin === null ? null : (
+          <section aria-labelledby="general">
+            <h3 id="general" className="settings-heading">
+              General
+            </h3>
+            <div className="settings-group">
+              <SwitchRow
+                icon="dock"
+                label="Show in Dock while the window is open"
+                help="Procly stays in the menu bar when the window is closed."
+                checked={settings.show_in_dock}
+                onChange={(show_in_dock) => {
+                  apply({ ...settings, show_in_dock });
+                }}
+              />
+              <SwitchRow
+                icon="power"
+                label="Open at login"
+                checked={openAtLogin}
+                onChange={switchOpenAtLogin}
+              />
+            </div>
+          </section>
+        )}
+        {settings === null ? null : (
+          <section aria-labelledby="notifications">
+            <h3 id="notifications" className="settings-heading">
+              Notifications
+            </h3>
+            <div className="settings-group">
+              <SwitchRow
+                icon="bell"
+                label="Notify on failure"
+                help="A banner tells you when a failure enters Needs you while Procly is in the background. macOS decides whether the banner shows: allow Procly in System Settings > Notifications."
+                checked={settings.notify_on_failure}
+                onChange={switchNotifications}
+                extra={
+                  <>
+                    {refused ? (
+                      <p role="alert" className="error">
+                        Notifications are not allowed for Procly, so Notify on failure stays off. Allow them
+                        in System Settings &gt; Notifications, then turn it on again.
+                      </p>
+                    ) : null}
+                    <button type="button" className="button" onClick={showNotificationSettings}>
+                      <FactIcon icon="external" />
+                      Open notification settings
+                    </button>
+                  </>
+                }
+              />
+            </div>
+          </section>
+        )}
+        {settings === null || apps === null ? null : (
+          <section aria-labelledby="open-with">
+            <h3 id="open-with" className="settings-heading">
+              Open with
+            </h3>
+            {apps.editors.length === 0 && apps.terminals.length === 0 ? (
+              <p className="settings-note">
+                No installed app was detected, so each field takes the name of an app as text. Outside macOS
+                this is not guaranteed.
+              </p>
+            ) : null}
+            <div className="settings-group">
+              <AppField
+                icon="code"
+                label="Editor"
+                help="Open in Editor ⌘E opens the Worktree with it."
+                value={settings.editor}
+                detected={apps.editors}
+                allowNone
+                focus={focusEditor}
+                onChange={(editor) => {
+                  apply({ ...settings, editor });
+                }}
+              />
+              <AppField
+                icon="terminal"
+                label="Terminal"
+                help="Open in Terminal ⌘T opens a window in the Worktree."
+                value={settings.terminal}
+                detected={apps.terminals}
+                allowNone={false}
+                focus={false}
+                onChange={(terminal) => {
+                  // A terminal cannot be none: a cleared name keeps the one in use.
+                  if (terminal !== null) {
+                    apply({ ...settings, terminal });
+                  }
+                }}
+              />
+            </div>
+          </section>
+        )}
+        <p className="settings-foot">
+          {`Procly ${APP_VERSION}${daemonVersion === null ? "" : ` · Daemon ${daemonVersion}`}`}
+        </p>
+      </div>
     </section>
   );
 }
 
-/** A setting that is on or off, drawn as a checkbox that reads as a switch to a screen reader. */
-function Switch({
+/**
+ * One row of a group: the label of a setting, what it says about itself under it, and its control at the end. The
+ * control is described by the text of the row, which `controlId` ties to it.
+ */
+function Row({
+  icon,
+  controlId,
   label,
+  help,
+  extra,
+  sub = false,
+  children,
+}: {
+  /** What the setting is about, drawn before its words. A row that belongs to the one above has none. */
+  icon?: FactIconName;
+  controlId: string;
+  label: string;
+  help?: string | undefined;
+  /** What follows the text of the row in its column, such as a refusal and the button that helps with it. */
+  extra?: ReactNode;
+  /** A row that belongs to the one above, such as the name of an app that is typed. */
+  sub?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={sub ? "settings-row settings-row-sub" : "settings-row"}>
+      {icon === undefined ? null : (
+        <span className="settings-icon">
+          <FactIcon icon={icon} />
+        </span>
+      )}
+      <div className="settings-text">
+        <label className="settings-label" htmlFor={controlId}>
+          {label}
+        </label>
+        {help === undefined ? null : (
+          <p id={helpId(controlId)} className="settings-help">
+            {help}
+          </p>
+        )}
+      </div>
+      {children}
+      {/* After the control, which Tab then reaches first, and on a line of its own under the text. */}
+      {extra === undefined ? null : <div className="settings-extra">{extra}</div>}
+    </div>
+  );
+}
+
+/** The id of the text under the label of the row whose control is `controlId`. */
+function helpId(controlId: string): string {
+  return `${controlId}-help`;
+}
+
+/** A setting that is on or off, drawn as a checkbox that reads as a switch to a screen reader. */
+function SwitchRow({
+  icon,
+  label,
+  help,
+  extra,
   checked,
   onChange,
 }: {
+  icon: FactIconName;
   label: string;
+  help?: string;
+  extra?: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const id = useId();
   return (
-    <label className="switch">
+    <Row icon={icon} controlId={id} label={label} help={help} extra={extra}>
       <input
+        id={id}
         type="checkbox"
         role="switch"
+        className="switch"
+        aria-describedby={help === undefined ? undefined : helpId(id)}
         checked={checked}
         onChange={(event) => {
           onChange(event.target.checked);
         }}
       />
-      {label}
-    </label>
+    </Row>
   );
 }
 
@@ -217,14 +314,18 @@ function Switch({
  * detected, as on Linux, it is the free text alone.
  */
 function AppField({
+  icon,
   label,
+  help,
   value,
   detected,
   allowNone,
   focus,
   onChange,
 }: {
+  icon: FactIconName;
   label: string;
+  help: string;
   value: string | null;
   detected: string[];
   allowNone: boolean;
@@ -254,16 +355,40 @@ function AppField({
     }
   }
 
+  const id = `${label}-app`;
+  const nameId = `${id}-name`;
+  const nameField = (
+    <input
+      id={detected.length === 0 ? id : nameId}
+      ref={text}
+      type="text"
+      className="control"
+      aria-label={`${label} app name`}
+      aria-describedby={detected.length === 0 ? helpId(id) : undefined}
+      placeholder="App name"
+      spellCheck={false}
+      value={draft}
+      onChange={(event) => {
+        type(event.target.value);
+      }}
+    />
+  );
+
+  if (detected.length === 0) {
+    return (
+      <Row icon={icon} controlId={id} label={label} help={help}>
+        {nameField}
+      </Row>
+    );
+  }
   return (
-    <div className="field">
-      <label className="caption" htmlFor={`${label}-app`}>
-        {label}
-      </label>
-      {detected.length === 0 ? null : (
+    <>
+      <Row icon={icon} controlId={id} label={label} help={help}>
         <select
-          id={`${label}-app`}
+          id={id}
           ref={popup}
           className="control"
+          aria-describedby={helpId(id)}
           value={typed ? OTHER : (value ?? NONE)}
           onChange={(event) => {
             const choice = event.target.value;
@@ -284,22 +409,12 @@ function AppField({
           ))}
           <option value={OTHER}>Other…</option>
         </select>
-      )}
+      </Row>
       {typed ? (
-        <input
-          id={detected.length === 0 ? `${label}-app` : undefined}
-          ref={text}
-          type="text"
-          className="control"
-          aria-label={`${label} app name`}
-          placeholder="App name"
-          spellCheck={false}
-          value={draft}
-          onChange={(event) => {
-            type(event.target.value);
-          }}
-        />
+        <Row controlId={nameId} label={`${label} app name`} sub>
+          {nameField}
+        </Row>
       ) : null}
-    </div>
+    </>
   );
 }

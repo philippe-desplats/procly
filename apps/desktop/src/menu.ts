@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { FailureKey } from "./daemon";
+import { useTauriEvent } from "./doctor";
 import { sameFailure } from "./needs-you";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
+import type { MenuChoice } from "./protocol/MenuChoice";
 import type { MenuContext } from "./protocol/MenuContext";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import type { Selected } from "./selection";
@@ -15,6 +17,29 @@ import { runs } from "./state";
  * `MenuChoice`, the type ts-rs exports from the items of Rust.
  */
 export const MENU_CHOICE = "menu-choice";
+
+/** The event of the window itself that hands a choice of the Actions panel to what carries out those of the menu bar. */
+const PANEL_CHOICE = "procly:panel-choice";
+
+/** Has `choice` carried out as if the menu bar had sent it. */
+export function chooseInWindow(choice: MenuChoice): void {
+  window.dispatchEvent(new CustomEvent(PANEL_CHOICE, { detail: choice }));
+}
+
+/** Calls `handler` with each choice to carry out, whether the menu bar sent it or the Actions panel did. */
+export function useMenuChoice(handler: (choice: MenuChoice) => void): void {
+  useTauriEvent<MenuChoice>(MENU_CHOICE, handler);
+  const chosen = useEffectEvent(handler);
+  useEffect(() => {
+    const listen = (event: Event): void => {
+      chosen((event as CustomEvent<MenuChoice>).detail);
+    };
+    window.addEventListener(PANEL_CHOICE, listen);
+    return () => {
+      window.removeEventListener(PANEL_CHOICE, listen);
+    };
+  }, []);
+}
 
 /** What holds while nothing is selected, which is also what Rust starts from. */
 const NOTHING: MenuContext = {
@@ -28,6 +53,7 @@ const NOTHING: MenuContext = {
   stop_command: null,
   text_selected: false,
   find: false,
+  drawer: false,
 };
 
 /** The port the selection listens on, the first one of a Foreign process that holds several. */
@@ -80,17 +106,19 @@ export function logsCommand(selected: Selected): string | null {
 }
 
 /**
- * What the menu bar may do with what the inspector shows: `selected`, or the Worktree `current` when nothing is picked.
- * Restart and Stop follow the buttons of the inspector, Mark as Seen needs a failure of "Needs you", whose keys are
- * `needsYou`, and the Worktree menu acts on the Worktree the inspector offers to open. `⌘C` copies the main value of
- * the selection unless `textSelected` says text is selected in the window, which the standard Copy copies.
+ * What the menu bar may do with what is on show: `selected`, or the Worktree `current` when nothing is picked.
+ * Restart and Stop follow the buttons of the Output drawer, Mark as Seen needs a failure of "Needs you", whose keys are
+ * `needsYou`, and the Worktree menu acts on the Worktree of the selection. `⌘C` copies the main value of
+ * the selection unless `textSelected` says text is selected in the window, which the standard Copy copies. `drawer`
+ * says whether the screen draws the Output drawer, which Show Output needs.
  */
 export function menuContext(
   selected: Selected | null,
   current: WorktreeStatus | null,
   failure: FailureKey | null,
   needsYou: FailureKey[],
-  textSelected = false,
+  textSelected: boolean,
+  drawer: boolean,
 ): MenuContext {
   if (selected === null) {
     return {
@@ -98,6 +126,7 @@ export function menuContext(
       worktree: current?.path ?? null,
       slug: current?.slug ?? null,
       text_selected: textSelected,
+      drawer,
     };
   }
   return {
@@ -112,6 +141,7 @@ export function menuContext(
     text_selected: textSelected,
     // A Foreign process has no output of Procly's to find in.
     find: selected.kind !== "foreign",
+    drawer,
   };
 }
 

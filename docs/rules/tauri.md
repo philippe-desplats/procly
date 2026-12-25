@@ -23,8 +23,12 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 
 - **NEVER** poll the Daemon from the frontend or from a command, every refresh goes through the one poller task the app spawns at startup.
   - A JavaScript timer in a hidden webview is throttled by WebKit and App Nap, and the menu must stay current with the window closed. Each `Status` spawns 4 processes plus 1 per Repository, so 2 pollers double that cost.
-  - The poller keeps 1 `Status` in flight, waits at least 4 times the last one's duration, ticks every 2 s with the window in front, 10 s visible, 30 s closed, and pauses while the Mac sleeps. Without a Daemon it only calls `connect`, every 5 s visible and 30 s otherwise.
-  - Example: the `refresh` command behind ⌘R sends a message to the poller asking for an immediate tick, it never calls `client.send` itself.
+  - The poller keeps 1 `Status` in flight, waits at least 4 times the last one's duration, a wait it stretches to 60 s at most, ticks every 2 s with the window in front, 10 s visible, 30 s closed, and pauses while the Mac sleeps. Without a Daemon it only calls `connect`, every 5 s visible and 30 s otherwise.
+  - `Status` is the one request the app reads with a deadline, 8 s of silence. A `Status` just sent is read twice, so that a Daemon that is only slow is answered and not told as failing: a silent one fails after 16 s, then at the end of each 8 s read. It fails as `connection` and not as `unreachable`, since the Daemon took the connection and runs: the window shows the banner of an outage, and the tray keeps its rule for a timeout. A request that waits, a restart or a followed Output, has no deadline.
+  - An unanswered `Status` is not asked again at each tick: the app keeps its connection and the next tick waits on it, so that the queue of a frozen Daemon does not fill, which would read as no Daemon. The next tick comes at the interval of the window, 10 s at most. A late answer is an answer, and the 4 times rule counts it since the `Status` was sent.
+  - A Daemon may also serve new requests and never that one, so a tick that finds the `Status` 45 s old or more reads it once more, then sends 1 new `Status` that takes its place, and later ones when 2 min have passed. With the window in front, that is 56 s after the first, then every 128 s. When the queue refuses the new one, the app goes on waiting on the one it holds.
+  - A refresh, ⌘R or Try Again, closes the connection of an unanswered `Status`, so that a new one is sent at once, the read that runs included.
+  - Example: the `refresh` command behind ⌘R calls `Poller::refresh`, which stops that wait and asks the poller for an immediate tick, it never calls `client.send` itself.
 
 - **ALWAYS** reach `doctor` and `daemon stop` by running `procly doctor --json` and `procly daemon stop --json`, never through a socket request.
   - ADR 0009: these are the only 2 verbs the app reaches through the CLI. The checks of the installation must still report a Daemon that does not run, and stopping a Daemon of another protocol version cannot go through a socket it would refuse.
@@ -36,13 +40,13 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 
 - **NEVER** send `Request::Up` from the app, start a Service again only through `Request::Restart`, and only when its `ServiceStatus` says `restartable`.
   - ADR 0014: a Service runs with the environment of the request that started it, and an app opened from the Dock only has the `PATH` of launchd. `Restart` replays the environment the Daemon holds from the last `up`, so the app never gives an environment of its own to start anything.
-  - Without a held environment, a re-attached Service or a Daemon that restarted, the inspector offers the command to copy instead, `(cd <path> && procly restart <service>)`. A Service a Group covers is restarted from the row of its Group.
+  - Without a held environment, a re-attached Service or a Daemon that restarted, the header of the Output drawer offers the command to copy instead, `(cd <path> && procly restart <service>)`. A Service a Group covers is restarted from the tile or the row of its Group.
   - Example: `async fn restart(service: String, cwd: PathBuf, client: State<'_, DaemonClient>) -> Result<Response, ClientError>` sends `Request::Restart { service, cwd }`, and the button is drawn only when `restartable` is true.
 
 - **ALWAYS** send `gc --apply` from the app as `Request::Gc { apply: true, only }`, with `only` listing the Orphans of the dry run the developer confirmed, never as a bare apply.
   - `gc --apply` deletes the Isolated containers that are Orphans and their volumes, from what it finds when it runs, so a bare apply could delete data the sheet never showed. The Daemon deletes only the listed Orphans that still are, and reports the others as not deleted with the reason.
   - ADR 0009: `only` is the one request field the app sends that the CLI does not offer, and `procly gc --apply` keeps deleting every Orphan it finds.
-  - Example: the sheet keeps the `orphans` of the last `Gc { apply: false }`, and its Delete button sends them back unchanged as `only`.
+  - Example: the sheet keeps the `orphans` of the last `Gc { apply: false }` that were checked when it opened, and its delete button sends them back unchanged as `only`.
 
 - **NEVER** let the app guess the `procly` executable, pass the sidecar it embeds explicitly to `connect_or_start` and to every CLI command.
   - Inside a Tauri bundle `current_exe()` is the app, and starting it with `daemon` would launch a second app instead of the Daemon. A `procly` found on the `PATH` may be another release, whose Daemon the app could not talk to.
@@ -89,7 +93,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 
 - **ALWAYS** stream the output of a Service or a Job to the frontend through a `tauri::ipc::Channel`, and keep events for small notifications.
   - Channels are ordered and built for throughput, the event system evaluates JavaScript per message and does not scale to log streams.
-  - Only the item shown in the inspector is followed, through `Logs { follow: true }`. Changing the selection or hiding the window drops the connection, which cancels the follow in the Daemon. A Compose service has no follow and keeps a snapshot with a Refresh.
+  - Only the item the Output drawer holds is followed, through `Logs { follow: true }`, and it stays followed while the drawer is collapsed. Changing the selection or hiding the window drops the connection, which cancels the follow in the Daemon. A Compose service has no follow and keeps a snapshot with a Refresh.
   - Example: `async fn follow(name: String, cwd: PathBuf, on_output: Channel<Response>) -> Result<(), ClientError>`, forwarding the backlog, each `Output` and the final `LogsEnded` unchanged.
 
 - **ALWAYS** import the frontend API from the v2 module paths.
@@ -133,7 +137,7 @@ How the desktop app is written. The official pages are vendored in [`docs/refere
 - **ALWAYS** prove a screen that depends on the window, the sidecar and a real Daemon together with an end-to-end flow in `apps/desktop/e2e/specs/`, run by `make e2e`.
   - ADR 0016: WebdriverIO drives the built app through an embedded WebDriver server. The layer is outside `make check` because it opens a window, so a ticket that needs live proof adds its flow there instead of widening the unit tests.
   - A flow sets its scene with the embedded `procly` against the Daemon the runner isolated in temporary directories, reads and presses the page through `browser.execute`, and never reaches the Daemon of the developer.
-  - Example: `await procly(["up", "--json", "web"], scene.path)`, then `await showingText(OVERVIEW, ["web", `:${scene.port}`])`.
+  - Example: `await procly(["up", "--json", "web"], scene.path)`, then `await showingTile(scene.folder, ["web", String(scene.port)])`.
 
 - **NEVER** enable the `e2e` Cargo feature in a release build, or add its WebDriver server, the bridge plugin or their permissions to a build that ships.
   - The feature runs a WebDriver server on a loopback port that can drive the window. The listener rule above covers the Daemon, this one covers the app, and a release build with the feature fails to compile.

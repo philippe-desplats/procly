@@ -34,7 +34,7 @@ export const OPEN_SETTINGS = "open-settings";
 export const OPEN_FAILURE = "open-failure";
 
 /**
- * What a click opens the window on: a failed Service or Job, selected in the inspector, or the Worktree of a Foreign
+ * What a click opens the window on: a failed Service or Job, selected in the center, or the Worktree of a Foreign
  * process. A Job has no Worktree when it started outside any Repository.
  */
 export type Place =

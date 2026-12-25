@@ -58,7 +58,7 @@ pub(crate) enum NeedsYou {
 }
 
 /// What a click on a line of "Needs you", in the menu or on its banner, opens the window on: the item itself, which the
-/// window selects in the inspector, or the Worktree of a Foreign process, which the inspector does not explain.
+/// window selects, or the Worktree of a Foreign process, which it does not select.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Place {
@@ -418,6 +418,7 @@ mod tests {
             jobs: Vec::new(),
             foreign: Vec::new(),
             containers: Vec::new(),
+            leases: None,
         }
     }
 
@@ -448,6 +449,7 @@ mod tests {
         StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/p/work/acme/web/.git"),
+                pinned_leases: Vec::new(),
                 worktrees,
             }],
             jobs_outside_repositories: Vec::new(),

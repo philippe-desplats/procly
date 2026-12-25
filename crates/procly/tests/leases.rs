@@ -1143,3 +1143,206 @@ fn the_explicit_port_of_a_pinned_branch_is_held_by_a_listener_at_any_address_and
         drop(foreign);
     }
 }
+
+/// A `procly.toml` declaring `web` on the Port names `http` and `debug`, and `api`, which has a Port name of its own.
+fn web_and_api_declaring(http: u16, debug: u16, api: u16) -> String {
+    format!(
+        "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {http}, debug = {debug} }}\nhealth = {{ port = \"http\" }}\n\n\
+         [services.api]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {api} }}\n",
+        server = test_server().display()
+    )
+}
+
+/// The Worktree `worktree` as `procly status --json` run in it reports it.
+fn status_of(procly: &Procly, worktree: &Path) -> serde_json::Value {
+    let output = procly.procly_in(worktree, &["status", "--json"]);
+    assert_success(&output);
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the status is JSON");
+    document["repositories"][0]["worktrees"]
+        .as_array()
+        .expect("the status lists Worktrees")
+        .iter()
+        .find(|status| status["path"].as_str() == worktree.to_str())
+        .unwrap_or_else(|| panic!("no Worktree {} in {document}", worktree.display()))
+        .clone()
+}
+
+/// The Lease of the Port name `port_name` of the Service `service` on `port`, as the status lists it.
+fn lease(service: &str, port_name: &str, port: u16) -> serde_json::Value {
+    serde_json::json!({ "service": service, "port_name": port_name, "port": port })
+}
+
+#[test]
+fn the_status_lists_every_lease_of_a_worktree_a_service_that_never_ran_included() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let (http, debug) = (free_port(), free_port());
+    write(&main, "procly.toml", &web_and_api_declaring(http, debug, free_port()));
+    assert_success(&procly.procly_in(&main, &["env", "web"]));
+
+    let status = status_of(&procly, &main);
+
+    // `api` was never asked anything, so it holds no Lease.
+    assert_eq!(
+        status["leases"],
+        serde_json::json!([lease("web", "debug", debug), lease("web", "http", http)]),
+        "{status}"
+    );
+    let web = status["services"]
+        .as_array()
+        .expect("the status lists Services")
+        .iter()
+        .find(|service| service["service"] == "web")
+        .expect("web is declared");
+    assert_eq!(web["port"], serde_json::Value::Null, "{status}");
+}
+
+#[test]
+fn the_status_keeps_the_leases_of_a_service_that_was_stopped() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let (http, debug) = (free_port(), free_port());
+    write(&main, "procly.toml", &web_and_api_declaring(http, debug, free_port()));
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    assert_success(&procly.procly_in(&main, &["down", "web"]));
+
+    let status = status_of(&procly, &main);
+
+    assert_eq!(
+        status["leases"],
+        serde_json::json!([lease("web", "debug", debug), lease("web", "http", http)]),
+        "{status}"
+    );
+}
+
+#[test]
+fn the_status_lists_only_the_leases_each_worktree_holds() {
+    let procly = Procly::new();
+    let (start, _) = procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let other = common::git_worktree_add(&main, "app-other");
+    let http = free_port();
+    write(&main, "procly.toml", &web_declaring(http));
+    write(&other, "procly.toml", &web_declaring(http));
+    assert_success(&procly.procly_in(&main, &["env", "web"]));
+    let empty = status_of(&procly, &other);
+
+    // A Worktree without a Lease says it holds none, which tells it from a Daemon that reports no Lease at all.
+    assert_eq!(empty["leases"], serde_json::json!([]), "{empty}");
+
+    let in_other = env_port(&procly.procly_in(&other, &["env", "web"]));
+
+    assert!(in_other >= start, "{in_other} is a port of the Range");
+    let (main_status, other_status) = (status_of(&procly, &main), status_of(&procly, &other));
+    assert_eq!(
+        main_status["leases"],
+        serde_json::json!([lease("web", "http", http)]),
+        "{main_status}"
+    );
+    assert_eq!(
+        other_status["leases"],
+        serde_json::json!([lease("web", "http", in_other)]),
+        "{other_status}"
+    );
+
+    assert_success(&procly.procly_in(&other, &["worktree", "release"]));
+    let released = status_of(&procly, &other);
+
+    assert_eq!(released["leases"], serde_json::json!([]), "{released}");
+}
+
+#[test]
+fn the_status_lists_the_lease_of_a_pinned_branch_in_the_worktree_on_that_branch_of_that_repository() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let repository = |name: &str| {
+        let parent = procly.scratch().join(format!("{name}-parent"));
+        std::fs::create_dir(&parent).expect("create the parent of the repository");
+        let main = git_repository(&parent, name);
+        let config = format!("{}[pinned.develop]\n", web_declaring(free_port()));
+        let develop = worktree_on(&main, &format!("{name}-develop"), "develop", true);
+        write(&develop, "procly.toml", &config);
+        let port = env_port(&procly.procly_in(&develop, &["env", "web"]));
+        (main, develop, config, port)
+    };
+    let (main, develop, config, port) = repository("app");
+    let (_, other_develop, _, other_port) = repository("other");
+
+    let status = status_of(&procly, &develop);
+    let other_status = status_of(&procly, &other_develop);
+
+    assert_eq!(
+        status["leases"],
+        serde_json::json!([lease("web", "http", port)]),
+        "{status}"
+    );
+    assert_eq!(
+        other_status["leases"],
+        serde_json::json!([lease("web", "http", other_port)]),
+        "{other_status}"
+    );
+
+    // A Worktree on another branch holds nothing of `develop`, nor does the Main worktree, even once it is on it.
+    let elsewhere = common::git_worktree_add(&main, "app-elsewhere");
+    let elsewhere_status = status_of(&procly, &elsewhere);
+    assert_eq!(elsewhere_status["leases"], serde_json::json!([]), "{elsewhere_status}");
+    git(&main, &["worktree", "remove", "--force", &develop.to_string_lossy()]);
+    git(&main, &["checkout", "--quiet", "develop"]);
+    write(&main, "procly.toml", &config);
+    let main_status = status_of(&procly, &main);
+    assert_eq!(main_status["leases"], serde_json::json!([]), "{main_status}");
+}
+
+/// The first Repository of the status read in `worktree`.
+fn repository_of(procly: &Procly, worktree: &Path) -> serde_json::Value {
+    let output = procly.procly_in(worktree, &["status", "--json"]);
+    assert_success(&output);
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("the status is JSON");
+    document["repositories"][0].clone()
+}
+
+#[test]
+fn a_repository_lists_the_leases_of_its_own_pinned_branches_and_no_other_lease() {
+    let procly = Procly::new();
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let config = format!("{}[pinned.develop]\n", web_declaring(free_port()));
+    write(&main, "procly.toml", &config);
+    assert_success(&procly.procly_in(&main, &["env", "web"]));
+    // A Repository without a Lease of a Pinned branch leaves the key out.
+    let before = repository_of(&procly, &main);
+    assert_eq!(before.get("pinned_leases"), None, "{before}");
+
+    let develop = worktree_on(&main, "app-develop", "develop", true);
+    write(&develop, "procly.toml", &config);
+    let port = env_port(&procly.procly_in(&develop, &["env", "web"]));
+    let parent = procly.scratch().join("other-parent");
+    std::fs::create_dir(&parent).expect("create the parent of the repository");
+    let other = git_repository(&parent, "other");
+
+    // Listed while a Worktree has the branch checked out too, and only in the Repository that pins it.
+    let pinned = repository_of(&procly, &main);
+    assert_eq!(
+        pinned["pinned_leases"],
+        serde_json::json!([lease("web", "http", port)]),
+        "{pinned}"
+    );
+    let elsewhere = repository_of(&procly, &other);
+    assert_eq!(elsewhere.get("pinned_leases"), None, "{elsewhere}");
+}
+
+#[test]
+fn the_status_answers_without_the_leases_when_their_document_cannot_be_read() {
+    let procly = Procly::new();
+    let main = git_repository(procly.scratch(), "app");
+    write(&main, "procly.toml", &web_declaring(free_port()));
+    std::fs::write(procly.state_dir().join("leases.json"), "{\"version\": 2, \"leases\": [")
+        .expect("write a broken document");
+
+    let status = status_of(&procly, &main);
+
+    assert_eq!(status.get("leases"), None, "{status}");
+    assert_eq!(status["services"][0]["service"], "web", "{status}");
+}

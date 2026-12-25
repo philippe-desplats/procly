@@ -51,7 +51,7 @@ export function failuresOf(needsYou: NeedsYou[], seen: FailureKey[]): FailureKey
   return [...needsYou.flatMap((line) => failureKey(line) ?? []), ...seen];
 }
 
-/** The failures of the answer on screen, which the window provides to the rows and the inspector that draw an end. */
+/** The failures of the answer on screen, which the window provides to the rows, the tiles and the drawer that draw an end. */
 export const FailuresContext = createContext<FailureKey[]>([]);
 
 /** Whether the item `key` names ended in a failure, as Rust said it. */
@@ -66,6 +66,9 @@ export interface Reason {
   tone: Tone;
   glyph: Glyph;
 }
+
+/** The reason of a Worktree: its first line of "Needs you", and how many more lines it has. */
+export type WorktreeReason = Reason & { more: number };
 
 /** What one line of "Needs you" says about itself: the item, then how it ended. */
 function reasonOfLine(line: NeedsYou): Reason {
@@ -97,8 +100,8 @@ function reasonOfLine(line: NeedsYou): Reason {
  * way. A Job outside every Repository sits in no Worktree. A failure marked as Seen has left the list, so it says
  * nothing here either.
  */
-export function reasonOf(needsYou: NeedsYou[], path: string): Reason | null {
+export function reasonOf(needsYou: NeedsYou[], path: string): WorktreeReason | null {
   const here = needsYou.filter((line) => line.worktree === path);
   const first = here.find((line) => failureKey(line) !== null) ?? here[0];
-  return first === undefined ? null : reasonOfLine(first);
+  return first === undefined ? null : { ...reasonOfLine(first), more: here.length - 1 };
 }

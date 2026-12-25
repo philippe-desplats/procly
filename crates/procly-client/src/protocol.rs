@@ -868,6 +868,11 @@ pub struct StatusReport {
 pub struct RepositoryStatus {
     pub git_common_dir: PathBuf,
     pub worktrees: Vec<WorktreeStatus>,
+    /// Every Lease bound to a Pinned branch of the Repository, whether a Worktree has that branch checked out or not,
+    /// so that its port is known once no Worktree does. Left out when empty, so that the status of a Repository without
+    /// any reads as it did before the key, when the Leases cannot be read, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_leases: Vec<LeaseHeld>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -892,6 +897,11 @@ pub struct WorktreeStatus {
     /// without any reads as it did before Isolated containers were reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerStatus>,
+    /// Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
+    /// outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and
+    /// left out, from a Daemon older than the key and when the Leases cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leases: Option<Vec<LeaseHeld>>,
 }
 
 /// An Isolated container Procly started or adopted for a Worktree, which runs.
@@ -1367,6 +1377,11 @@ pub struct DaemonChecks {
     pub procly_version: String,
     /// The checks only the Daemon can answer.
     pub checks: Vec<Check>,
+    /// What the prompt of a coding agent gives under the `leased_ports` check in place of its fix, which may stop what
+    /// Procly did not start, one line each. Empty when that check names no command for an agent, and from a Daemon
+    /// that sends none, whose fix the prompt leaves out all the same.
+    #[serde(default)]
+    pub leased_ports_prompt: Vec<String>,
 }
 
 #[cfg(test)]
@@ -1704,18 +1719,60 @@ mod tests {
             jobs: Vec::new(),
             foreign: Vec::new(),
             containers: Vec::new(),
+            leases: None,
         }
     }
 
     fn status_line(worktree: WorktreeStatus) -> String {
+        pinned_status_line(worktree, Vec::new())
+    }
+
+    fn pinned_status_line(worktree: WorktreeStatus, pinned_leases: Vec<LeaseHeld>) -> String {
         encode(Response::Status(StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
                 worktrees: vec![worktree],
+                pinned_leases,
             }],
             jobs_outside_repositories: Vec::new(),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_leases_of_the_pinned_branches_are_additive_in_both_directions() {
+        /// The status of a Repository as a client older than the key reads it.
+        #[derive(Deserialize)]
+        struct RepositoryStatusBefore {
+            git_common_dir: PathBuf,
+        }
+        let pinned = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "http".to_owned(),
+            port: 24001,
+        }];
+
+        let line = pinned_status_line(worktree_status(None, true), pinned.clone());
+
+        assert!(
+            line.contains(r#""pinned_leases":[{"service":"web","port_name":"http","port":24001}]"#),
+            "{line}"
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let before: RepositoryStatusBefore = serde_json::from_value(envelope["repositories"][0].clone()).unwrap();
+        assert_eq!(before.git_common_dir, PathBuf::from("/src/app/.git"));
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.repositories[0].pinned_leases, pinned);
+
+        // A Daemon older than the key sends none, which a Repository without a Pinned branch Lease reads as too.
+        let older = status_line(worktree_status(None, true));
+        assert!(!older.contains("pinned_leases"), "{older}");
+        let Ok(Response::Status(report)) = decode::<Response>(&older) else {
+            panic!("the line decodes to a status report: {older}");
+        };
+        assert_eq!(report.repositories[0].pinned_leases, Vec::new());
     }
 
     #[test]
@@ -1742,6 +1799,59 @@ mod tests {
         let status = &report.repositories[0].worktrees[0];
         assert_eq!(status.branch, None);
         assert!(!status.listed);
+    }
+
+    #[test]
+    fn the_leases_of_a_worktree_round_trip_and_read_in_the_shape_of_before() {
+        /// [`WorktreeStatus`] as protocol 27 declared it until the Leases were added.
+        #[derive(Debug, Deserialize)]
+        struct WorktreeStatusBefore {
+            #[serde(flatten)]
+            worktree: Worktree,
+            listed: bool,
+            services: Vec<ServiceStatus>,
+        }
+        let held = vec![LeaseHeld {
+            service: "web".to_owned(),
+            port_name: "debug".to_owned(),
+            port: 24001,
+        }];
+        let mut status = worktree_status(None, true);
+        status.leases = Some(held.clone());
+
+        let line = status_line(status);
+
+        assert!(
+            line.contains(r#""leases":[{"service":"web","port_name":"debug","port":24001}]"#),
+            "{line}"
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let before: WorktreeStatusBefore =
+            serde_json::from_value(envelope["repositories"][0]["worktrees"][0].clone()).unwrap();
+        assert_eq!(before.worktree.path, PathBuf::from("/src/app"));
+        assert!(before.listed);
+        assert_eq!(before.services[0].port, Some(24000));
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.repositories[0].worktrees[0].leases, Some(held));
+    }
+
+    #[test]
+    fn a_status_without_leases_tells_an_older_daemon_from_a_worktree_holding_none() {
+        let older = status_line(worktree_status(None, true));
+        let mut holding_none = worktree_status(None, true);
+        holding_none.leases = Some(Vec::new());
+        let holding_none = status_line(holding_none);
+
+        assert!(!older.contains("leases"), "{older}");
+        assert!(holding_none.contains(r#""leases":[]"#), "{holding_none}");
+        for (line, expected) in [(older, None), (holding_none, Some(Vec::new()))] {
+            let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+                panic!("the line decodes to a status report: {line}");
+            };
+            assert_eq!(report.repositories[0].worktrees[0].leases, expected);
+        }
     }
 
     #[test]

@@ -314,6 +314,7 @@ mod tests {
         let report = StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
+                pinned_leases: Vec::new(),
                 worktrees: vec![
                     WorktreeStatus {
                         worktree: Worktree {
@@ -349,6 +350,7 @@ mod tests {
                             },
                         ],
                         containers: vec![],
+                        leases: None,
                     },
                     WorktreeStatus {
                         worktree: Worktree {
@@ -367,6 +369,7 @@ mod tests {
                             compose: "redis".to_owned(),
                             port: Some(24_001),
                         }],
+                        leases: None,
                     },
                 ],
             }],
@@ -413,6 +416,7 @@ mod tests {
         let report = StatusReport {
             repositories: vec![RepositoryStatus {
                 git_common_dir: PathBuf::from("/src/app/.git"),
+                pinned_leases: Vec::new(),
                 worktrees: vec![WorktreeStatus {
                     worktree: Worktree {
                         path: PathBuf::from("/src/app-gone"),
@@ -425,6 +429,7 @@ mod tests {
                     jobs: vec![],
                     foreign: vec![],
                     containers: vec![],
+                    leases: None,
                 }],
             }],
             jobs_outside_repositories: vec![],

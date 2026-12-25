@@ -33,6 +33,13 @@ const CONFIGURATION: &str = "configuration";
 const COMPOSE_FILE: &str = "compose_file";
 /// The directories the look for a compose file outside the root never enters.
 const SKIPPED_DIRECTORIES: [&str; 3] = ["node_modules", "target", "vendor"];
+/// What the prompt of a coding agent gives under the `daemon` check of a Daemon to restart, in place of its fix: the
+/// restart stops what every agent and the developer run, which no single agent may decide.
+const RESTART_PROMPT: [&str; 2] = [
+    "Restarting the Daemon stops every Service and Job of every Repository, those of other agents and of the developer \
+     included, so this is the developer's call.",
+    "Report this problem to the developer and change nothing.",
+];
 
 /// Every check, in the order they are listed.
 #[derive(Debug)]
@@ -40,6 +47,12 @@ pub(crate) struct Report {
     pub(crate) checks: Vec<Check>,
     /// The version of procly the running Daemon runs, `None` when no Daemon answered the checks.
     pub(crate) daemon_version: Option<String>,
+    /// What the prompt of a coding agent gives under the `leased_ports` check in place of its fix, as the Daemon wrote
+    /// it, one line each.
+    pub(crate) leased_ports_prompt: Vec<String>,
+    /// What the prompt of a coding agent gives under the `daemon` check in place of its fix, one line each. Empty when
+    /// an agent may run that fix.
+    pub(crate) daemon_prompt: Vec<String>,
 }
 
 impl Report {
@@ -65,11 +78,15 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
     let placement = place(cwd);
     let worktree = placement.worktree.as_deref();
     let answer = client::send_if_running(state, &Request::Doctor);
-    let daemon_version = match &answer {
-        Ok(Response::Doctor(DaemonChecks { procly_version, .. })) => Some(procly_version.clone()),
-        _ => None,
+    let (daemon_version, leased_ports_prompt) = match &answer {
+        Ok(Response::Doctor(DaemonChecks {
+            procly_version,
+            leased_ports_prompt,
+            ..
+        })) => (Some(procly_version.clone()), leased_ports_prompt.clone()),
+        _ => (None, Vec::new()),
     };
-    let (daemon_check, daemon_checks) = daemon_checks(state, answer);
+    let (daemon_check, daemon_checks, daemon_prompt) = daemon_checks(state, answer);
     let needs_shell = |check: Check, tool: &str| if shell_env { check } else { unless_failed(check, tool) };
     let mut checks = vec![
         needs_shell(docker_compose(), "docker compose"),
@@ -86,7 +103,12 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
         daemon::doctor::worktrunk_hooks(state, worktree, &placement.unplaced),
     ];
     checks.extend(daemon_checks);
-    Report { checks, daemon_version }
+    Report {
+        checks,
+        daemon_version,
+        leased_ports_prompt,
+        daemon_prompt,
+    }
 }
 
 /// `check`, or a skipped one when it failed for want of `tool` in an environment that is not the one of a shell, where
@@ -124,8 +146,9 @@ fn place(cwd: &Path) -> Placement {
     }
 }
 
-/// The check of the Daemon, then the checks it answered, or the same ones skipped when it did not.
-fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Check, Vec<Check>) {
+/// The check of the Daemon, then the checks it answered, or the same ones skipped when it did not, then what the prompt
+/// of a coding agent gives under the first one in place of its fix, nothing when an agent may run that fix.
+fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Check, Vec<Check>, Vec<String>) {
     let skipped = |why: &str| {
         daemon::doctor::DAEMON_CHECKS
             .iter()
@@ -133,16 +156,19 @@ fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Ch
             .collect()
     };
     let restart = Some("procly daemon stop".to_owned());
+    let restart_prompt = || RESTART_PROMPT.map(str::to_owned).to_vec();
     match answer {
         Ok(Response::Doctor(DaemonChecks {
             procly_version: version,
             checks,
+            ..
         })) => {
             let own = env!("CARGO_PKG_VERSION");
             if version == own {
                 (
                     Check::passed(DAEMON, format!("the Daemon answers and runs procly {version}")),
                     checks,
+                    Vec::new(),
                 )
             } else {
                 (
@@ -152,6 +178,7 @@ fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Ch
                         restart,
                     ),
                     checks,
+                    restart_prompt(),
                 )
             }
         }
@@ -166,14 +193,17 @@ fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Ch
                 restart,
             ),
             skipped("the Daemon speaks another protocol version"),
+            restart_prompt(),
         ),
         Ok(Response::Error { message, .. }) => (
             Check::failed(DAEMON, format!("the Daemon failed: {message}"), None),
             skipped("the Daemon failed"),
+            Vec::new(),
         ),
         Ok(other) => (
             Check::failed(DAEMON, format!("unexpected answer from the Daemon: {other:?}"), None),
             skipped("the Daemon gave an unexpected answer"),
+            Vec::new(),
         ),
         // Doctor never starts a Daemon, which would reconcile what the last one left. Any other command does.
         Err(ClientError::Unreachable { path, .. }) => (
@@ -186,6 +216,7 @@ fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Ch
                 Some("procly status".to_owned()),
             ),
             skipped("no Daemon runs"),
+            Vec::new(),
         ),
         Err(error) => {
             let fix = matches!(error, ClientError::Connection { .. } | ClientError::NoResponse)
@@ -193,6 +224,7 @@ fn daemon_checks(state: &StateDir, answer: Result<Response, ClientError>) -> (Ch
             (
                 Check::failed(DAEMON, format!("{:#}", anyhow::Error::from(error)), fix),
                 skipped("the Daemon did not answer"),
+                Vec::new(),
             )
         }
     }
@@ -556,8 +588,10 @@ pub(crate) fn text(report: &Report) -> String {
     text
 }
 
-/// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes or diagnoses it.
-/// `None` when no check failed, since there is then nothing to fix and no agent is started.
+/// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes or diagnoses it. The
+/// `leased_ports` check gets what the Daemon wrote for an agent instead of its fix, which may stop a process Procly did
+/// not start. The `daemon` check of a Daemon to restart gets [`RESTART_PROMPT`] instead of its fix, which stops what
+/// every agent runs. `None` when no check failed, since there is then nothing to fix and no agent is started.
 pub(crate) fn prompt(report: &Report) -> Option<String> {
     let failed: Vec<&Check> = report
         .checks
@@ -570,9 +604,9 @@ pub(crate) fn prompt(report: &Report) -> Option<String> {
     let mut prompt = format!(
         "`procly doctor` checked this machine and found {} {} listed below. Fix them in the order listed. For each \
          problem, run the commands under it, one after the other, then say what you did. A command may only diagnose \
-         its problem instead of fixing it: then explain what it found. Run no other command and change nothing else. \
-         Do not start a Procly Daemon yourself. A problem with no command is one no command fixes: explain what is \
-         wrong and what you would do, and change nothing.\n",
+         its problem instead of fixing it: then explain what it found. Run no other command and change nothing else, \
+         unless the lines under a problem ask you to. Do not start a Procly Daemon yourself. A problem with no command \
+         is one no command fixes: explain what is wrong and what you would do, and change nothing.\n",
         failed.len(),
         if failed.len() == 1 { "problem" } else { "problems" }
     );
@@ -588,16 +622,18 @@ pub(crate) fn prompt(report: &Report) -> Option<String> {
         for line in lines {
             let _ = writeln!(prompt, "   {line}");
         }
-        match &check.fix {
-            Some(fix) => {
-                let _ = writeln!(prompt, "   Commands:");
-                for line in fix.lines() {
-                    let _ = writeln!(prompt, "   - {line}");
-                }
-            }
-            None => {
-                let _ = writeln!(prompt, "   No command fixes it.");
-            }
+        let steps = if check.name == daemon::doctor::LEASED_PORTS {
+            report.leased_ports_prompt.clone()
+        } else if check.name == DAEMON && !report.daemon_prompt.is_empty() {
+            report.daemon_prompt.clone()
+        } else {
+            daemon::doctor::command_lines(check.fix.iter().flat_map(|fix| fix.lines()))
+        };
+        if steps.is_empty() {
+            let _ = writeln!(prompt, "   No command fixes it.");
+        }
+        for step in steps {
+            let _ = writeln!(prompt, "   {step}");
         }
     }
     Some(prompt)
@@ -621,6 +657,8 @@ mod tests {
         let report = |statuses: &[CheckStatus]| Report {
             checks: statuses.iter().map(|&status| check(status, "m", None)).collect(),
             daemon_version: None,
+            leased_ports_prompt: Vec::new(),
+            daemon_prompt: Vec::new(),
         };
         assert!(!report(&[CheckStatus::Passed, CheckStatus::Skipped, CheckStatus::Warning]).failed());
         assert!(report(&[CheckStatus::Passed, CheckStatus::Failed]).failed());
@@ -635,6 +673,8 @@ mod tests {
                 check(CheckStatus::Warning, "missing", Some("install it")),
             ],
             daemon_version: None,
+            leased_ports_prompt: Vec::new(),
+            daemon_prompt: Vec::new(),
         };
         assert_eq!(
             text(&report),
@@ -648,12 +688,14 @@ mod tests {
     fn the_prompt_lists_each_failed_check_with_its_commands_and_leaves_out_the_others() {
         let report = Report {
             checks: vec![
-                check(CheckStatus::Passed, "all good", None),
-                check(CheckStatus::Warning, "missing", Some("install it")),
-                check(CheckStatus::Failed, "one\ntwo", Some("kill 1\nkill 2")),
-                check(CheckStatus::Failed, "no way out", None),
+                Check::passed("guard", "all good"),
+                Check::warning("guard", "missing", Some("install it".to_owned())),
+                Check::failed("guard", "one\ntwo", Some("first\nsecond".to_owned())),
+                Check::failed("guard", "no way out", None),
             ],
             daemon_version: None,
+            leased_ports_prompt: Vec::new(),
+            daemon_prompt: Vec::new(),
         };
         let prompt = prompt(&report).expect("two checks failed");
         assert!(prompt.contains("found 2 problems"), "{prompt}");
@@ -665,14 +707,30 @@ mod tests {
             "{prompt}"
         );
         assert!(
-            prompt.contains("1. leased_ports: one\n   two\n   Commands:\n   - kill 1\n   - kill 2\n"),
+            prompt.contains("1. guard: one\n   two\n   Commands:\n   - first\n   - second\n"),
             "{prompt}"
         );
         assert!(
-            prompt.contains("2. leased_ports: no way out\n   No command fixes it.\n"),
+            prompt.contains("2. guard: no way out\n   No command fixes it.\n"),
             "{prompt}"
         );
         assert!(!prompt.contains("install it"), "{prompt}");
+    }
+
+    /// A Daemon older than this command sends no lines for the agent, and its fix may stop a process by its pid.
+    #[test]
+    fn the_prompt_never_takes_the_commands_of_the_leased_ports_check_from_its_fix() {
+        let report = Report {
+            checks: vec![check(CheckStatus::Failed, "held", Some("kill 1"))],
+            daemon_version: Some("0.0.1".to_owned()),
+            leased_ports_prompt: Vec::new(),
+            daemon_prompt: Vec::new(),
+        };
+        let prompt = prompt(&report).expect("a check failed");
+        assert!(
+            prompt.ends_with("\n1. leased_ports: held\n   No command fixes it.\n"),
+            "{prompt}"
+        );
     }
 
     #[test]
@@ -684,6 +742,8 @@ mod tests {
                 check(CheckStatus::Warning, "missing", Some("install it")),
             ],
             daemon_version: None,
+            leased_ports_prompt: Vec::new(),
+            daemon_prompt: Vec::new(),
         };
         assert_eq!(prompt(&report), None);
     }

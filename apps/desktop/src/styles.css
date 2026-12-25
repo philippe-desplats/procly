@@ -1,57 +1,82 @@
-/* The Ink palette of the spec. Colour only carries state, light and dark follow the system. */
+/* The palette of the redesign (ADR 0017): cool neutrals, the lime of the brand as the accent of the app. Colour carries
+   state first, light and dark follow the system. The contrast of the tokens is held by palette.test.ts. */
 :root {
-  --bg: #e4e7ea;
-  --side: #f3f4f6;
-  --panel: #ffffff;
-  --raise: #eef0f2;
-  --line: #dfe2e6;
+  --bg: #f6f7f8;
+  --side: #ebecee;
+  --panel: #f6f7f8;
+  --tile: #ffffff;
+  --drawer: #ffffff;
+  --bar: #edeef0;
+  --raise: #e7e8ea;
+  --line: #e3e4e5;
   --text: #14161a;
-  --muted: #50575f;
-  --faint: #646b74;
-  --ok: #5c6b2f;
-  --warn: #8f5a00;
-  --fail: #b42318;
-  --ended: #6f767e;
+  --muted: #484d55;
+  --faint: #5f656e;
+  --ok: #137a43;
+  --warn: #7f5200;
+  --fail: #b0201c;
+  --ended: #686e77;
   --fail-cut: #ffffff;
-  --accent: #007aff;
-  --selected: color-mix(in srgb, var(--accent) 14%, transparent);
+
   --brand-lime: #d7f23c;
   --brand-lime-deep: #a8bf22;
   --brand-ink: #14161a;
+
+  /* A selected row: a lime tint and a bar in the marker, ink here since lime does not hold its contrast on white. */
+  --selected: color-mix(in srgb, var(--brand-lime) 14%, transparent);
+  --side-selected: #fbfbfc;
+  --marker: var(--brand-ink);
+  /* The keyboard focus: a lime ring, edged in ink here so that it holds 3:1. */
+  --focus: var(--brand-lime-deep);
+  --focus-edge: #7a7b7e;
+  --default-button: #ffffff;
+  --switch-on: var(--brand-lime-deep);
+  --switch-edge: #7a7b7e;
 
   --size-small: 11px;
   --size-body: 13px;
   --size-title: 17px;
 
   color-scheme: light dark;
+  /* Native controls take this colour in place of the accent of the system. */
+  accent-color: var(--marker);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #101215;
-    --side: #1b1e23;
-    --panel: #17191d;
-    --raise: #23272d;
-    --line: #2a2f36;
+    --bg: #1b1d20;
+    --side: #151719;
+    --panel: #1b1d20;
+    --tile: #212327;
+    --drawer: #131417;
+    --bar: #16181b;
+    --raise: #2c2e31;
+    --line: #2a2c2f;
     --text: #e8eaed;
-    --muted: #a2a9b2;
-    --faint: #858d97;
-    --ok: #8fa05f;
-    --warn: #f0b042;
-    --fail: #ff6b6b;
-    --ended: #7b828b;
-    /* White on this red is 2.78:1, under the 3:1 of a graphical object, so the cross takes the colour of the pane. */
-    --fail-cut: #17191d;
-    --accent: #0a84ff;
-    --selected: color-mix(in srgb, var(--accent) 22%, transparent);
+    --muted: #a9aeb6;
+    --faint: #959ba4;
+    --ok: #5fd38d;
+    --warn: #f2b544;
+    --fail: #ff7a72;
+    --ended: #80868f;
+    /* White on this red is under the 3:1 of a graphical object, so the cross takes the colour of the pane. */
+    --fail-cut: #1b1d20;
+    --selected: color-mix(in srgb, var(--brand-lime) 6%, transparent);
+    --side-selected: #27282a;
+    --marker: var(--brand-lime);
+    --focus: var(--brand-lime);
+    --focus-edge: var(--brand-lime);
+    --default-button: #323436;
+    --switch-on: var(--brand-lime);
+    --switch-edge: #757779;
   }
 }
 
-/* The system accent where WebKit provides it, the fallbacks above elsewhere. */
-@supports (color: -apple-system-control-accent) {
-  :root {
-    --accent: -apple-system-control-accent;
-  }
+/* The ring of the keyboard focus, the same on everything that takes it. A selection never draws it. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-edge);
 }
 
 * {
@@ -78,8 +103,236 @@ body {
 
 .window {
   display: grid;
-  grid-template-columns: 236px minmax(380px, 1fr) minmax(320px, 400px);
+  grid-template-rows: minmax(0, 1fr) 36px;
+  grid-template-columns: 236px minmax(0, 1fr);
   height: 100%;
+}
+
+/* The bar across the bottom of the window: the Daemon under the sidebar, what Enter does under the screen. */
+.action-bar {
+  display: flex;
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+  color: var(--muted);
+  font-size: var(--size-small);
+}
+
+.action-bar-daemon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  width: 236px;
+  padding: 0 16px;
+  border-right: 1px solid var(--line);
+}
+
+.action-bar-daemon .glyph {
+  color: var(--ok);
+}
+
+.action-bar-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px 0 14px;
+  white-space: nowrap;
+}
+
+/* What Enter does, at the end of the bar: the name of what it acts on gives way, its button never does. */
+.action-bar-primary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 2 tracks that grow together, each up to its text: a long command never takes the room of its Worktree. */
+.action-bar-target {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
+  min-width: 0;
+  color: var(--faint);
+}
+
+.action-bar-target > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.action-bar-target > span + span {
+  direction: rtl;
+}
+
+/* Both classes, to weigh more than the rules of a button and of its keys, which come later. */
+.button.action-bar-run {
+  flex: none;
+  padding: 1px 8px;
+  border-color: transparent;
+  font-weight: 500;
+}
+
+.button.action-bar-run kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--brand-lime);
+  color: var(--brand-ink);
+}
+
+.button.action-bar-actions {
+  flex: none;
+  padding: 1px 8px;
+  border-color: transparent;
+}
+
+.button.action-bar-actions kbd {
+  margin-left: 8px;
+}
+
+/* The Actions panel, over the window at its bottom right, above the bar and under a sheet. */
+.actions-panel {
+  position: fixed;
+  right: 8px;
+  bottom: 42px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: min(384px, calc(100% - 16px));
+  max-height: min(480px, calc(100% - 100px));
+  padding: 6px 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tile);
+  box-shadow: 0 16px 40px -12px rgb(0 0 0 / 45%);
+}
+
+.actions-list {
+  min-height: 0;
+  overflow: auto;
+}
+
+.actions-section {
+  overflow: hidden;
+  margin: 0;
+  padding: 8px 8px 4px;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-entry {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+/* The highlighted entry takes the bar of a selection: the focus stays in the field. */
+.actions-entry[aria-selected="true"] {
+  background: var(--raise);
+}
+
+.actions-entry[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
+}
+
+.actions-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The letters that answer what was typed. */
+.actions-label b {
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-color: var(--marker);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.actions-entry.destructive .actions-label {
+  color: var(--fail);
+}
+
+.actions-sub {
+  overflow: hidden;
+  max-width: 40%;
+  color: var(--faint);
+  font-size: var(--size-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions-panel kbd {
+  color: var(--faint);
+  font: inherit;
+  font-size: var(--size-small);
+  white-space: nowrap;
+}
+
+.actions-panel kbd.actions-enter {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--brand-lime);
+  color: var(--brand-ink);
+}
+
+.actions-none {
+  margin: 0;
+  padding: 18px 10px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.actions-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 6px -6px 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.actions-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+/* The screen, and the Output drawer docked under it: the center gives the drawer its height and scrolls in the rest. */
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
 .pane {
@@ -92,29 +345,437 @@ body {
   background: var(--side);
   border-right: 1px solid var(--line);
   /* The drag strip starts at the top edge of the window, under the traffic lights. The sidebar keeps 8px at its sides as
-     the mockup does, a row adds its own 8px, so the Daemon line has the 204px it needs to hold on one row. */
+     the mockup does, a row adds its own 8px. */
   padding: 0 8px 8px;
+  /* Only the box of the entries scrolls, between the drag strip and the footer. */
+  overflow: hidden;
 }
 
 /* The overlay title bar leaves the top of the sidebar to the traffic lights. The strip clears them and moves the window. */
 .drag-strip {
-  position: sticky;
-  top: 0;
+  /* Above the rows under it, which are positioned to hold the bar of their selection. */
+  position: relative;
+  z-index: 1;
   flex: none;
   height: 52px;
-  margin: 0 -8px 4px;
+  margin: 0 -8px;
   background: var(--side);
 }
 
-.center {
-  background: var(--panel);
+/* The entries, the only part of the sidebar that scrolls: an entry that takes the focus is then never under the drag
+   strip. The padding leaves the ring of the focus inside the box, which clips what overflows it. */
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  scroll-padding-block: 4px;
 }
 
-.inspector {
+.center {
+  flex: 1 1 0;
+  min-height: 0;
+  /* A tile the arrow keys scroll to stays clear of the title bar that sticks over the top. A title line sets its own
+     height here, see `useClearance`, and this holds the one of a single line without one. */
+  scroll-padding-top: 60px;
+  background: var(--panel);
+  /* The room of the scrollbar is kept while there is none, so the title line is not laid out anew when a filter
+     leaves nothing to scroll. */
+  scrollbar-gutter: stable;
+  /* Holds the text placed out of the flow for a screen reader, which would otherwise make the page scroll. */
+  position: relative;
+}
+
+/* The output of the item picked, docked under the center. Collapsed, only its bar is left. Open, Drawer.tsx sizes it. */
+.drawer {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  height: 38px;
+  border-top: 1px solid var(--line);
+  background: var(--drawer);
+}
+
+/* The top edge, wider than the line it moves so that the pointer finds it. */
+.drawer-handle {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 7px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.drawer-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 37px;
+  padding: 0 8px 0 14px;
+}
+
+/* A tool of the bar, an icon alone so that the tabs keep the room. */
+.tool {
+  display: grid;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+.tool svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tool:hover,
+.tool[aria-pressed="true"],
+.tool[aria-expanded="true"],
+.tool[data-on="true"] {
+  background: var(--raise);
+  color: var(--text);
+}
+
+/* The tabs of the Output, in the room the tools leave. Its width is not that of its content: the tabs that fit are
+   counted from it, and the rest go into the +N menu. */
+.drawer-tabs {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 2px;
+  align-self: stretch;
+  min-width: 0;
+  font-size: var(--size-small);
+}
+
+.drawer-none {
+  color: var(--muted);
+}
+
+/* The margin and the padding give the focus ring of the tabs at both ends the room the clipping would take. */
+.drawer-tablist {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 -3px;
+  padding: 0 3px;
+  overflow: hidden;
+}
+
+.drawer-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 136px;
+  max-width: 240px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.drawer-tab:hover,
+.drawer-tab:has([aria-selected="true"]) {
+  background: var(--raise);
+}
+
+.drawer-tab button,
+.drawer-more button {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.drawer-tab .drawer-tab-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 2px 0 9px;
+  color: var(--muted);
+  text-align: left;
+}
+
+.drawer-tab .drawer-tab-main[aria-selected="true"] {
+  color: var(--text);
+}
+
+/* A label too long for its tab loses the start of where it runs before the end that tells it apart from those of the
+   same name. The name is not shrunk with them: the fraction of a pixel it would lose would cut it with an ellipsis. */
+.drawer-tab-label {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.drawer-tab-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-tab-name {
+  flex: none;
+  max-width: 100%;
+}
+
+.drawer-tab-name.drawer-tab-twin {
+  max-width: 50%;
+}
+
+.drawer-tab-name.drawer-tab-long {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.drawer-tab-dot {
+  flex: none;
+}
+
+.drawer-tab-head {
+  flex: 0 1000000 auto;
+  min-width: 1.2em;
+}
+
+.drawer-tab-tail {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Beside a long name, where it runs keeps its words up to under half the label, and never goes below a few of them:
+   the name is what gives way. */
+.drawer-tab-long ~ .drawer-tab-head {
+  flex: none;
+  min-width: 6ch;
+  max-width: 45%;
+}
+
+.drawer-tab-where {
+  color: var(--faint);
+}
+
+/* The preview tab, which the next pick replaces. */
+.drawer-tab-preview .drawer-tab-label {
+  font-style: italic;
+}
+
+/* The pin or the cross of a tab shows on the tab on show, under the pointer and with the focus. */
+.drawer-tab .drawer-tab-control {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  padding: 4px;
+  border-radius: 5px;
+  color: var(--faint);
+  opacity: 0;
+}
+
+.drawer-tab:hover .drawer-tab-control,
+.drawer-tab .drawer-tab-main[aria-selected="true"] + .drawer-tab-control,
+.drawer-tab .drawer-tab-control:focus-visible {
+  opacity: 1;
+}
+
+.drawer-tab-control svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.drawer-more {
+  position: relative;
+  flex: none;
+}
+
+.drawer-more .drawer-more-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 34px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.drawer-more .drawer-more-button:hover,
+.drawer-more .drawer-more-button[aria-expanded="true"] {
+  background: var(--raise);
+  color: var(--text);
+}
+
+/* Upward, over the screen: under the bar there may be nothing but the edge of the window. */
+.drawer-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 3;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border-left: 1px solid var(--line);
+  min-width: 220px;
+  max-width: 360px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+}
+
+.drawer-menu button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text);
+  text-align: left;
+}
+
+.drawer-menu button:hover,
+.drawer-menu button:focus-visible {
+  background: var(--raise);
+}
+
+/* The tools of the content, which sit among those of the drawer. */
+.drawer-slot {
+  display: contents;
+}
+
+.drawer-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.drawer-tools .caption {
+  margin: 0 4px 0 0;
+  white-space: nowrap;
+}
+
+/* The header takes what it needs and the output the rest. When the drawer is too low for both, the header gives its
+   height and scrolls. The body never does, so that the end of the output stays in view. */
+.drawer-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+}
+
+.drawer-body[hidden] {
+  display: none;
+}
+
+/* What the item is on the left, what can be done with it on the right, and its facts under both. It is kept low, since
+   the output takes what it leaves. */
+.drawer-head {
+  display: grid;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  grid-template-areas:
+    "about actions"
+    "facts facts";
+  gap: 2px 16px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.3;
+}
+
+.drawer-head p {
+  margin: 0;
+}
+
+.drawer-head .facts {
+  grid-area: facts;
+  gap: 1px 12px;
+}
+
+.drawer-head .port {
+  padding: 0 6px;
+}
+
+.drawer-head .button {
+  padding: 1px 8px;
+}
+
+.drawer-actions {
+  grid-area: actions;
+}
+
+/* What the item is, what happened to it, then what to do next, on one line when they fit. */
+.drawer-about {
+  display: flex;
+  flex-wrap: wrap;
+  grid-area: about;
+  align-content: center;
+  align-items: baseline;
+  gap: 1px 14px;
+  min-width: 0;
+}
+
+/* The name is given its whole width before where the item runs takes any. */
+.drawer-title {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+
+.drawer-title .state {
+  align-self: center;
+  min-width: 0;
+}
+
+.drawer-title .title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--size-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-title .caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .title {
@@ -146,6 +807,7 @@ body {
 }
 
 .row {
+  position: relative;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -172,9 +834,22 @@ body {
   white-space: nowrap;
 }
 
-/* The open entry takes the tint of the picked rows and keeps every colour it has, so a glyph is read by its shape and its tone. */
+/* The open entry takes a tint and the bar of a selection, and keeps every colour it has, so a glyph is read by its shape
+   and its tone. */
 .row[aria-current="true"] {
-  background: var(--selected);
+  background: var(--side-selected);
+}
+
+.row[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 16px;
+  margin-top: -8px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
 }
 
 /* A caption is the faintest text of the sidebar, and on the tint it would fall under 4.5:1, so it takes the muted colour. */
@@ -198,12 +873,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* A Worktree of the sidebar: its label on the first line, and why it needs the developer under it, when it does. */
+/* A Worktree of the sidebar: its folder and the states of its items, its branch under them, and why it needs the
+   developer under that, when it does. */
 .row-worktree {
   flex-direction: column;
   align-items: stretch;
@@ -211,19 +882,123 @@ body {
   gap: 1px;
 }
 
-/* The label, then what is said of it beside it ("Main worktree", Removed), not pushed to the far end of the row. */
 .row-line {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
 }
 
-/* The legend of a Worktree keeps its words whole: the label gives way to it, never the other way round. */
+/* The name takes the room, so that the glyphs end at the right edge of the row. */
+.row-line .row-name {
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+
+.row-glyphs {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+.row-glyphs > span {
+  display: inline-flex;
+}
+
+.row-glyphs .glyph {
+  width: 10px;
+  height: 10px;
+}
+
+/* The count per state is longer than the glyphs it stands for: where it does not fit beside the name, it takes the
+   line under it, and wraps there, rather than cutting the name or a state. */
+.row-line:has(.row-summary) {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.row-summary {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  color: var(--faint);
+}
+
+.row-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The legend of a Worktree keeps its words whole: the branch gives way to it, never the other way round. */
 .row-legend {
   flex: none;
   white-space: nowrap;
+}
+
+.row-branch + .row-legend::before {
+  content: "· ";
+}
+
+/* The fold of the Removed Worktrees of a Repository, with a chevron that turns when it opens. */
+.row-fold {
+  align-items: center;
+  justify-content: flex-start;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 500;
+}
+
+.row-fold::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.row-fold[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.badges {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+/* A count, of the Doctor entry or of a section, tinted and written in the colour of what it counts. */
+.badge {
+  flex: none;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: var(--size-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.badge-fail {
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  color: var(--fail);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
 }
 
 .row-reason {
@@ -238,6 +1013,11 @@ body {
 .row-reason .glyph {
   width: 10px;
   height: 10px;
+}
+
+/* How many more lines of Needs you the Worktree has, which the cut of the reason never takes. */
+.row-reason-more {
+  flex: none;
 }
 
 /* One line, cut at its end with an ellipsis: a long reason is never wrapped. */
@@ -456,26 +1236,31 @@ body {
   }
 }
 
+/* The facts of an item on one line, which wraps between 2 facts and never between a label and its value. */
 .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
   margin: 0;
+  font-size: var(--size-small);
 }
 
-.facts dd {
+.fact {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fact dt {
+  flex: none;
+  color: var(--faint);
+}
+
+.fact dd {
+  min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-}
-
-/* A short list of facts as a grid of a label and its value, as the inspector of a Foreign process draws it. */
-.facts-grid {
-  display: grid;
-  grid-template-columns: 76px 1fr;
-  gap: 6px 10px;
-  align-items: center;
-  margin: 12px 0;
-}
-
-.facts-grid dt {
-  color: var(--muted);
 }
 
 /* A value that keeps to one line and gives way with an ellipsis, its whole text being the tooltip. */
@@ -484,13 +1269,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* The title block of an inspector, set apart from the facts under it by a line. */
-.inspector-head {
-  margin: 0 -16px 12px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--line);
 }
 
 /* A port as a chip, a button that copies it. */
@@ -508,18 +1286,8 @@ body {
   border-color: var(--faint);
 }
 
-.port:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .port + .port {
   margin-left: 6px;
-}
-
-/* The line under the title of an inspector that names where the item is, close to the title. */
-.foreign-where {
-  margin: -8px 0 12px;
 }
 
 .toolbar {
@@ -614,29 +1382,739 @@ body {
   flex: none;
 }
 
+/* It names every kind it deletes, which can be longer than the column, so it wraps its words. */
+.title-bar .button.delete-orphans {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The keys a button answers to, after its words. */
+.button kbd {
+  margin-left: 8px;
+  color: var(--faint);
+  font: inherit;
+  font-size: var(--size-small);
+  white-space: nowrap;
+}
+
 .title-bar .caption {
   flex: none;
   margin: 0;
   white-space: nowrap;
 }
 
-/* The Services of the Overview, under the section Needs you pins on top. */
-.services {
-  margin-top: 4px;
+/* The title bar of the Overview counts what the answer holds after its title. The title keeps the width of its words in
+   the first column, the counts take what is left in the second, and are the ones cut. */
+.overview-bar .title-line {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content);
+}
+
+.overview-summary {
+  overflow: hidden;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The filter of the screen, on its title line before the controls. */
+.filter-field {
+  position: relative;
+  display: flex;
+}
+
+/* A title line with a filter breaks on the least widths: its title block asks for its title whole and its facts with the
+   path cut, the filter and the controls for the field at its floor beside them. What is left of the line goes to the
+   title block first, up to the width of its content, then to the filter, whose field gives way first. */
+.title-bar.filterable .title-block {
+  flex: 1000 1 auto;
+  width: min-content;
+  min-width: 0;
+  max-width: max-content;
+}
+
+.title-bar.filterable .title-block + .title-actions,
+.title-bar.filterable .title-block + .title-end {
+  margin-left: auto;
+}
+
+/* The facts stay on their line: the slug gives way, and the path down to the folder it ends with, whose width the
+   header says. */
+.title-bar.filterable .worktree-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(var(--path-floor, 40px), max-content) minmax(40px, max-content);
+  width: auto;
+  min-width: 0;
+}
+
+/* The filter and the controls, which go down to a line of their own together. */
+.title-bar .title-end {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: min-content;
+  max-width: 420px;
+}
+
+.title-end .title-controls {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.title-end .filter-field {
+  flex: 1 1 140px;
+  width: 140px;
+  min-width: 140px;
+  max-width: 220px;
+}
+
+.filter-field input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--tile);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--size-small);
+}
+
+.filter-field input::placeholder {
+  color: var(--faint);
+}
+
+/* Room for the button that clears, while there is one. */
+.filter-field:has(.filter-clear) input {
+  padding-right: 28px;
+}
+
+.filter-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  cursor: default;
+}
+
+/* How many items the filter keeps, above the groups. */
+.filter-count {
+  margin: 12px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What stands for the lists when the filter keeps nothing, with the button that clears it. */
+.no-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.no-match p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+/* "Needs you", pinned on top: a list of one line per item in a card, its count beside its title. */
+.needs-you .list {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.needs-title {
+  margin: 0;
+  font-size: inherit;
+}
+
+.needs-count {
+  padding: 0 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  color: var(--fail);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  color: var(--muted);
+}
+
+.needs-empty .state-glyph {
+  color: var(--ok);
+}
+
+/* What separates the Seen failures from the lines that are counted. */
+.needs-divider {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: var(--size-small);
+  font-weight: 600;
+}
+
+/* A line: its item on the left, which picks it, and what fixes it on the right. A refusal takes a row of its own. */
+.item.needs-line,
+.item.needs-line:has(> .item-select) {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0;
+  padding: 4px 8px 4px 14px;
+  border-radius: 0;
+}
+
+.needs-line:last-child {
+  border-bottom: 0;
+}
+
+.needs-line .item-select {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* A long command gives way before the Worktree does, as in the bar of the drawer. It shrinks so much faster that the
+   Worktree loses no pixel to it, which would draw an ellipsis, and only gives way once the command cannot. */
+.needs-line .item-main {
+  flex: 0 10000 auto;
+}
+
+.needs-line .item-main .item-name {
+  font-weight: 600;
+}
+
+.needs-line .item-where {
+  flex: 0 1 auto;
+}
+
+.needs-line .item-ports {
+  min-width: 0;
+}
+
+.needs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.needs-actions .button {
+  flex: none;
+  padding: 2px 8px;
+  font-size: var(--size-small);
+}
+
+.needs-actions .error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--size-small);
+}
+
+/* A Seen line is set apart in the muted greys, which keep 4.5:1, never faded. */
+.needs-line[data-seen="true"] .item-name,
+.needs-line[data-seen="true"] .item-ports,
+.needs-line[data-seen="true"] .item-end > * {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.needs-line[data-seen="true"] .item-where {
+  color: var(--faint);
+  opacity: 1;
+}
+
+/* The tiles, a group for each Worktree: its folder, its branch and what it holds, then its items in a grid. */
+.tile-group {
+  margin-top: 16px;
+}
+
+.tile-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.tile-group-name {
+  flex: none;
+  margin: 0;
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.tile-group-branch {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-group-counts {
+  flex: none;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+  gap: 8px;
+}
+
+/* A tile, which its button fills. Its port pills are buttons of their own: 1 is laid over the end of its first line,
+   several sit under the button. */
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.tile[data-failed="true"] {
+  background:
+    linear-gradient(
+      color-mix(in srgb, var(--fail) 6%, transparent),
+      color-mix(in srgb, var(--fail) 6%, transparent)
+    ),
+    var(--tile);
+}
+
+/* A selection tints the tile and draws its bar, the keyboard focus its ring: 2 states, 2 looks. */
+.tile[data-selected="true"] {
+  background: linear-gradient(var(--selected), var(--selected)), var(--tile);
+}
+
+.tile[data-failed="true"][data-selected="true"] {
+  background:
+    linear-gradient(var(--selected), var(--selected)),
+    linear-gradient(
+      color-mix(in srgb, var(--fail) 6%, transparent),
+      color-mix(in srgb, var(--fail) 6%, transparent)
+    ),
+    var(--tile);
+}
+
+.tile[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
+}
+
+.tile-select {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 9px 11px 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.tile-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  /* The room of the port pills. */
+  padding-right: calc(var(--ports, 0) * 54px);
+}
+
+.tile-name,
+.tile-kind,
+.tile-meta,
+.tile-fact {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-name {
+  min-width: 0;
+  font-weight: 600;
+}
+
+.tile-ports {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+}
+
+/* Several pills, under the facts. The button keeps their room and they are laid over it, so that it is the whole tile:
+   a press between 2 pills picks it, and its focus ring goes round them. */
+.tile-ports-row {
+  top: auto;
+  right: 0;
+  bottom: 0px;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 11px 8px 12px;
+  pointer-events: none;
+}
+
+.tile-ports-row .port {
+  pointer-events: auto;
+}
+
+.tile-ports-space {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  visibility: hidden;
+}
+
+/* The box of a pill, its port written by the stylesheet so that it is no text of the button. */
+.port-space {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  /* A button keeps the line height of its face, which a span would take from the tile. */
+  line-height: normal;
+}
+
+.port-space::before {
+  content: attr(data-port);
+}
+
+.tile-ports-row .port + .port {
+  margin-left: 0;
+}
+
+.tile-kind {
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.tile-kind .word {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tile-kind .word.tone-ok {
+  color: var(--ok);
+}
+
+.tile-kind .word.tone-warn {
+  color: var(--warn);
+}
+
+.tile-kind .word.tone-fail {
+  color: var(--fail);
+}
+
+.tile-facts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-meta {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.tile-fact {
+  flex: none;
+  max-width: 60%;
+  color: var(--faint);
+}
+
+/* On the tint of a failure the faint grey falls under 4.5:1, so it takes the muted one. */
+.tile[data-failed="true"] .tile-kind,
+.tile[data-failed="true"] .tile-fact {
+  color: var(--muted);
+}
+
+/* A Seen failure keeps its shape and its glyph, its name and its word turn muted grey. */
+.tile[data-seen="true"] .tile-name,
+.tile[data-seen="true"] .tile-kind .word {
+  color: var(--muted);
+}
+
+/* The title line of a Worktree: its folder in the face of a path, and under it its branch, path and slug. They add
+   nothing to the width the title asks for, so a long path never pushes the actions to a line of their own. */
+.worktree-bar .title {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* Room to read a path in: rather than squeeze it, the line sends what follows the title down. */
+.worktree-bar .title-block {
+  min-width: min(100%, 360px);
+}
+
+.worktree-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: 0;
+  min-width: 100%;
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.worktree-fact {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.worktree-fact dd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+}
+
+.worktree-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A path is cut from its start: its line runs from the right, so the ellipsis falls on the left. */
+.worktree-path .worktree-value {
+  direction: rtl;
+  text-align: left;
+}
+
+.fact-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--faint);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+}
+
+/* A section of a screen: its heading, what it says about what it holds, and an action at the end of the line. */
+.section {
+  margin-top: 20px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 22px;
+  margin-bottom: 8px;
+}
+
+.section-title {
+  flex: none;
+  margin: 0;
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.section-meta {
+  min-width: 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.section-action {
+  flex: none;
+  margin-left: auto;
+}
+
+.link-button {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--size-small);
+  cursor: default;
+}
+
+.link-button:hover {
+  color: var(--text);
+}
+
+/* The checks of a Worktree sit in one box, under their heading. */
+.worktree-checks .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.worktree-checks .checks > .item:last-child {
+  border-bottom: 0;
+}
+
+/* A Worktree where nothing runs, in one box where its tiles would be. */
+.worktree-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 28px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+  text-align: center;
+}
+
+.worktree-empty .glyph {
+  width: 16px;
+  height: 16px;
+  color: var(--ended);
+}
+
+.worktree-empty .title,
+.worktree-empty p {
+  margin: 0;
+}
+
+.worktree-empty p {
+  max-width: 52ch;
+}
+
+.foot-note {
+  margin: 20px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The folder in front of the directory of a group of Jobs outside any Repository. */
+.tile-group-head .fact-icon {
+  align-self: center;
+}
+
+/* What the developer just did, under the title bar, over the middle of the center, above the overlay of a sheet. */
+.toast-region {
+  position: fixed;
+  top: 60px;
+  left: calc(236px + (100% - 236px) / 2);
+  z-index: 11;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--tile);
+  box-shadow: 0 8px 24px -10px rgb(0 0 0 / 35%);
+  white-space: nowrap;
+}
+
+.toast .fact-icon {
+  margin-right: 8px;
+  color: var(--ok);
+  vertical-align: -2px;
+}
+
+/* What was asked and is not done is told as a warning, its triangle in the place of the check. */
+.toast-warning {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--tile));
+}
+
+.toast .glyph {
+  margin-right: 8px;
+  color: var(--warn);
+  vertical-align: -1px;
+}
+
+/* While a sheet is open, the toast goes to the foot of the window, centered as the sheet is: under the title bar it
+   would lie on the title of the sheet. The sheet leaves 32 px below it in the smallest window. */
+:root:has(.overlay) .toast-region {
+  top: auto;
+  bottom: 0;
+  left: 50%;
 }
 
 /* The Overview of a Daemon that knows no Service sits a little below the title line, as the mockup draws it. */
-.state-column.overview-empty {
-  margin-top: 50px;
+/* The empty Overview sits in the middle of what the pane leaves under the title line. */
+.center > section:has(> .overview-empty) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
 }
 
-/* What the inspector says while nothing is picked, in the middle of the pane. */
+.state-column.overview-empty {
+  margin-block: auto;
+}
+
+/* What the drawer says when it has no output, in the middle of its body. */
 .hint {
   display: flex;
+  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  min-height: 100%;
   margin: 0;
+  padding: 8px 14px;
   color: var(--faint);
   text-align: center;
 }
@@ -649,11 +2127,6 @@ body {
   color: var(--text);
   font: inherit;
   cursor: default;
-}
-
-.button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .subtitle {
@@ -672,11 +2145,6 @@ body {
   border-radius: 4px;
   color: var(--muted);
   font-size: var(--size-small);
-}
-
-/* Settings replaces the inspector, so the window has 2 panes. */
-.window-settings {
-  grid-template-columns: 236px minmax(0, 1fr);
 }
 
 /* Settings stays at the bottom of the sidebar, whatever the list above it holds. */
@@ -704,74 +2172,174 @@ body {
   white-space: nowrap;
 }
 
-/* The Daemon answers: a quiet dot and when the last Status was read. */
-.daemon-line {
-  display: flex;
-  /* The glyph stays beside the first line when the time wraps under the words. */
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  margin: 0;
-  /* 8px at the start, none at the end: the line needs 214px (glyph, gap, words, time) and has 220px in the 236px sidebar,
-     which 8px at each end left 204px for. Its time is the part that must show, so it may reach the end of the row. */
-  padding: 6px 0 2px 8px;
-  color: var(--muted);
+/* Settings: each section is a card of rows, in the style of the settings of the system. */
+.settings {
+  max-width: 620px;
+}
+
+.settings-heading {
+  margin: 18px 0 7px 12px;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 600;
+}
+
+.settings-note {
+  margin: 0 12px 7px;
+  color: var(--faint);
   font-size: var(--size-small);
 }
 
-.daemon-line .glyph {
-  /* Centered on the first line: 16px of line (11px at 1.45) and a 12px glyph leave 2px. */
-  margin-top: 2px;
-  color: var(--ok);
+.settings-group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
 }
 
-/* The line shows whole whatever the font. It needs 214px of the 220px the 236px sidebar gives it in the system font of
-   macOS, and the font of another platform is wider (WebKitGTK overflowed by 10px), so it has no budget to hold on one row
-   for every font. The time wraps under the words when it does not fit beside them, in a font 15 percent wider it is
-   the 2nd line, and in the system font of macOS nothing wraps and the look is the same. The words are cut with an
-   ellipsis only when they alone do not fit, which takes a font about 40 percent wider. */
-.daemon-line-text {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 0.3em;
-  min-width: 0;
-}
-
-.daemon-line-words {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.daemon-line-time {
-  flex: none;
-  white-space: nowrap;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-width: 320px;
-  margin: 0 0 12px;
-}
-
-.field .caption {
-  margin: 0;
-}
-
-/* A setting that is on or off: the box, then its words on one line. */
-.switch {
+.settings-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 8px;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 10px 8px 12px;
 }
 
-.switch input {
-  accent-color: var(--accent);
+/* A row that holds a button under its text is tall: the button takes a line of its own, and the control stays beside the
+   label. */
+.settings-row:has(.button) {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 0;
+}
+
+.settings-extra {
+  flex-basis: 100%;
+}
+
+.settings-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--raise);
+  color: var(--muted);
+}
+
+.settings-icon .fact-icon {
+  width: 14px;
+  height: 14px;
+  color: currentColor;
+}
+
+.settings-foot {
+  margin: 18px 12px 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The line between 2 rows starts where their words do, after the icon. */
+.settings-row + .settings-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 48px;
+  height: 1px;
+  background: var(--line);
+}
+
+/* The name of an app that is typed sits under the field it belongs to. */
+.settings-row-sub {
+  padding-left: 48px;
+}
+
+.settings-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-label {
+  display: block;
+  font-weight: 500;
+}
+
+.settings-help {
+  margin: 2px 0 0;
+  color: var(--faint);
+  font-size: var(--size-small);
+  text-wrap: pretty;
+}
+
+.settings-extra .error {
+  margin: 6px 0 0;
+}
+
+.settings-extra .button {
+  margin-top: 8px;
+}
+
+.settings-row .control {
+  flex: none;
+  width: 180px;
+}
+
+/* A setting that is on or off, a checkbox drawn as a track with a knob. The lime of a switch on does not hold 3:1 on a
+   light tile, so both the track and the knob keep an edge that does. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--switch-edge);
+  border-radius: 10px;
+  background: var(--raise);
+  transition:
+    background-color 160ms ease,
+    scale 120ms ease;
+}
+
+/* The click lands around the track too, and the switch gives way under it. */
+.switch::after {
+  content: "";
+  position: absolute;
+  inset: -10px -8px;
+}
+
+.switch:active {
+  scale: 0.96;
+}
+
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 0 1px var(--switch-edge);
+  transition: translate 160ms ease;
+}
+
+.switch:checked {
+  background: var(--switch-on);
+}
+
+.switch:checked::before {
+  translate: 14px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch,
+  .switch::before {
+    transition: none;
+  }
 }
 
 .control {
@@ -781,24 +2349,6 @@ body {
   background: var(--panel);
   color: var(--text);
   font: inherit;
-}
-
-.control:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* The actions on a Worktree stand in a column under its facts. */
-.worktree-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 16px;
-}
-
-.worktree-actions .error {
-  margin: 4px 0 0;
 }
 
 /* "Start the Daemon" is the one action drawn in the brand lime. */
@@ -812,11 +2362,22 @@ body {
   opacity: 0.5;
 }
 
+/* A button that stops or deletes what does not come back: red words and a red outline, never a red fill. */
+.button.danger {
+  border-color: color-mix(in srgb, var(--fail) 55%, transparent);
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.button.danger .glyph {
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
 /* The default button of a sheet is the one Enter presses, and it is never a destructive one. */
 .button.default {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
+  border-color: var(--faint);
+  background: var(--default-button);
 }
 
 /* A command and its Copy button, on the side background so that it sits back from the text around it. */
@@ -877,23 +2438,17 @@ body {
   color: var(--text);
 }
 
-.copybox-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* A check: its glyph in a narrow column, then the message as the main line and the name of the check as a caption. */
-.item.check,
-.item.check-fold {
+/* A check: its glyph in a narrow column, then the message with the status and name of the check under it, where to look
+   at their end and the fix below them. */
+.item.check {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px 10px;
   padding: 12px 0;
 }
 
-.worktree-checks .item.check,
-.worktree-checks .item.check-fold {
+.worktree-checks .item.check {
   padding: 8px 0;
 }
 
@@ -917,18 +2472,40 @@ body {
   overflow-wrap: anywhere;
 }
 
+.check-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: var(--size-small);
+}
+
+.check-word {
+  font-weight: 600;
+}
+
+.check-word.tone-warn {
+  color: var(--warn);
+}
+
+.check-word.tone-fail {
+  color: var(--fail);
+}
+
 .check-name {
   color: var(--faint);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: var(--size-small);
 }
 
+.check-action {
+  grid-column: 3;
+  grid-row: 1;
+}
+
 .check-fixes {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px;
+  grid-column: 2 / -1;
   margin-top: 4px;
 }
 
@@ -938,17 +2515,156 @@ body {
   gap: 4px;
 }
 
-/* The line the passed checks fold into: the Show button follows its text, quiet as a caption. */
-.item.check-fold {
+/* A check with nothing to act on: its message and its name on one line, the message cut when it is long. */
+.item.check-quiet {
   align-items: center;
+  padding: 8px 0;
+}
+
+/* It wraps rather than be cut: the end of a skipped check's message says what to do. */
+.check-quiet .check-message {
+  min-width: 0;
   color: var(--muted);
 }
 
-.check-fold-line {
+.checks-none {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.checks-none p {
+  margin: 0;
+}
+
+/* The checks of the Doctor screen and of the Daemon not running one, in a card. */
+.state-screen .checks,
+.doctor .checks {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.fix-label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.agent-head .subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A button that opens with its icon. */
+.button .fact-icon {
+  margin-right: 6px;
+  color: currentColor;
+  vertical-align: -2px;
+}
+
+.fold-toggle[aria-expanded="true"] .fact-icon {
+  transform: rotate(180deg);
+}
+
+/* The line the passed checks fold into, a button from one edge to the other. */
+.item.check-fold {
+  display: block;
+  padding: 0;
+}
+
+.fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.fold-text {
+  flex: 1;
+}
+
+.fold-word {
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+.fold-toggle:hover,
+.fold-toggle:hover .fold-word {
+  color: var(--text);
+}
+
+/* What doctor found, in one line before the checks. */
+.doctor-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.doctor-summary-text {
+  font-weight: 600;
+}
+
+.doctor-summary-count {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: var(--size-small);
+}
+
+/* The prompt for the developer's own agent: a title line with its Copy button, then the whole text in its box. */
+.agent {
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-head .subtitle {
+  margin: 0;
+}
+
+.agent .caption {
+  margin: 4px 0 10px;
+}
+
+.agent-prompt {
+  max-height: 148px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--side);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* The foot of the Doctor screen: where the checks that are not here can be found. */
@@ -956,25 +2672,6 @@ body {
   margin: 14px 0 0;
   color: var(--faint);
   font-size: var(--size-small);
-}
-
-.fold-toggle {
-  padding: 0 2px;
-  border: 0;
-  background: transparent;
-  color: var(--faint);
-  font: inherit;
-  font-size: var(--size-small);
-  cursor: default;
-}
-
-.fold-toggle:hover {
-  color: var(--text);
-}
-
-.fold-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* Text for a screen reader that the eye does not see, where the glyph beside it carries the meaning. */
@@ -986,10 +2683,6 @@ body {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-.prompt {
-  margin-top: 16px;
 }
 
 .banner {
@@ -1034,35 +2727,261 @@ body {
   margin-top: 16px;
 }
 
-.actions-row {
+/* The release sheet and the sheet that deletes Orphans keep their buttons under a body that scrolls, so a long content
+   never pushes them out of the window. While it can be confirmed the release sheet has one height, so that Cancel stays
+   where it is when the dry run answers. */
+.overlay-centered {
+  align-items: center;
+  padding: 32px;
+}
+
+.sheet-release {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  width: min(512px, calc(100% - 32px));
+  max-height: calc(100vh - 64px);
+  padding: 0;
+}
+
+.sheet-tall {
+  height: min(640px, calc(100vh - 64px));
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 16px 4px;
+  overflow-y: auto;
+}
+
+/* Above the buttons and out of the scroll, so that the reason a release failed is seen at once. */
+.sheet-release > .sheet-error {
+  flex: none;
+  max-height: 96px;
+  margin: 0;
+  padding: 8px 16px 0;
+  overflow-y: auto;
+}
+
+.sheet-release > .actions {
+  flex: none;
+  margin: 0;
+  padding: 12px 16px 16px;
+}
+
+/* A Worktree named by its whole path makes a title of one long word. */
+.sheet .title {
+  overflow-wrap: anywhere;
+}
+
+/* A caution and what a sheet loses, each boxed above what it does, with its glyph beside the words. */
+.sheet .warning,
+.sheet .callout {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 10px;
   margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 25%, transparent);
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
-/* Release… under the title line of a Worktree: 18px of air under the line, as the mockup leaves it. */
-.actions-row.release-row {
-  margin-top: 18px;
+.sheet .callout {
+  background: color-mix(in srgb, var(--fail) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fail) 30%, transparent);
 }
 
-/* An Orphan on one line, as the mockup draws it: its glyph, what it is, and what deleting it does at the end. The 2nd
-   column is the narrower, so that a long path in the effect wraps under itself and never pushes the name out. */
+.sheet .warning .glyph {
+  color: var(--warn);
+}
+
+.sheet .callout .glyph {
+  color: var(--fail);
+}
+
+/* What a release does, one group per row: its name, then its lines. */
+.plan {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--side);
+}
+
+.plan-group {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 14px;
+  padding: 9px 12px;
+}
+
+.plan-group + .plan-group {
+  border-top: 1px solid var(--line);
+}
+
+.plan-key {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+.plan-lines {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.plan-lines li > span {
+  display: block;
+}
+
+.plan-lines li.plan-ended,
+.plan-lines li.plan-running {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--muted);
+}
+
+.plan-lines li.plan-running {
+  color: inherit;
+}
+
+.plan-soft,
+.plan-none {
+  color: var(--muted);
+}
+
+.plan-none {
+  font-style: italic;
+}
+
+/* The placeholder of a line the dry run has not answered yet. */
+.skel {
+  display: block;
+  height: 9px;
+  margin: 4px 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+/* It pulses toward more contrast: at no point is a row fainter than at rest, where it is just in sight. */
+@keyframes skeleton-pulse {
+  50% {
+    background: color-mix(in srgb, var(--muted) 55%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skel {
+    animation: none;
+  }
+}
+
+/* How many Orphans are checked, and the button that checks or unchecks them all. */
+.orphan-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* An Orphan on one line, as the mockup draws it: its checkbox, its glyph, what it is, and what deleting it does at the
+   end. The name column is the narrower, so that a long path in the effect wraps under itself and never pushes the name
+   out. */
 .item-orphan {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1.5fr);
+  grid-template-columns: 14px 14px minmax(0, 1fr) minmax(0, 1.5fr);
   align-items: start;
   gap: 10px;
 }
 
-.item-orphan > :last-child {
+/* The label holds the whole row for the click, without taking the columns from what it holds. */
+.item-orphan > label {
+  display: contents;
+}
+
+.item-orphan input {
+  margin: 2px 0 0;
+}
+
+.item-orphan .fact-icon {
+  margin-top: 3px;
+}
+
+/* The subtitle of the Orphans and of Outside Repositories is read whole: a long delete button goes down to a line of
+   its own rather than cut it, and a filter beside it leaves it wrapping. */
+.orphans-bar .title-under,
+.outside-bar .title-under {
+  width: auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+.orphan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.orphan-head .subtitle,
+.orphan-head .caption {
+  margin: 0;
+}
+
+.orphan-card {
+  margin-top: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile);
+}
+
+.orphan-skeleton {
+  padding: 6px 0;
+}
+
+.no-orphan .glyph {
+  color: var(--ok);
+}
+
+/* One Orphan of the delete sheet: its icon, its name and Worktree, under them what deleting it does. */
+.collect-line {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  column-gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.collect-line .fact-icon {
+  margin-top: 3px;
+}
+
+.collect-drops {
+  grid-column: 2;
+}
+
+.orphan-effect {
   text-align: right;
 }
 
-/* The effects of a sheet in one bulleted list, quiet, with what is lost in red as `.loss` says. */
-.bullets {
-  margin: 8px 0;
-  padding-left: 18px;
-  color: var(--muted);
+/* Under its effect, what says that an unchecked Orphan stays. */
+.orphan-kept {
+  display: block;
+  color: var(--faint);
+  font-size: var(--size-small);
+  font-weight: 500;
 }
 
 /* An item that states more than one line: what it is, then what it drops or why it failed. */
@@ -1072,30 +2991,44 @@ body {
   gap: 2px;
 }
 
-/* Stop and Restart of one Service in the inspector, and the command to copy when the app cannot restart it. Nothing here is red. */
+/* The actions of an item at the end of the header of the drawer: the buttons, and under them the command to copy when
+   the app cannot carry one out. Nothing here is red but an error. */
 .controls {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  align-self: stretch;
-  margin: 4px 0;
+  align-items: flex-end;
+  gap: 2px;
 }
 
 .controls-buttons {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.controls-buttons:empty {
+  display: none;
+}
+
+.controls-buttons .error {
+  flex-basis: 100%;
+  text-align: right;
 }
 
 .controls .copybox {
-  align-self: stretch;
+  max-width: 100%;
+}
+
+.controls .caption {
+  line-height: 1;
 }
 
 .controls .error {
   margin: 0;
 }
 
-/* A row of the center is a button that picks the item for the inspector. */
+/* A row of the center is a button that picks the item for the drawer. */
 .item-select {
   display: grid;
   flex: 1;
@@ -1118,101 +3051,101 @@ body {
   grid-template-columns: 14px minmax(auto, 2fr) minmax(0, 1fr) auto;
 }
 
-.item-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+/* A row that can be picked holds room for the bar of its selection, and bleeds into the padding of the pane so that
+   its text stays on the line of the text around it. */
+.item:has(> .item-select) {
+  position: relative;
+  margin: 0 -8px;
+  padding: 6px 8px;
 }
 
-/* The picked row takes the system accent tint, in every list. */
+/* The picked row takes the lime tint and a bar on its left, in every list. */
 .item[data-selected="true"] {
   background: var(--selected);
 }
 
-/* The state phrase of the inspector, with Mark as Seen at the far end of the same line. */
-.state-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.item[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--marker);
 }
 
-.state-line .button {
-  margin-left: auto;
-}
-
-/* The output of a Service or a Job, drawn as text on the panel so that every colour holds its contrast. */
+/* The output of a Service or a Job, drawn as text on the drawer so that every colour holds its contrast. */
 .output {
-  /* Out of flow, so that the length of the output never makes the pane taller. It scrolls inside its box. */
+  /* Out of flow, so that the length of the output never makes the drawer taller. It scrolls inside its box. */
   position: absolute;
   inset: 0;
   margin: 0;
-  padding: 8px;
+  padding: 8px 14px;
   overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
   color: var(--text);
   white-space: pre;
   user-select: text;
 }
 
-/* Wrap folds the lines at the edge of the pane, without it a long line scrolls sideways and keeps its columns. */
+/* The line Enter went to in Find. */
+.output .line[aria-current="true"] {
+  background: var(--raise);
+}
+
+/* Wrap folds the lines at the edge of the drawer, without it a long line scrolls sideways and keeps its columns. */
 .output.wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* The inspector of a Service or a Job: the facts take what they need and the output takes the rest of the pane. */
-.inspector-panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-}
-
-.output-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-}
-
-/* The room the output scrolls in: what the pane has left under its toolbar, never less than 120 px. */
+/* The room the output scrolls in: what the drawer has left under its header, never less than 2 lines, and never pushed
+   out of the drawer. */
 .output-box {
   position: relative;
-  flex: 1 1 0px;
-  min-height: 120px;
-  margin: 8px 0 0;
+  flex: 1 0 0px;
+  min-height: 48px;
 }
 
-/* What the output is doing on the left, Find and Wrap on the right, as the mockup draws the line. */
-.output-tools {
+/* Why the output could not be read, with the command that reads it in a terminal. */
+.output-failure {
   display: flex;
-  align-items: center;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
-  margin: 4px 0 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 14px 0;
 }
 
-.output-tools .output-status {
-  flex: 1;
-  min-width: 0;
+.output-failure .error {
+  margin: 0;
+}
+
+/* What Find looks for, on a line of its own between the header and the output. */
+.output-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.output-search .caption {
   margin: 0;
 }
 
 .output-find {
-  margin: 6px 0 0;
-  min-width: 0;
+  width: 220px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--tile);
+  color: var(--text);
+  font: inherit;
   font-size: var(--size-small);
-}
-
-/* The port of a Service with the action that opens it, on one line. */
-.port-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.port-line .error {
-  flex-basis: 100%;
-  margin: 0;
 }
 
 .output .bold {
@@ -1261,22 +3194,30 @@ body {
 
 .state-screen {
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
   height: 100%;
   padding: 56px 20px 20px;
   overflow: auto;
   background: var(--panel);
 }
 
-/* The explanation sits in a narrow column at the top, under the traffic lights, as it does in the mockup. */
+/* The explanation sits in a column in the middle of the window, as it does in the mockup. */
 .state-column {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  max-width: 480px;
+  width: 100%;
+  max-width: 540px;
   margin: 0 auto;
   padding: 30px;
   text-align: center;
+}
+
+.state-column > .title {
+  font-size: 20px;
 }
 
 .state-column > :not(.overlay) {
@@ -1284,15 +3225,67 @@ body {
   margin: 0;
 }
 
-/* The line of a Daemon that no longer answers well, centered as the text around it. */
-.state-column > .daemon-line {
-  justify-content: center;
+.state-column > .brand-mark {
+  width: 60px;
+  height: 60px;
+  flex: none;
 }
 
-.state-column > .brand-mark {
-  width: 22px;
-  height: 22px;
-  flex: none;
+/* The empty Overview is a quieter screen than the ones of a Daemon that cannot be used. */
+.state-column.overview-empty {
+  gap: 10px;
+  max-width: 520px;
+}
+
+.state-column.overview-empty > .brand-mark {
+  width: 48px;
+  height: 48px;
+}
+
+.state-column.overview-empty > .title {
+  font-size: 15px;
+}
+
+.state-column.overview-empty > .muted {
+  font-size: 12.5px;
+}
+
+.state-column.overview-empty > .copybox {
+  max-width: 380px;
+  margin-top: 6px;
+}
+
+/* The one action of a state screen, larger than a button of the panes. */
+.state-column > p > .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  font-weight: 600;
+}
+
+/* The gap of the button already sets its icon apart. */
+.state-column > p > .button .fact-icon {
+  margin-right: 0;
+}
+
+/* "↵" beside the action Enter runs. The empty alternative text keeps it out of the accessible name. */
+.button.enter-hint::after {
+  content: "↵";
+  content: "↵" / "";
+  font-weight: 400;
+}
+
+.button.brand[aria-busy="true"] {
+  opacity: 1;
+}
+
+/* Why the Daemon failed: the cross in red, the words as any text. */
+.state-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 .state-column .copybox,
@@ -1306,6 +3299,12 @@ body {
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.state-warning .glyph {
+  margin-right: 8px;
+  color: var(--warn);
 }
 
 .state-warning p {
@@ -1318,8 +3317,33 @@ body {
 
 /* The checks that run without the Daemon are a list to read, so they get a block wider than the column. */
 .state-screen > section {
-  max-width: 620px;
+  width: 100%;
+  max-width: 540px;
   margin: 6px auto 0;
+}
+
+/* The banner of a Daemon that stopped answering, over the last state, which is greyed under it. */
+.outage-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 8px 4px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fail) 6%, var(--panel));
+}
+
+.outage-banner p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.workspace.stale > .center:not(:has([role="dialog"])),
+.workspace.stale > .drawer {
+  opacity: 0.55;
+  filter: saturate(0.35);
 }
 
 .brand-ink {

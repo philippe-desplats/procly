@@ -80,6 +80,25 @@ async function until(what: string, ready: () => Promise<boolean>, within: number
   );
 }
 
+/** Whether a tile of the group of the Worktree whose folder is `folder` holds every one of `parts`. */
+async function hasTile(folder: string, parts: string[]): Promise<boolean> {
+  return browser.execute(
+    (css: string, name: string, wanted: string[]) =>
+      Array.from(document.querySelectorAll(`${css} section`))
+        .filter((group) => group.querySelector("h3")?.textContent === name)
+        .flatMap((group) => Array.from(group.querySelectorAll("li")))
+        .some((tile) => wanted.every((part) => (tile.textContent ?? "").includes(part))),
+    OVERVIEW,
+    folder,
+    parts,
+  );
+}
+
+/** Waits until a tile of the Overview, in the group of the Worktree `folder`, holds every one of `parts`. */
+export async function showingTile(folder: string, parts: string[], within = 60_000): Promise<void> {
+  await until(`a tile of ${folder} with ${parts.join(", ")}`, () => hasTile(folder, parts), within);
+}
+
 /** Waits until the window shows the screen titled `title`. */
 export async function showingTitle(title: string, within = 60_000): Promise<void> {
   await until(`the screen "${title}"`, () => hasTitle(title), within);
@@ -144,8 +163,26 @@ export async function showingButton(label: string, within = 60_000): Promise<voi
   await until(`the button "${label}"`, () => hasButton(label), within);
 }
 
-/** The output pane of the inspector. */
-export const OUTPUT = 'pre[aria-label="Output"]';
+/** What the Output drawer shows once it is open. A collapsed drawer hides it and keeps it in the page. */
+export const DRAWER = 'section[aria-label="Output"] .drawer-body:not([hidden])';
+
+/** The output in the open drawer. */
+export const OUTPUT = `${DRAWER} pre[aria-label="Output"]`;
+
+/** Opens the Output drawer, which is collapsed while nothing fails, and waits until it is open. */
+export async function openingDrawer(within = 60_000): Promise<void> {
+  await until(
+    "the open Output drawer",
+    async () => {
+      if ((await textOf(DRAWER)) === null) {
+        // An icon, which has a name and no text.
+        await pressNamed("Show Output");
+      }
+      return (await textOf(DRAWER)) !== null;
+    },
+    within,
+  );
+}
 
 /** Presses the first element `selector` matches whose text holds `text`, and tells whether there was one. */
 export async function pick(selector: string, text = ""): Promise<boolean> {

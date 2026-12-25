@@ -49,7 +49,7 @@
       "fix": null
     }
   ],
-  "prompt": "`procly doctor` checked this machine and found 1 problem listed below.\n\n1. daemon: the Daemon runs procly 0.4.0, this is procly 0.5.0\n   Commands:\n   - procly daemon stop\n",
+  "prompt": "`procly doctor` checked this machine and found 1 problem listed below.\n\n1. daemon: the Daemon runs procly 0.4.0, this is procly 0.5.0, restart it to run this one\n   Restarting the Daemon stops every Service and Job of every Repository, those of other agents and of the developer included, so this is the developer's call.\n   Report this problem to the developer and change nothing.\n",
   "agent": null,
   "daemon_version": "0.4.0"
 }

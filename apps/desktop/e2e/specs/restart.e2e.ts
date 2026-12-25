@@ -1,7 +1,7 @@
 import { browser, expect } from "@wdio/globals";
 
 import { procly, reportedService, stopDaemon, writeScene, type Scene } from "../environment";
-import { openingWorktree, picking, pressNamed, showingButton } from "../window";
+import { openingDrawer, openingWorktree, picking, pressNamed, showingButton } from "../window";
 
 describe("a Service restarted from the Worktree screen", () => {
   let scene: Scene;
@@ -24,8 +24,9 @@ describe("a Service restarted from the Worktree screen", () => {
     // The Worktree is found by its folder. Every scene is on `main`, and until its next answer the window may still
     // list the Worktree of the flow before with a Service of the same name, whose Restart would reach nothing.
     await openingWorktree(scene.folder);
-    // The row picks the Service, and the inspector holds its actions.
-    await picking("main button.item-select", scene.service);
+    // The tile picks the Service, and the header of the Output drawer holds its actions.
+    await picking("main button.tile-select", scene.service);
+    await openingDrawer();
     await showingButton(`Restart ${scene.service}`);
     expect(await pressNamed(`Restart ${scene.service}`)).toBe(true);
 
