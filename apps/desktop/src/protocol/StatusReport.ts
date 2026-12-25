@@ -9,9 +9,9 @@ export type StatusReport = { repositories: Array<RepositoryStatus>,
  */
 jobs_outside_repositories: Array<JobStatus>, 
 /**
- * With `all`, every Lease the report gives to no Worktree and to no Repository: the one of a Worktree git no
- * longer lists, and those of a Repository that is not listed. So a port a Foreign process holds is told as
- * leased wherever its Lease belongs. Left out when empty, without `all`, when the Leases cannot be read, and by a
- * Daemon older than the key.
+ * With `all`, every Lease the report gives to no Worktree and to no Repository, such as the one of a removed
+ * Worktree that has no row, and those of a Repository that is not listed. So a port a Foreign process holds is
+ * told as leased wherever its Lease belongs. Left out when empty, without `all`, when the Leases cannot be read,
+ * and by a Daemon older than the key.
  */
 unlisted_leases?: Array<LeaseHeld>, };

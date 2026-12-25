@@ -251,7 +251,7 @@ A Repository lists under `pinned_leases` every Lease bound to one of its Pinned 
 
 A Lease of a Worktree on that branch is listed both there and under the `leases` of the Worktree. The key is left out when there is none, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
 
-With `--all`, the document lists at its top, under `unlisted_leases`, every Lease that no `leases` of a Worktree and no `pinned_leases` of a Repository in it carries, in the shape of `leases`: the Lease of a removed Worktree that was not [released](worktree-release.md), and the Leases of a Repository that is not listed. A port is held by 1 Lease at most, so a Foreign process on one of these ports is on a leased port:
+With `--all`, the document lists at its top, under `unlisted_leases`, every Lease that no `leases` of a Worktree and no `pinned_leases` of a Repository in it carries, in the shape of `leases`, such as the Lease of a Worktree removed without a [release](worktree-release.md) that has no row, and the Leases of a Repository that is not listed. A port is held by 1 Lease at most, so a Foreign process on one of these ports is on a leased port:
 
 ```json
 "unlisted_leases":[{"service":"web","port_name":"http","port":24002}]
