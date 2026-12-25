@@ -834,6 +834,31 @@ impl Composes {
             .collect()
     }
 
+    /// The key of the running container Procly started or adopted as the service `compose` of the project `project`,
+    /// with the directory of its compose file and the Worktrees that need it, without those whose directory no longer
+    /// exists.
+    pub(crate) fn run_by(&self, project: &str, compose: &str) -> Option<(ComposeKey, PathBuf, Vec<PathBuf>)> {
+        self.table().iter().find_map(|(key, container)| {
+            let state = container.state();
+            let docker = &state.alive.as_ref()?.docker;
+            (docker.project == project && docker.compose == compose).then(|| {
+                let needed_by = state.worktrees.iter().filter(|path| path.exists()).cloned().collect();
+                (key.clone(), docker.project_dir.clone(), needed_by)
+            })
+        })
+    }
+
+    /// The host ports the running container `key` publishes, as Docker lists them now. `None` when Procly counts none as
+    /// running or Docker cannot tell. Blocking.
+    pub(crate) fn published_ports(&self, key: &ComposeKey) -> Option<Vec<u16>> {
+        let docker = self.running_docker(key)?;
+        let project = format!("label=com.docker.compose.project={}", docker.project);
+        foreign::containers(&["--filter", &project], Some(&docker.env))?
+            .into_iter()
+            .find(|container| container.is_service(&docker.project, &docker.compose))
+            .map(|container| container.ports)
+    }
+
     /// The compose project and service of every container Procly started or adopted and that runs.
     pub(crate) fn owned(&self) -> BTreeSet<(String, String)> {
         self.table()

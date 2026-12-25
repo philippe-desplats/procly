@@ -103,6 +103,9 @@ pub(crate) enum Up<'a> {
         end: ServiceEnd,
         /// The last lines of the output of the Service, as many as the text on stderr prints.
         output: &'a str,
+        /// What holds a port of a Lease of the Service, one line each. Left out when nothing does.
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        warnings: &'a [String],
     },
     /// What the Service needs is held outside Procly.
     Conflict {

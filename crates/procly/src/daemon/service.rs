@@ -470,6 +470,21 @@ impl Services {
         }
     }
 
+    /// The key of the running Service whose tree has a process group that `holds`. Reads the processes of the system.
+    /// Blocking.
+    pub(crate) fn running_as(&self, holds: impl Fn(Pid) -> bool) -> Option<ServiceKey> {
+        let trees: Vec<(ServiceKey, Tree)> = self
+            .table()
+            .iter()
+            .filter(|(_, service)| service.is_running())
+            .map(|(key, service)| (key.clone(), service.tree.clone()))
+            .collect();
+        trees.into_iter().find_map(|(key, tree)| {
+            tree.refresh();
+            tree.groups().into_iter().any(&holds).then_some(key)
+        })
+    }
+
     /// The process group of every running Service, and those of the tasks they started in groups of their own. Reads the
     /// processes of the system once for all of them. Blocking.
     pub(crate) fn process_groups(&self) -> Vec<i32> {
@@ -614,6 +629,11 @@ impl Services {
 impl Service {
     pub(crate) fn port(&self) -> Option<u16> {
         self.port
+    }
+
+    /// The port of every Lease it was started on.
+    pub(crate) fn lease_ports(&self) -> &[u16] {
+        &self.lease_ports
     }
 
     /// Waits until the Service is healthy, restarts included, or returns how it ended before.

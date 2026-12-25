@@ -39,6 +39,7 @@ mod resource;
 mod restart;
 mod retention;
 mod rules;
+mod runner;
 mod service;
 mod starting;
 mod status;

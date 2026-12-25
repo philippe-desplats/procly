@@ -2,9 +2,10 @@ mod common;
 
 use std::io::Read as _;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{Procly, assert_success, free_port, git_repository, listens, stdout, test_server};
+use common::{Procly, assert_success, eventually, free_port, git_repository, listens, stdout, test_server};
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
 fn write(dir: &Path, name: &str, content: &str) {
@@ -1014,6 +1015,141 @@ fn a_service_without_ports_that_exits_within_2_s_makes_up_exit_3_with_its_last_l
             "end": { "kind": "exited", "code": 1 },
             "output": "Port 1420 is already in use\n",
         })
+    );
+}
+
+/// A test server started outside any Daemon, holding `port` until it is dropped.
+struct Outsider(Child);
+
+impl Outsider {
+    fn on(port: u16) -> Self {
+        let child = Command::new(test_server())
+            .args(["--port", &port.to_string()])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the test server starts");
+        eventually("the outsider to listen", || listens(port));
+        Self(child)
+    }
+}
+
+impl Drop for Outsider {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The port `env` exports under `variable`.
+fn exported(env: &str, variable: &str) -> u16 {
+    env.lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("export {variable}='"))?
+                .strip_suffix('\'')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no {variable} in {env}"))
+}
+
+/// A Worktree other than the Main worktree of a new Repository, holding `config`, with the Lease `web` is told under
+/// `variable` granted.
+fn worktree_with_a_lease_named(procly: &Procly, config: &str, variable: &str) -> (std::path::PathBuf, u16) {
+    procly.narrow_range();
+    let main = git_repository(procly.scratch(), "app");
+    let feature = common::git_worktree_add(&main, "app-feature");
+    write(&feature, "procly.toml", config);
+    let env = stdout(&procly.procly_in(&feature, &["env", "web"]));
+    (feature, exported(&env, variable))
+}
+
+/// [`worktree_with_a_lease_named`] for a `web` with one Port name.
+fn worktree_with_a_lease(procly: &Procly, config: &str) -> (std::path::PathBuf, u16) {
+    worktree_with_a_lease_named(procly, config, "PORT")
+}
+
+fn web_on_its_lease() -> String {
+    format!(
+        "[services.web]\nrun = '{} --port {{ports.http}}'\nports = {{ http = {} }}\n",
+        test_server().display(),
+        free_port()
+    )
+}
+
+#[test]
+fn up_of_a_service_whose_port_is_held_by_another_process_names_it() {
+    let procly = Procly::new();
+    let (feature, port) = worktree_with_a_lease(&procly, &web_on_its_lease());
+    let outsider = Outsider::on(port);
+
+    let output = procly.procly_in(&feature, &["up", "web"]);
+
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", common::stderr(&output));
+    let named = format!(
+        "port {port} of its Lease is held by process {pid} procly-test-server, which Procly did not start, stop it \
+         with `kill {pid}`",
+        pid = outsider.0.id()
+    );
+    let stderr = common::stderr(&output);
+    assert!(stderr.ends_with(&format!("\nprocly: warning: {named}\n")), "{stderr}");
+
+    let output = procly.procly_in(&feature, &["up", "web", "--json"]);
+
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", common::stderr(&output));
+    assert_eq!(common::json_document(&output)["warnings"], serde_json::json!([named]));
+}
+
+#[test]
+fn up_of_a_service_whose_port_is_held_by_a_service_of_procly_names_that_service() {
+    let procly = Procly::new();
+    let (feature, port) = worktree_with_a_lease(&procly, &web_on_its_lease());
+    let squatter = format!(
+        "{}[services.squatter]\nrun = '{} --port {port}'\n",
+        std::fs::read_to_string(feature.join("procly.toml")).expect("read the configuration"),
+        test_server().display()
+    );
+    write(&feature, "procly.toml", &squatter);
+    assert_success(&procly.procly_in(&feature, &["up", "squatter"]));
+    eventually("the squatter to listen", || listens(port));
+
+    let output = procly.procly_in(&feature, &["up", "web"]);
+
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", common::stderr(&output));
+    let stderr = common::stderr(&output);
+    let worktree = feature.display();
+    assert!(
+        stderr.contains(&format!("port {port} of its Lease is held by process ")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with(&format!(
+            ", which service squatter of {worktree} runs, stop it with `cd {worktree} && procly down squatter`\n"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn up_of_a_service_that_failed_says_nothing_of_what_holds_a_lease_declared_foreign() {
+    let procly = Procly::new();
+    let config = format!(
+        "[services.web]\nrun = 'exit 1'\nports = {{ http = {}, test = {{ port = {}, foreign = true }} }}\n\
+         health = {{ port = 'http' }}\n",
+        free_port(),
+        free_port()
+    );
+    let (feature, _) = worktree_with_a_lease_named(&procly, &config, "PORT_HTTP");
+    let env = stdout(&procly.procly_in(&feature, &["env", "web"]));
+    let test = exported(&env, "PORT_TEST");
+    let _suite = Outsider::on(test);
+
+    let output = procly.procly_in(&feature, &["up", "web"]);
+
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", common::stderr(&output));
+    assert!(
+        !common::stderr(&output).contains("procly: warning:"),
+        "{}",
+        common::stderr(&output)
     );
 }
 

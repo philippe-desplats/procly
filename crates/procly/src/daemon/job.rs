@@ -288,6 +288,17 @@ impl Jobs {
             .retain(|_, job| job.fingerprint.worktree() != Some(worktree) || job.finished.get().is_none());
     }
 
+    /// The identifier and the directory, its Worktree when it has one, of the running Job whose process group `holds`.
+    pub(crate) fn running_as(&self, holds: impl Fn(Pid) -> bool) -> Option<(String, PathBuf)> {
+        self.table()
+            .iter()
+            .find(|(_, job)| job.end.borrow().is_none() && holds(job.pid))
+            .map(|(id, job)| {
+                let directory = job.fingerprint.worktree().unwrap_or(&job.fingerprint.cwd);
+                (id.clone(), directory.to_owned())
+            })
+    }
+
     /// The process group of every running Job.
     pub(crate) fn process_groups(&self) -> Vec<i32> {
         self.table()

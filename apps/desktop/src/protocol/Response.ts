@@ -56,7 +56,11 @@ output: string,
 /**
  * The Service that needs this one, when `up` was asked for that one instead.
  */
-needed_by: string | null, } | { "response": "env", variables: Array<[string, string]>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, 
+needed_by: string | null, 
+/**
+ * What holds a port of a Lease of the Service, one line each. Empty from a Daemon older than the key.
+ */
+warnings?: Array<string>, } | { "response": "env", variables: Array<[string, string]>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, 
 /**
  * The ones among `stopped` that only the `SIGKILL` of the stop timeout ended. Left out when empty, and in the
  * answer of a Daemon older than the key.

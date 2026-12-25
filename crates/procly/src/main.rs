@@ -828,8 +828,9 @@ fn answer_up(state: &StateDir, request: &Request, json: bool) -> anyhow::Result<
             end,
             output,
             needed_by,
+            warnings,
             ..
-        } => up_unhealthy(service, end, &output, needed_by, json),
+        } => up_unhealthy(service, end, &output, needed_by, &warnings, json),
         Response::Conflict {
             service,
             conflicts,
@@ -922,6 +923,7 @@ fn up_unhealthy(
     end: ServiceEnd,
     output: &str,
     needed_by: Option<String>,
+    warnings: &[String],
     json: bool,
 ) -> anyhow::Result<ExitCode> {
     let (why, code) = unhealthy(&service, &end);
@@ -931,6 +933,7 @@ fn up_unhealthy(
             needed_by: needed_by.as_deref(),
             end,
             output: tail(output, OUTPUT_TAIL_LINES),
+            warnings,
         })?;
     }
     let service = match needed_by {
@@ -942,6 +945,11 @@ fn up_unhealthy(
     } else {
         eprintln!("procly: service {service} {why}, its recent output:");
         eprint!("{}", tail(output, OUTPUT_TAIL_LINES));
+    }
+    // With `--json` the document carries the warnings, and stderr keeps to why the Service is not healthy.
+    if !json {
+        // After the output, so that what holds the port is the last thing read.
+        warn_all(warnings);
     }
     Ok(ExitCode::from(code))
 }

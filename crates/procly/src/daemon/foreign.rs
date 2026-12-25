@@ -163,6 +163,20 @@ pub(super) fn occupant(port: u16, env: Option<&[(String, String)]>) -> Option<(O
     Some(holding(port, env)?.into_occupant(port))
 }
 
+/// [`occupant`] of `port` without opening a connection to a process `lsof` names, so that it receives nothing from
+/// Procly. A port no container publishes and no listener names is looked at as [`occupant`] does. Blocking.
+pub(super) fn listening_occupant(port: u16, env: Option<&[(String, String)]>) -> Option<(Occupant, Option<String>)> {
+    let filter = format!("publish={port}");
+    let published = containers(&["--filter", &filter], env).is_some_and(|found| !found.is_empty());
+    if !published
+        && let Some(listeners) = listeners::listeners(Some(port))
+        && let Some(holding @ Holding::Named { .. }) = of_listeners(Some(listeners), || false)
+    {
+        return Some(holding.into_occupant(port));
+    }
+    occupant(port, env)
+}
+
 /// What holds `port`, `None` when nothing answers on it, or when it stopped answering while `lsof` saw no listener or
 /// could not tell. Blocking.
 ///

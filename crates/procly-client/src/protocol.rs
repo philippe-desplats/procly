@@ -200,6 +200,9 @@ pub enum Response {
         output: String,
         /// The Service that needs this one, when `up` was asked for that one instead.
         needed_by: Option<String>,
+        /// What holds a port of a Lease of the Service, one line each. Empty from a Daemon older than the key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// The variables Procly injects into the Service, by name.
     Env {
