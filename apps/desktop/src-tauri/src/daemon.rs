@@ -410,6 +410,7 @@ mod tests {
                     foreign: Vec::new(),
                     containers: Vec::new(),
                     leases: None,
+                    ended_by_daemon_stop: None,
                 }],
             }],
             jobs_outside_repositories: Vec::new(),

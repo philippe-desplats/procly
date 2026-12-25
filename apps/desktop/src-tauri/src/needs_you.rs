@@ -1,6 +1,7 @@
 //! "Needs you": the one thing the app derives from the `Status` answer instead of drawing it (`docs/rules/tauri.md`).
 //!
-//! It lists the failures the developer has not marked as Seen and the Foreign processes, nothing routine. The Seen
+//! It lists the failures the developer has not marked as Seen, what the last Daemon stop ended and the Foreign processes,
+//! nothing routine. The Seen
 //! set is held here too, so that the window and the menu bar menu read the same list. It is presentation, it decides
 //! nothing in the Daemon.
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::{fs, io};
 
 use procly_client::protocol::{
-    ForeignProcess, JobEnd, JobState, JobStatus, Response, ServiceEnd, ServiceState, StatusReport,
+    EndedByDaemonStop, ForeignProcess, JobEnd, JobState, JobStatus, Response, ServiceEnd, ServiceState, StatusReport,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -53,6 +54,12 @@ pub(crate) enum NeedsYou {
         command: String,
         end: JobEnd,
     },
+    /// What the last Daemon stop ended in a Worktree, and that nothing started again. It is no failure: it is dismissed
+    /// in the Daemon and never marked as Seen.
+    DaemonStop {
+        worktree: PathBuf,
+        ended: EndedByDaemonStop,
+    },
     /// A process or a container that runs in a Worktree without Procly having started it.
     Foreign { worktree: PathBuf, process: ForeignProcess },
 }
@@ -88,7 +95,7 @@ impl NeedsYou {
                 worktree: worktree.clone(),
                 id: id.clone(),
             },
-            Self::Foreign { worktree, .. } => Place::Worktree {
+            Self::DaemonStop { worktree, .. } | Self::Foreign { worktree, .. } => Place::Worktree {
                 worktree: worktree.clone(),
             },
         }
@@ -161,6 +168,20 @@ fn job_failure(job: &JobStatus, worktree: Option<&Path>) -> Option<(FailureKey, 
     })
 }
 
+/// What the last Daemon stop ended in each Worktree of the answer that has any of it left.
+fn daemon_stops(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
+    report
+        .repositories
+        .iter()
+        .flat_map(|repository| &repository.worktrees)
+        .filter_map(|worktree| {
+            Some(NeedsYou::DaemonStop {
+                worktree: worktree.worktree.path.clone(),
+                ended: worktree.ended_by_daemon_stop.clone()?,
+            })
+        })
+}
+
 /// The Foreign processes of every Worktree of the answer.
 fn foreign_processes(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
     report
@@ -175,12 +196,14 @@ fn foreign_processes(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
         })
 }
 
-/// What needs the developer in `report`: the failures not marked as Seen, then the Foreign processes.
+/// What needs the developer in `report`: the failures not marked as Seen, then what the last Daemon stop ended, then the
+/// Foreign processes.
 pub(crate) fn needs_you(report: &StatusReport, seen: &Seen) -> Vec<NeedsYou> {
     failures(report)
         .into_iter()
         .filter(|(key, _)| !seen.contains(key))
         .map(|(_, line)| line)
+        .chain(daemon_stops(report))
         .chain(foreign_processes(report))
         .collect()
 }
@@ -420,6 +443,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 
@@ -653,6 +677,42 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn what_a_daemon_stop_ended_is_one_line_per_worktree_between_the_failures_and_the_foreign_processes() {
+        let ended = EndedByDaemonStop {
+            covered: Vec::new(),
+            services: vec!["web".to_owned(), "worker".to_owned()],
+            jobs: Vec::new(),
+            start_command: Some("(cd /p/work/acme/web && procly up web && procly up worker)".to_owned()),
+        };
+        let mut web = worktree("/p/work/acme/web");
+        web.ended_by_daemon_stop = Some(ended.clone());
+        web.foreign = vec![ForeignProcess::Process {
+            pid: 7,
+            command: "node".to_owned(),
+            ports: Vec::new(),
+        }];
+        web.services
+            .push(ended_service("api", 1_000, ServiceEnd::Exited { code: 1 }));
+        let report = report(vec![web, worktree("/p/work/acme/web-fix")]);
+
+        let lines = needs(&report);
+
+        let [NeedsYou::Service { .. }, stop, NeedsYou::Foreign { .. }] = &lines[..] else {
+            panic!("a failure, the Daemon stop, then a Foreign process: {lines:?}");
+        };
+        assert_eq!(
+            serde_json::to_value(stop).expect("serializes"),
+            serde_json::json!({ "kind": "daemon_stop", "worktree": "/p/work/acme/web", "ended": ended })
+        );
+        assert_eq!(
+            serde_json::to_value(stop.place()).expect("serializes"),
+            serde_json::json!({ "kind": "worktree", "worktree": "/p/work/acme/web" })
+        );
+        // It is no failure, so it raises no banner and is never marked as Seen.
+        assert_eq!(failures(&report).len(), 1);
     }
 
     #[test]

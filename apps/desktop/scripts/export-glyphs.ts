@@ -2,7 +2,7 @@
  * Draws the glyphs of the menu bar from their SVG sources: `bun scripts/export-glyphs.ts`.
  *
  * The sources in `glyphs/` ship as drawn. The 3 template glyphs of the icon are exported at 36 px tall (18 pt at 2x,
- * 3 px per unit of the 12x12 grid of the brand tile), and the 2 state glyphs the lines of Needs you lead with at 32 px
+ * 3 px per unit of the 12x12 grid of the brand tile), and the 3 state glyphs the lines of Needs you lead with at 32 px
  * (16 pt at 2x, the size of an image in a menu item), into `src-tauri/icons/`, where the app embeds them. Run it again
  * whenever a source changes and commit the PNGs with it.
  */
@@ -31,6 +31,7 @@ const EXPORTS = [
   ["outline.svg", "tray-outline.png", ICON_HEIGHT],
   ["menu-failure.svg", "menu-failure.png", ITEM_HEIGHT],
   ["menu-foreign.svg", "menu-foreign.png", ITEM_HEIGHT],
+  ["menu-ended.svg", "menu-ended.png", ITEM_HEIGHT],
 ] as const;
 
 /** Exports every glyph of `sources` as a PNG into `out`, and returns the paths it wrote. */

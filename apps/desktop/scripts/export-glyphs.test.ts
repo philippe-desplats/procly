@@ -49,7 +49,7 @@ describe("the glyph export script", () => {
   );
 
   it(
-    "draws the 2 state glyphs of the lines of Needs you in the menu bar menu, each 32 px square",
+    "draws the 3 state glyphs of the lines of Needs you in the menu bar menu, each 32 px square",
     async () => {
       const out = await mkdtemp(join(tmpdir(), "procly-glyphs-"));
 
@@ -58,9 +58,11 @@ describe("the glyph export script", () => {
       expect(written.map((path) => basename(path)).slice(3)).toEqual([
         "menu-failure.png",
         "menu-foreign.png",
+        "menu-ended.png",
       ]);
       const sizes = await Promise.all(written.slice(3).map(header));
       expect(sizes).toEqual([
+        { png: true, width: 32, height: 32 },
         { png: true, width: 32, height: 32 },
         { png: true, width: 32, height: 32 },
       ]);

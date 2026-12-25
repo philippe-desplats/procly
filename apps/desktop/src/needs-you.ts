@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
+import { endedStatement } from "./ended-by-daemon-stop";
 import { foreignWord, jobEndWord, serviceEndWord, type Glyph, type Tone } from "./state";
 
 /** Whether two keys name the same failure: a Service that started again is another one. */
@@ -27,13 +28,17 @@ export function isSeen(seen: FailureKey[], key: FailureKey): boolean {
   return seen.some((marked) => sameFailure(marked, key));
 }
 
-/** The key to send back to mark a line as Seen, nothing for a Foreign process, which is not an ended failure. */
+/**
+ * The key to send back to mark a line as Seen, nothing for what a Daemon stop ended, which is dismissed, nor for a
+ * Foreign process, which is not an ended failure.
+ */
 export function failureKey(line: NeedsYou): FailureKey | null {
   switch (line.kind) {
     case "service":
       return { kind: "service", worktree: line.worktree, service: line.service, started_at: line.started_at };
     case "job":
       return { kind: "job", id: line.id };
+    case "daemon_stop":
     case "foreign":
       return null;
     default: {
@@ -82,6 +87,10 @@ function reasonOfLine(line: NeedsYou): Reason {
       const { word, tone, glyph } = jobEndWord(line.end, true);
       return { text: `${line.command} ${word}`, tone, glyph };
     }
+    case "daemon_stop": {
+      const { name, state } = endedStatement(line.ended);
+      return { text: `${name} ${state.word}`, tone: state.tone, glyph: state.glyph };
+    }
     case "foreign": {
       // The line reads alone under a label, with no process name before it, so it names the process instead of its state.
       const { tone, glyph } = foreignWord();
@@ -95,9 +104,9 @@ function reasonOfLine(line: NeedsYou): Reason {
 }
 
 /**
- * Why the Worktree at `path` needs the developer: its first failure in "Needs you", else its first Foreign process,
- * nothing when none sits in it. A failure comes first since it is what broke, a Foreign process only stands in the
- * way. A Job outside every Repository sits in no Worktree. A failure marked as Seen has left the list, so it says
+ * Why the Worktree at `path` needs the developer: its first failure in "Needs you", else its first other line, what
+ * the last Daemon stop ended before a Foreign process, nothing when none sits in it. A failure comes first since it is
+ * what broke, a Foreign process only stands in the way. A Job outside every Repository sits in no Worktree. A failure marked as Seen has left the list, so it says
  * nothing here either.
  */
 export function reasonOf(needsYou: NeedsYou[], path: string): WorktreeReason | null {

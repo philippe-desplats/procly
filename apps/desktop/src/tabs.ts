@@ -8,6 +8,7 @@ import {
   resolve,
   sameSelection,
   selectedName,
+  isItemLine,
   targetOfLine,
   type Selected,
   type Selection,
@@ -49,6 +50,7 @@ export function useOutputTabs(
   if (answer !== null) {
     const reported = pinned.filter((kept) => resolve(kept, answer.report) !== null);
     const failed = answer.needsYou
+      .filter(isItemLine)
       .filter((line) => {
         const key = failureKey(line);
         return key !== null && !closed.some((known) => sameFailure(known, key));
@@ -69,6 +71,7 @@ export function useOutputTabs(
   const close = (selection: Selection): void => {
     setPinned((current) => current.filter((other) => !sameSelection(other, selection)));
     const failures = (answer?.needsYou ?? [])
+      .filter(isItemLine)
       .filter((line) => sameSelection(targetOfLine(line), selection))
       .flatMap((line) => failureKey(line) ?? []);
     setClosed((current) => [...current, ...failures]);
@@ -79,7 +82,10 @@ export function useOutputTabs(
         ? []
         : [{ selection, pinned: false }];
     const tabs = [...pinned.map((kept) => ({ selection: kept, pinned: true })), ...preview];
-    const unseen = (answer?.needsYou ?? []).filter((line) => failureKey(line) !== null).map(targetOfLine);
+    const unseen = (answer?.needsYou ?? [])
+      .filter(isItemLine)
+      .filter((line) => failureKey(line) !== null)
+      .map(targetOfLine);
     return withTails(
       toldApart(
         tabs.flatMap((tab) => {

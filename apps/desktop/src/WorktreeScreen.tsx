@@ -3,8 +3,9 @@ import { useId, useRef, type ReactNode } from "react";
 import type { FailureKey } from "./daemon";
 import type { DoctorStore } from "./doctor";
 import { WorktreeChecks } from "./DoctorScreen";
+import { EndedSection } from "./EndedByDaemonStop";
 import { FactIcon } from "./FactIcon";
-import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
+import { matchedCount, matchesEnded, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { GlyphMark } from "./Glyph";
 import type { JobStatus } from "./protocol/JobStatus";
@@ -72,6 +73,7 @@ export function WorktreeScreen({
   onRelease,
   onNeedEditor,
   onShowOrphans,
+  onChanged,
 }: {
   worktree: WorktreeStatus;
   at: number;
@@ -90,6 +92,8 @@ export function WorktreeScreen({
   onNeedEditor: () => void;
   /** Takes to the Orphans, where what a Removed Worktree left behind waits. */
   onShowOrphans: () => void;
+  /** Asks the poller for a fresh answer after a Dismiss. */
+  onChanged: () => void;
 }) {
   const items = useRef<HTMLDivElement>(null);
   useTileArrows(items);
@@ -113,8 +117,9 @@ export function WorktreeScreen({
         filterable={!empty}
       />
       {banner}
+      <EndedSection worktree={worktree} onChanged={onChanged} />
       {empty ? <NothingRuns listed={worktree.listed} /> : null}
-      {query !== "" && kept.shown === 0 && !empty ? <NoMatch /> : null}
+      {query !== "" && kept.shown === 0 && !empty && !matchesEnded(query, worktree) ? <NoMatch /> : null}
       <div ref={items}>
         {foreign.length === 0 ? null : (
           <Section
@@ -140,7 +145,7 @@ export function WorktreeScreen({
                 <ServiceTile
                   key={service.service}
                   service={service}
-                  worktree={worktree.path}
+                  worktree={worktree}
                   seen={seen}
                   at={at}
                 />

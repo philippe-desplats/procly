@@ -12,6 +12,7 @@ use std::sync::Arc;
 use super::agent::RulesStanding;
 use super::compose::shell_word;
 use super::container_record::ContainerDocument;
+use super::ended::EndedDocument;
 use super::expected::ExpectedPids;
 use super::hook::{self, Standing};
 use super::index::IndexDocument;
@@ -97,6 +98,7 @@ fn checks(registry: &Registry, reconciled: Result<(), String>) -> DaemonChecks {
         procly_version: env!("CARGO_PKG_VERSION").to_owned(),
         checks,
         leased_ports_prompt,
+        ended_prompt: registry.ended.prompt_lines(),
     }
 }
 
@@ -488,7 +490,7 @@ fn portless_aliases(registry: &Registry) -> Check {
 pub(crate) fn state_documents(state: &StateDir) -> Check {
     type Readable = fn(&Path) -> Result<(), StoreError>;
     // The state directory names the path of each document, only the module owning it knows its format.
-    let documents: [(PathBuf, Readable); 9] = [
+    let documents: [(PathBuf, Readable); 10] = [
         (state.leases(), store::readable::<LeaseDocument>),
         (state.indexes(), store::readable::<IndexDocument>),
         (state.resources(), store::readable::<ResourceDocument>),
@@ -498,6 +500,7 @@ pub(crate) fn state_documents(state: &StateDir) -> Check {
         (state.off(), store::readable::<OffDocument>),
         (state.managed_blocks(), store::readable::<ManagedDocument>),
         (state.portless_aliases(), store::readable::<AliasDocument>),
+        (state.ended(), store::readable::<EndedDocument>),
     ];
     let mut problems = String::new();
     let mut fixes = Vec::new();

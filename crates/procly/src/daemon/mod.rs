@@ -8,6 +8,7 @@ mod container_record;
 mod cpu;
 pub(crate) mod doctor;
 mod eject;
+mod ended;
 mod environment;
 mod expected;
 mod fnv;
@@ -72,6 +73,7 @@ pub(crate) use self::compose::major as compose_major;
 use self::compose::{Composes, DeclaredCompose};
 pub(crate) use self::compose::{lacks_compose_plugin, no_compose_plugin_reason};
 use self::container_record::ContainerRecords;
+use self::ended::EndedRecords;
 use self::foreign_cache::ForeignCache;
 use self::held::HeldEnvironments;
 use self::index::Indexes;
@@ -101,6 +103,8 @@ struct Registry {
     leases: Arc<Leases>,
     /// The environment of the last `up` of each Service, which a Restart replays.
     held: HeldEnvironments,
+    /// What the previous Daemons ended as they stopped, until it is started again, dismissed or released.
+    ended: Arc<EndedRecords>,
     /// Every Isolated container, running or stopped, which `gc` removes once its Worktree is.
     isolated: Arc<IsolatedRecords>,
     /// The delayed deletions of Isolated containers whose Retention policy is a duration.
@@ -144,7 +148,20 @@ impl Registry {
     /// count of the Worktrees that need a container.
     async fn reconciled(&self) -> Result<(), String> {
         self.reconciled
-            .get_or_try_init(|| async { reconcile::run(&self.services).await.map_err(message) })
+            .get_or_try_init(|| async {
+                reconcile::run(&self.services).await.map_err(message)?;
+                // A Daemon killed in the middle of its stop recorded Services it never ended, which run again here.
+                let (ended, running) = (Arc::clone(&self.ended), self.services.running());
+                let _ = tokio::task::spawn_blocking(move || {
+                    // The Services a Group covers are in `running` by their own name too, so each one that runs has its
+                    // turn here, whatever took the place of its Group before.
+                    for (worktree, service) in running {
+                        ended.started(&worktree, &service, &[], |_| false);
+                    }
+                })
+                .await;
+                Ok::<(), String>(())
+            })
             .await?;
         self.containers_reconciled
             .get_or_try_init(|| async { self.composes.reconcile().await.map_err(message) })
@@ -255,6 +272,7 @@ async fn serve(state: &StateDir, executable: PathBuf) -> anyhow::Result<()> {
         ),
         isolated,
         held: HeldEnvironments::default(),
+        ended: Arc::new(EndedRecords::new(state.ended())),
         retentions: Retentions::new(clock.clone()),
         leases,
         indexes: Indexes::new(state.indexes()),
@@ -305,9 +323,17 @@ async fn serve(state: &StateDir, executable: PathBuf) -> anyhow::Result<()> {
     }
 
     eprintln!("procly daemon {} stopping", std::process::id());
-    // Signalling a Job's group sleeps between attempts, which must not park a runtime worker.
-    let jobs = Arc::clone(&registry);
-    let _ = tokio::task::spawn_blocking(move || jobs.jobs.kill_all()).await;
+    // Writing the record is blocking, and signalling a Job's group sleeps between attempts, which must not park a
+    // runtime worker.
+    let ending = Arc::clone(&registry);
+    let _ = tokio::task::spawn_blocking(move || {
+        // Before anything is ended, so that a Daemon killed while it stops leaves the record too.
+        ending
+            .ended
+            .record(ending.services.unasked_to_stop(), ending.jobs.interrupted());
+        ending.jobs.kill_all();
+    })
+    .await;
     registry.services.stop_all().await;
     // The containers keep running, recorded with the Worktrees that need them, so that the next Daemon resumes their
     // counts and Grace periods.
@@ -393,6 +419,7 @@ async fn dispatch(
             | Request::Gc { .. }
             | Request::WorktreeRelease { .. }
             | Request::Restart { .. }
+            | Request::DismissEnded { .. }
     ) && let Err(message) = registry.reconciled().await
     {
         return Response::Error { message, kind: None };
@@ -449,18 +476,8 @@ async fn dispatch(
             down(Arc::clone(registry), service, cwd, peer).await.map_err(message),
             std::convert::identity,
         ),
-        Request::Status { cwd, all } => {
-            let reporting = Arc::clone(registry);
-            let response = answer(
-                blocking("the status could not be read", move || {
-                    status::report(&reporting, &cwd, all)
-                })
-                .await,
-                Response::Status,
-            );
-            foreign_cache::keep_looking(registry);
-            response
-        }
+        Request::Status { cwd, all } => status(registry, cwd, all, false).await,
+        Request::DismissEnded { cwd } => status(registry, cwd, false, true).await,
         Request::WorktreeInit { path, env } => worktree_init::run(Arc::clone(registry), path, env, progress)
             .await
             .unwrap_or_else(failure),
@@ -482,6 +499,22 @@ async fn dispatch(
         Request::WorktreeHooks { cwd } => worktrunk::answer(registry, cwd).await,
         Request::Restart { service, cwd } => restart::run(registry, service, cwd, peer).await,
     }
+}
+
+/// The status asked from `cwd`. With `dismiss`, the list of what the last Daemon stop ended in the Worktree holding
+/// `cwd` is forgotten first, and the answer is an error when it cannot be.
+async fn status(registry: &Arc<Registry>, cwd: PathBuf, all: bool, dismiss: bool) -> Response {
+    let reporting = Arc::clone(registry);
+    // Resolving the Topology runs git, and the record is written to the disk.
+    let report = blocking("the status could not be read", move || {
+        if dismiss {
+            reporting.ended.forget(&topology_of(&cwd)?.worktree.path)?;
+        }
+        status::report(&reporting, &cwd, all)
+    })
+    .await;
+    foreign_cache::keep_looking(registry);
+    answer(report, Response::Status)
 }
 
 fn start_job(

@@ -133,6 +133,7 @@ procly logs web            # the recent output of web, without escape sequences 
 procly logs --follow web   # the output of web as it arrives, until it ends or Ctrl-C
 procly status              # the Services and Jobs of this Worktree, a declared Service that never ran as stopped
 procly status --all        # every Worktree of every Repository the Daemon knows
+procly status --dismiss-ended   # forget what the last Daemon stop ended in this Worktree, which status lists
 procly down web            # stop web with its whole process tree
 procly down                # stop every Service of this Worktree
 procly restart web         # stop web and start it again with the environment of its last up, on the same Lease

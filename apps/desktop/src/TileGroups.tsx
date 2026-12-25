@@ -1,5 +1,5 @@
 import type { FailureKey, NeedsYou } from "./daemon";
-import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
+import { matchedCount, matchesEnded, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { basename, worktreeTooltip } from "./labels";
 import { isSeen, useFailed } from "./needs-you";
@@ -43,7 +43,11 @@ export function TileGroups({
   const outside = report.jobs_outside_repositories.filter((job) => matchesOutsideJob(query, job));
   const matched = worktrees.reduce((total, { kept }) => total + kept.shown, outside.length);
   if (query !== "" && matched === 0) {
-    return <NoMatch />;
+    // What the last Daemon stop ended has a line in Needs you and no tile, so its match shows above.
+    const above = report.repositories.some((repository) =>
+      repository.worktrees.some((worktree) => matchesEnded(query, worktree)),
+    );
+    return above ? null : <NoMatch />;
   }
   return (
     <div className="tile-groups">
@@ -115,7 +119,7 @@ function WorktreeGroup({
       </header>
       <ul className="list tiles">
         {kept.services.map((service) => (
-          <ServiceTile key={service.service} service={service} worktree={worktree.path} seen={seen} at={at} />
+          <ServiceTile key={service.service} service={service} worktree={worktree} seen={seen} at={at} />
         ))}
         {kept.containers.map((container) => (
           <ComposeTile key={container.service} container={container} worktree={worktree.path} />
@@ -138,25 +142,30 @@ export function ServiceTile({
   at,
 }: {
   service: ServiceStatus;
-  worktree: string;
+  /** The Worktree of the Service, whose list of what the last Daemon stop ended the tile tells of. */
+  worktree: WorktreeStatus;
   seen: FailureKey[];
   at: number;
 }) {
   const key: FailureKey = {
     kind: "service",
-    worktree,
+    worktree: worktree.path,
     service: service.service,
     started_at: service.started_at,
   };
   const failed = useFailed(key);
   const marked = isSeen(seen, key);
+  const ended = worktree.ended_by_daemon_stop ?? null;
+  // A Service a listed Group covered ended with it, and only the Group is listed.
+  const endedByStop =
+    ended !== null && [...ended.services, ...(ended.covered ?? [])].includes(service.service);
   return (
     <Tile
-      target={{ kind: "service", worktree, service: service.service }}
+      target={{ kind: "service", worktree: worktree.path, service: service.service }}
       state={serviceWord(service, failed)}
       name={service.service}
       kind="Process"
-      facts={serviceFacts(service, failed, at)}
+      facts={serviceFacts(service, failed, at, endedByStop)}
       ports={service.port === null ? [] : [service.port]}
       seen={marked}
       failed={failed && !marked}

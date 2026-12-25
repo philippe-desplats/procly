@@ -36,8 +36,15 @@ export function foreignId(process: ForeignProcess): string {
   return process.kind === "process" ? `pid:${String(process.pid)}` : `container:${process.name}`;
 }
 
+/** A line of Needs you about one item the drawer opens, which what the last Daemon stop ended is not. */
+export type ItemLine = Exclude<NeedsYou, { kind: "daemon_stop" }>;
+
+export function isItemLine(line: NeedsYou): line is ItemLine {
+  return line.kind !== "daemon_stop";
+}
+
 /** The item a line of Needs you picks for the drawer. */
-export function targetOfLine(line: NeedsYou): Selection {
+export function targetOfLine(line: ItemLine): Selection {
   switch (line.kind) {
     case "service":
       return { kind: "service", worktree: line.worktree, service: line.service };
