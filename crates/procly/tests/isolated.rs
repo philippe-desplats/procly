@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{
     Procly, assert_success, free_port, git, git_repository, git_worktree_add, json_document, json_succeeded, listens,
-    require_docker, stderr, stdout, wait_until_host_port_closes,
+    require_docker, stderr, stdout, wait_until_host_port_answers, wait_until_host_port_closes,
 };
 
 /// A compose file running a TCP listener in `alpine` whose port comes from `DB_PORT`, with its data in a named volume.
@@ -706,7 +706,7 @@ fn docker_doctor_fails_when_the_container_of_another_service_holds_the_lease_of_
         compose_file(&fixture.other_project.name, "").replacen("    volumes:\n      - data:/data\n", &published, 1);
     std::fs::write(fixture.other.join("compose.yaml"), compose).expect("write the compose file");
     assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
-    assert!(listens(leased));
+    wait_until_host_port_answers(leased);
 
     let doctor = fixture.procly.procly_in(&fixture.other, &["doctor", "--json"]);
 
