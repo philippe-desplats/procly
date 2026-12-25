@@ -114,7 +114,7 @@ pub(crate) trait Source: Send + Sync + 'static {
     /// One `Status { all: true }`, or the wait for the answer of the one still unanswered. With the answer comes how
     /// long the `Status` it answers has taken since it was sent.
     fn status(&self) -> impl Future<Output = (Result<Response, CommandError>, Duration)> + Send;
-    /// Stops waiting on a `Status` still unanswered, the read of it that runs included, so that a new one is sent.
+    /// Asks a `Status` still unanswered again, the read of it that runs included, so that a new one is sent beside it.
     fn stop_waiting(&self);
 }
 
@@ -140,6 +140,8 @@ struct Schedule {
     last_status: Option<Duration>,
     /// Whether the `Status` of the last tick passed its deadline, so that the next tick waits for its answer.
     unanswered: bool,
+    /// How many answered `Status` in a row, up to the last one, came after their deadline.
+    late_in_a_row: u8,
 }
 
 impl Schedule {
@@ -177,7 +179,7 @@ impl Schedule {
             return None;
         }
         let (answer, took) = source.status().await;
-        self.unanswered = false;
+        let waited = std::mem::take(&mut self.unanswered);
         match &answer {
             Err(error) if error.is_unreachable() => self.connected = false,
             Err(error) if error.is_unanswered() => {
@@ -187,7 +189,14 @@ impl Schedule {
             }
             Ok(_) | Err(_) => {
                 self.connected = true;
-                self.last_status = Some(took);
+                // 1 late answer is what a frozen Daemon gives once it runs again, and how long it took says nothing
+                // of what a `Status` costs. 2 in a row are a slow Daemon.
+                self.late_in_a_row = if waited {
+                    self.late_in_a_row.saturating_add(1)
+                } else {
+                    0
+                };
+                self.last_status = (self.late_in_a_row != 1).then_some(took);
             }
         }
         Some(Update::now(match answer {
@@ -264,7 +273,7 @@ impl Poller {
         }
     }
 
-    /// Asks for a tick now, and for a new `Status` when the last one is still unanswered. It never starts, stops or
+    /// Asks for a tick now, and for a new `Status` beside one that is still unanswered. It never starts, stops or
     /// restarts anything.
     pub(crate) fn refresh(&self) {
         (self.stop_waiting)();
@@ -309,6 +318,7 @@ pub(crate) async fn run<S: Source>(
         connected: true,
         last_status: None,
         unanswered: false,
+        late_in_a_row: 0,
     };
     let mut finished = Instant::now();
     let mut due = finished;
@@ -608,14 +618,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_late_answer_stretches_the_wait_like_any_answer_up_to_a_minute() {
+    async fn the_late_answer_of_a_frozen_daemon_does_not_put_off_the_next_one() {
         let rig = start(WindowState::Front, Fake::silent_for(1));
 
-        pass(120_000).await;
+        pass(65_000).await;
 
-        // Missed at 8 s, answered at 18 s: 4 times those 18 s is 72 s, and the wait stops at 60 s. The next one takes
-        // 8 s and is waited for 32 s.
-        assert_eq!(rig.daemon.statuses(), [0, 10_000, 78_000, 118_000]);
+        // Missed at 8 s, answered at 18 s: the next one comes after the interval, at 20 s. It takes 8 s and is waited
+        // for 32 s.
+        assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000, 60_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_late_answer_in_a_row_stretches_the_wait_like_any_answer_up_to_a_minute() {
+        let rig = start(WindowState::Front, Fake::silent_for(1));
+        pass(19_000).await;
+        rig.daemon.misses.store(1, Ordering::SeqCst);
+
+        pass(80_000).await;
+
+        // The second is missed at 28 s and answered at 38 s, 18 s after it was sent: 4 times that is 72 s, and the
+        // wait stops at 60 s.
+        assert_eq!(rig.daemon.statuses(), [0, 10_000, 20_000, 30_000, 98_000]);
     }
 
     #[test]
