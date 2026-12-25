@@ -16,8 +16,13 @@ pub(super) enum Runner {
     Job { id: String, directory: PathBuf },
     /// A Service of one Worktree: a Process service, a Group, or an Isolated container.
     Service { name: String, worktree: PathBuf },
-    /// The container every Worktree of a Repository shares, whose compose file lives in `directory`.
-    Shared { name: String, directory: PathBuf },
+    /// The container every Worktree of a Repository shares, whose compose file lives in `directory`, and the Worktrees
+    /// that need it now, none during its Grace period.
+    Shared {
+        name: String,
+        directory: PathBuf,
+        needed_by: Vec<PathBuf>,
+    },
 }
 
 impl Runner {
@@ -30,13 +35,20 @@ impl Runner {
                 project: Some(project),
                 service: Some(compose),
                 ..
-            } => registry.composes.run_by(project, compose).map(|(key, directory)| {
-                let (_, name, worktree) = key;
-                match worktree {
-                    Some(worktree) => Self::Service { name, worktree },
-                    None => Self::Shared { name, directory },
-                }
-            }),
+            } => registry
+                .composes
+                .run_by(project, compose)
+                .map(|(key, directory, needed_by)| {
+                    let (_, name, worktree) = key;
+                    match worktree {
+                        Some(worktree) => Self::Service { name, worktree },
+                        None => Self::Shared {
+                            name,
+                            directory,
+                            needed_by,
+                        },
+                    }
+                }),
             Occupant::Container { .. } | Occupant::Unknown { .. } => None,
         }
     }
@@ -63,7 +75,7 @@ impl Runner {
                 printable::line(name),
                 printable::path_line(worktree)
             ),
-            Self::Shared { name, directory } => format!(
+            Self::Shared { name, directory, .. } => format!(
                 "service {} shared by the Worktrees of {}",
                 printable::line(name),
                 printable::path_line(directory)
@@ -71,21 +83,34 @@ impl Runner {
         }
     }
 
+    /// The Worktrees that need the Shared container, as a message names them after it. `None` for anything else.
+    pub(super) fn needs(&self) -> Option<String> {
+        let Self::Shared { needed_by, .. } = self else {
+            return None;
+        };
+        if needed_by.is_empty() {
+            return Some("needed by no Worktree, it stops after its Grace period".to_owned());
+        }
+        let worktrees: Vec<String> = needed_by.iter().map(|path| printable::path_line(path)).collect();
+        Some(format!("needed by {}", worktrees.join(" and ")))
+    }
+
     /// The command that shows its output, and stops nothing.
     pub(super) fn look(&self) -> String {
         match self {
             Self::Job { id, .. } => format!("procly logs {id}"),
             Self::Service { name, worktree } => in_directory(worktree, "logs", name),
-            Self::Shared { name, directory } => in_directory(directory, "logs", name),
+            Self::Shared { name, directory, .. } => in_directory(directory, "logs", name),
         }
     }
 
-    /// The command of Procly that stops it. `None` for a Job, which Procly has no command to stop.
+    /// The command of Procly that stops it now. `None` for a Job, which Procly has no command to stop, and for a Shared
+    /// container: `procly down` only lets one Worktree go of it, and it keeps running for the others and through its
+    /// Grace period, so the command that stops the container is the one to give.
     pub(super) fn stop(&self) -> Option<String> {
         match self {
-            Self::Job { .. } => None,
+            Self::Job { .. } | Self::Shared { .. } => None,
             Self::Service { name, worktree } => Some(in_directory(worktree, "down", name)),
-            Self::Shared { name, directory } => Some(in_directory(directory, "down", name)),
         }
     }
 }
@@ -97,4 +122,24 @@ fn in_directory(directory: &Path, command: &str, service: &str) -> String {
         shell_word(&directory.to_string_lossy()),
         shell_word(service)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_container_no_worktree_needs_is_said_to_stop_after_its_grace_period() {
+        let shared = Runner::Shared {
+            name: "db".to_owned(),
+            directory: PathBuf::from("/p/work/acme"),
+            needed_by: Vec::new(),
+        };
+
+        assert_eq!(
+            shared.needs().as_deref(),
+            Some("needed by no Worktree, it stops after its Grace period")
+        );
+        assert_eq!(shared.stop(), None);
+    }
 }

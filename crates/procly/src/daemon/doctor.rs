@@ -125,6 +125,8 @@ struct Holder {
     occupant: Occupant,
     /// The Job or the Service of Procly it is, `None` for what Procly did not start.
     runner: Option<Runner>,
+    /// The command the prompt offers an agent that started it: `None` for what only the agent knows how it started.
+    stop: Option<String>,
     /// The command that shows it, and stops nothing.
     look: String,
     ports: Vec<u16>,
@@ -151,9 +153,13 @@ pub(crate) fn command_lines<'a>(commands: impl IntoIterator<Item = &'a str>) -> 
 /// What holds a port, as a message tells it: the occupant, and what of Procly it is when it is.
 pub(super) fn held_by(occupant: &Occupant, runner: Option<&Runner>) -> String {
     let occupant = occupant_text(occupant);
-    match runner {
-        Some(runner) => format!("{occupant}, which {} runs", runner.text()),
-        None => format!("{occupant}, which Procly did not start"),
+    let Some(runner) = runner else {
+        return format!("{occupant}, which Procly did not start");
+    };
+    let held_by = format!("{occupant}, which {} runs", runner.text());
+    match runner.needs() {
+        Some(needs) => format!("{held_by}, {needs}"),
+        None => held_by,
     }
 }
 
@@ -186,9 +192,15 @@ fn prompt_lines(commands: &[String], holders: &[Holder]) -> Vec<String> {
             ),
             format!("- {}", holder.look),
         ]);
-        match holder.runner.as_ref().and_then(Runner::stop) {
+        match &holder.stop {
             Some(stop) => lines.extend([
-                "If you started it, stop it with the command below, then say what you stopped:".to_owned(),
+                if matches!(holder.runner, Some(Runner::Shared { .. })) {
+                    "If you started it and the Worktrees that need it can do without it, stop it with the command \
+                     below, then say what you stopped:"
+                } else {
+                    "If you started it, stop it with the command below, then say what you stopped:"
+                }
+                .to_owned(),
                 format!("- {stop}"),
             ]),
             None => lines.push(
@@ -292,6 +304,11 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
             lease.port_name,
             held_by(&occupant, runner.as_ref()),
         ));
+        // What the prompt offers to stop: what Procly has a command for, and the Shared container by its own.
+        let offered = match &runner {
+            Some(Runner::Shared { .. }) => stop.clone(),
+            runner => runner.as_ref().and_then(Runner::stop),
+        };
         match (runner.as_ref().and_then(Runner::stop).or(stop), &occupant) {
             (Some(stop), _) => fixes.push(stop),
             (None, Occupant::Unknown { find, .. }) => fixes.push(find.clone()),
@@ -304,6 +321,7 @@ fn leased_ports(registry: &Registry) -> (Check, Vec<String>) {
                     .as_ref()
                     .map_or_else(|| look_command(port, &occupant), Runner::look),
                 runner,
+                stop: offered,
                 occupant,
                 ports: vec![port],
             }),
@@ -864,6 +882,7 @@ mod tests {
         let holder = |port: u16, occupant: Occupant| Holder {
             look: look_command(port, &occupant),
             runner: None,
+            stop: None,
             occupant,
             ports: vec![port],
         };

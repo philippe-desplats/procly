@@ -835,12 +835,16 @@ impl Composes {
     }
 
     /// The key of the running container Procly started or adopted as the service `compose` of the project `project`,
-    /// with the directory of its compose file.
-    pub(crate) fn run_by(&self, project: &str, compose: &str) -> Option<(ComposeKey, PathBuf)> {
+    /// with the directory of its compose file and the Worktrees that need it, without those whose directory no longer
+    /// exists.
+    pub(crate) fn run_by(&self, project: &str, compose: &str) -> Option<(ComposeKey, PathBuf, Vec<PathBuf>)> {
         self.table().iter().find_map(|(key, container)| {
             let state = container.state();
             let docker = &state.alive.as_ref()?.docker;
-            (docker.project == project && docker.compose == compose).then(|| (key.clone(), docker.project_dir.clone()))
+            (docker.project == project && docker.compose == compose).then(|| {
+                let needed_by = state.worktrees.iter().filter(|path| path.exists()).cloned().collect();
+                (key.clone(), docker.project_dir.clone(), needed_by)
+            })
         })
     }
 

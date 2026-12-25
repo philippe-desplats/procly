@@ -659,7 +659,7 @@ Up to v0.1, `procly up` printed an `http` URL and the port of the health check a
 
 A Service found running is reached where it runs, whatever its Worktree reads now: `up` answers `reused` with the Leases it was started on, those of its Worktree even once that Worktree was switched to a Pinned branch, and a Port name declared since is left out until the Service starts again. For a Compose service they are the Leases among the ports its container publishes. A Lease declared [`foreign`](#a-port-for-a-test-runner) prints by its Port name, without a URL, since the Service does not listen on it.
 
-When a Process service or a Group does not become healthy and something answers on a port of one of its Leases, `up` and `restart` name it on stderr after the output of the Service, with the command that stops or finds it: a container, a process started outside Procly, or the Job or Service of Procly that runs it, with its Worktree. A Lease declared `foreign` is left out.
+When a Process service or a Group does not become healthy and something answers on a port of one of its Leases, `up` and `restart` name it on stderr after the output of the Service, with the command that stops or finds it: a container, a process started outside Procly, or the Job or Service of Procly that runs it, with its Worktree. A Shared container is named with the Worktrees that need it, and the command given is `docker stop <container>`, as in [`leased_ports`](doctor.md#the-checks). A Lease declared `foreign` is left out.
 
 ```text
 procly: warning: port 24081 of its Lease is held by process 4812 node, which service api of /home/me/app-login runs, stop it with `cd /home/me/app-login && procly down api`
