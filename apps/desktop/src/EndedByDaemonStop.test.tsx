@@ -298,6 +298,22 @@ describe("what a Daemon stop ended, on the Worktree", () => {
     expect(within(drawer).queryByText("Declared, never started.")).toBeNull();
   });
 
+  it.each([
+    ["the list names", { services: ["web"] }],
+    ["a listed Group covers", { services: ["dev"], covered: ["web"] }],
+  ])("gives in the drawer, for a Service %s, the command of the Next line to copy", async (_, listed) => {
+    const { calls, copied } = rust({ ...ENDED, ...listed });
+
+    const drawer = await drawerOf("web");
+
+    expect(drawer.querySelector(".copybox code")?.textContent).toBe(COMMAND);
+    // Enter runs "Copy Up Command", which the bottom bar names.
+    expect(screen.getByRole("button", { name: "Copy Up Command" })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(copied).toEqual([COMMAND]);
+    expect(acts(calls)).toEqual([]);
+  });
+
   it("still says in the drawer that a Service no Daemon stop ended never started", async () => {
     rust({ ...ENDED, services: ["web"] });
 
@@ -305,6 +321,7 @@ describe("what a Daemon stop ended, on the Worktree", () => {
 
     expect(await within(drawer).findByText("Declared, never started.")).toBeInTheDocument();
     expect(drawer).toHaveTextContent("Next Nothing to do.");
+    expect(drawer.querySelector(".copybox code")?.textContent).toBe(`(cd ${PATH} && procly up worker)`);
   });
 
   it("dismisses the list from there too", async () => {

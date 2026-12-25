@@ -175,8 +175,8 @@ function lineKey(line: NeedsYou): string {
 
 /**
  * One item of Needs you, picked like any row, with the actions that fix it beside it. A Foreign process is stopped by
- * hand, so its line copies the command. A Seen failure keeps its line and offers to be marked as Unseen. What the last
- * Daemon stop ended is several items at once, so its line picks none.
+ * hand, so its line copies the command. A Seen failure keeps its line and offers to be marked as Unseen. What a Daemon
+ * stop ended is several items at once, so its line picks none.
  */
 function Line({
   line,

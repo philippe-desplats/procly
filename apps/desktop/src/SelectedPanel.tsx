@@ -355,6 +355,10 @@ function Actions({
           running={runs(service)}
           restartable={service.restartable}
           neverStarted={service.state === "stopped"}
+          // What a Daemon stop ended is started again as a whole: `up` of one Service drops a listed Group from the list.
+          startCommand={
+            service.state === "stopped" ? startCommandAfterStop(selected.worktree, service.service) : null
+          }
           failed={failed}
           onChanged={onChanged}
           onRefused={onRefused}
