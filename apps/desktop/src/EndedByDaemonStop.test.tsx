@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./App";
 import { createDaemonStore, type NeedsYou, type Update } from "./daemon";
+import type { ContextEntry } from "./protocol/ContextEntry";
 import type { EndedByDaemonStop } from "./protocol/EndedByDaemonStop";
 import type { EndedLabel } from "./protocol/EndedLabel";
 import type { Response } from "./protocol/Response";
@@ -87,6 +88,7 @@ function rust(
           return dismissed ?? { response: "status", ...report(null) };
         case "refresh":
         case "stop_follow":
+        case "show_context_menu":
           return undefined;
         default:
           return Promise.reject(new Error(`unexpected command ${command}`));
@@ -312,6 +314,32 @@ describe("what a Daemon stop ended, on the Worktree", () => {
     fireEvent.keyDown(document.body, { key: "Enter" });
     expect(copied).toEqual([COMMAND]);
     expect(acts(calls)).toEqual([]);
+  });
+
+  it.each([
+    ["the list names", { services: ["web"] }],
+    ["a listed Group covers", { services: ["dev"], covered: ["web"] }],
+  ])("gives in the right-click menu, for a Service %s, the command of the Next line", async (_, listed) => {
+    const { calls } = rust({ ...ENDED, ...listed });
+    await section();
+    const services = within(screen.getByRole("main")).getByRole("region", { name: "Services" });
+
+    /** The text "Copy Up Command" copies, in the menu a right-click on the tile of `service` shows. */
+    async function upCommandOf(service: string): Promise<string | undefined> {
+      const shown = (): Rust["calls"] => calls.filter(({ command }) => command === "show_context_menu");
+      const before = shown().length;
+      fireEvent.contextMenu(within(services).getByRole("button", { name: new RegExp(`^${service}`) }));
+      await waitFor(() => {
+        expect(shown()).toHaveLength(before + 1);
+      });
+      const { entries } = (shown()[before] as Rust["calls"][number]).args as { entries: ContextEntry[] };
+      return entries.flatMap((entry) =>
+        entry.kind === "copy" && entry.title === "Copy Up Command" ? [entry.text] : [],
+      )[0];
+    }
+
+    expect(await upCommandOf("web")).toBe(COMMAND);
+    expect(await upCommandOf("worker")).toBe(`(cd ${PATH} && procly up worker)`);
   });
 
   it("still says in the drawer that a Service no Daemon stop ended never started", async () => {
