@@ -28,6 +28,11 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     } = registry;
     let cwd = topology::canonicalize(cwd)?;
     let here = topology::resolve(&cwd)?;
+    // Without `all`, the one Worktree reported, the asker's own, which no other Repository waits for.
+    let mut alone = here.as_ref().filter(|_| !all).map(here_placed);
+    // Every `git` call from here on holds up what is told of other Repositories, down to where their Services are
+    // reached and whether a process on a Lease is expected there.
+    let _others_waiting = topology::others_waiting();
     let owned = owned(registry);
     let statuses = jobs.statuses();
     let mut services = services.statuses();
@@ -55,10 +60,10 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     let mut repositories: Vec<RepositoryStatus> = git_common_dirs
         .into_iter()
         .map(|git_common_dir| {
-            let worktrees = match (&here, all) {
-                // One more git call, as the listing of every Worktree of the Repository is not made.
-                (Some(here), false) => vec![here_placed(here)],
-                _ => worktrees(git_common_dir, &known),
+            // Without `all`, the only Repository is the one of `alone`.
+            let worktrees = match alone.take() {
+                Some(placed) => vec![placed],
+                None => worktrees(git_common_dir, &known),
             };
             RepositoryStatus {
                 git_common_dir: git_common_dir.clone(),
@@ -219,7 +224,8 @@ struct Placed {
     git_unreadable: Option<String>,
 }
 
-/// The Worktree `here`, the only one reported without `all`.
+/// The Worktree `here`, the only one reported without `all`, with one more `git` call to read its branch, as the
+/// listing of every Worktree of the Repository is not made.
 fn here_placed(here: &Topology) -> Placed {
     let (branch, git_unreadable) = match topology::branch(&here.worktree.path) {
         Ok(branch) => (branch, None),
