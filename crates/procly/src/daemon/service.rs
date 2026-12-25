@@ -454,6 +454,16 @@ impl Services {
             .collect()
     }
 
+    /// Every running Service that nothing asked to stop, with its Topology and by name, which [`Services::stop_all`] is
+    /// about to end. One that a `down` is stopping is not one of them.
+    pub(crate) fn unasked_to_stop(&self) -> Vec<(Topology, String)> {
+        self.table()
+            .iter()
+            .filter(|(_, service)| service.is_running() && !service.is_stopping())
+            .map(|((_, name), service)| (service.topology.clone(), name.clone()))
+            .collect()
+    }
+
     /// Stops the tree of every running Service and waits until they are gone, for a Daemon about to exit.
     pub(crate) async fn stop_all(&self) {
         let running: Vec<_> = self

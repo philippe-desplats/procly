@@ -15,7 +15,7 @@ use crate::topology::{self, Topology};
 /// Releases the Worktree holding `path`, logging who asked: stops its Services and Jobs with their whole trees, drops
 /// the held environment of every Service of it, lets go of its Compose services, then releases its Leases, apart
 /// from those of its Pinned branch and those a container still runs on. The Daemon then forgets every ended Job and
-/// ended Service of the Worktree. Its Logical resources are kept and named. Running it again, or in a Worktree Procly
+/// ended Service of the Worktree, what the last Daemon stop ended included. Its Logical resources are kept and named. Running it again, or in a Worktree Procly
 /// never saw, releases nothing. It then applies the Retention policy of the Isolated containers of the Worktrees
 /// already removed. Last, once nothing of the Worktree runs any more, it deletes its output directory.
 ///
@@ -131,6 +131,12 @@ fn release_leases(
             .release_worktree(&topology.git_common_dir, &topology.worktree.path, branch, &running)?;
     report.leases = leases;
     report.kept_leases = kept;
+    if let Err(error) = registry.ended.forget(&topology.worktree.path) {
+        report.warnings.push(format!(
+            "what the last Daemon stop ended is still listed: {:#}",
+            anyhow::Error::from(error)
+        ));
+    }
     // The aliases of the Leases just released go with them.
     report.warnings.extend(registry.portless.prune(&registry.leases));
     // The Leases are released whatever the configuration says, a broken one only hides the resources.

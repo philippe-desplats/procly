@@ -930,6 +930,7 @@ function Center({
           onRelease={onRelease}
           onNeedEditor={onNeedEditor}
           onShowOrphans={onShowOrphans}
+          onChanged={acts.onChanged}
         />
       );
     default: {

@@ -6,18 +6,18 @@ use std::path::{Path, PathBuf};
 use super::{Registry, environment, expected, foreign, foreign_cache};
 use crate::config::{Config, IsolationMode};
 use crate::protocol::{
-    CoveredService, JobStatus, LeaseHeld, RepositoryStatus, ServiceState, ServiceStatus, StaleLease, StatusReport,
-    WorktreeStatus,
+    CoveredService, EndedByDaemonStop, JobStatus, LeaseHeld, RepositoryStatus, ServiceState, ServiceStatus, StaleLease,
+    StatusReport, WorktreeStatus,
 };
 use crate::topology::{self, Topology, Worktree};
 
 /// The Worktree holding `cwd`, or with `all` every Worktree of every Repository the Daemon ran a Service or a Job
-/// in, plus the Repository holding `cwd`. Outside any Repository, the Jobs started in `cwd` stand in for the
-/// Worktree. Each Worktree also lists its Foreign processes, which every process group and container Procly runs
-/// is not, without the ones its configuration expects, see [`expected::is_expected`]. A Service is `restartable` when
-/// an environment is `held` for it. Each Worktree git lists also gets a `stopped` row for each Service its
-/// `procly.toml` declares that has no row, see [`list_stopped`], and a Worktree git no longer lists gets none, without
-/// its configuration being read.
+/// in, or whose Services and Jobs the last Daemon stop ended, plus the Repository holding `cwd`. Outside any Repository,
+/// the Jobs started in `cwd` stand in for the Worktree. Each Worktree also lists its Foreign processes, which every
+/// process group and container Procly runs is not, without the ones its configuration expects, see
+/// [`expected::is_expected`]. A Service is `restartable` when an environment is `held` for it. Each Worktree git lists
+/// also gets a `stopped` row for each Service its `procly.toml` declares that has no row, see [`list_stopped`], and a
+/// Worktree git no longer lists gets none, without its configuration being read.
 pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Result<StatusReport> {
     let Registry {
         jobs,
@@ -43,12 +43,8 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         status.covers = covers(registry, topology, status);
     }
     let containers = composes.isolated();
-    // Every Worktree the Daemon ran something in.
-    let known: Vec<Topology> = services
-        .iter()
-        .map(|(topology, _)| topology.clone())
-        .chain(statuses.iter().filter_map(|(topology, _)| topology.clone()))
-        .collect();
+    let ended = registry.ended.reports();
+    let known = known(&services, &statuses, &ended);
 
     let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
     let mut git_common_dirs: Vec<PathBuf> = here.iter().map(|here| here.git_common_dir.clone()).collect();
@@ -84,6 +80,10 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                             .map(|(_, container)| container.clone())
                             .collect(),
                         leases: leases_of(registry, git_common_dir, &placed),
+                        ended_by_daemon_stop: ended
+                            .iter()
+                            .find(|(topology, _)| topology.worktree.path == placed.worktree.path)
+                            .map(|(_, ended)| ended.clone()),
                         worktree: placed.worktree,
                         branch: placed.branch,
                         listed: placed.listed,
@@ -126,6 +126,21 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         jobs_outside_repositories: jobs_outside(&statuses, all, here.is_none(), &cwd),
         unlisted_leases,
     })
+}
+
+/// Every Worktree the Daemon ran something in, or whose Services and Jobs the last one ended.
+fn known(
+    services: &[(Topology, ServiceStatus)],
+    jobs: &[(Option<Topology>, JobStatus)],
+    ended: &[(Topology, EndedByDaemonStop)],
+) -> Vec<Topology> {
+    services
+        .iter()
+        .map(|(topology, _)| topology)
+        .chain(jobs.iter().filter_map(|(topology, _)| topology.as_ref()))
+        .chain(ended.iter().map(|(topology, _)| topology))
+        .cloned()
+        .collect()
 }
 
 /// The Leases none of `repositories` carries, under a Worktree or as a Pinned branch Lease, in the order of the
@@ -452,6 +467,7 @@ mod tests {
                 })
                 .collect(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 

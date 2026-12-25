@@ -129,7 +129,7 @@ fn banners_of(failed: &[&NeedsYou], report: &StatusReport) -> Vec<Banner> {
     each
 }
 
-/// The banner of one failure. A Foreign process is not a failure and has none.
+/// The banner of one failure. What a Daemon stop ended and a Foreign process are not failures and have none.
 fn banner_of(item: &NeedsYou, report: &StatusReport) -> Option<Banner> {
     match item {
         NeedsYou::Service {
@@ -148,7 +148,7 @@ fn banner_of(item: &NeedsYou, report: &StatusReport) -> Option<Banner> {
                 .map_or_else(|| "Outside any Worktree".to_owned(), |path| label_of(report, path)),
             place: Some(item.place()),
         }),
-        NeedsYou::Foreign { .. } => None,
+        NeedsYou::DaemonStop { .. } | NeedsYou::Foreign { .. } => None,
     }
 }
 
@@ -397,6 +397,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 

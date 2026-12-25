@@ -17,7 +17,7 @@ use nix::sys::signal::Signal;
 
 use super::process_group::{self, DRAIN_TIMEOUT, Pid, STOP_TIMEOUT, kill_group, signal_group};
 use crate::output::{self, ENDED_JOBS_PER_WORKTREE, ENDED_JOBS_TOTAL, Follow, OutputBuffer};
-use crate::protocol::{JobEnd, JobState, JobStatus, StartOutcome};
+use crate::protocol::{InterruptedJob, JobEnd, JobState, JobStatus, StartOutcome};
 use crate::topology::Topology;
 
 const PTY_SIZE: PtySize = PtySize {
@@ -305,6 +305,18 @@ impl Jobs {
             .values()
             .filter(|job| job.end.borrow().is_none())
             .map(|job| job.pid.as_raw())
+            .collect()
+    }
+
+    /// Every running Job of a Worktree with its Topology, in the order they started, which [`Jobs::kill_all`] is about
+    /// to interrupt. A Job started outside any Repository has no Worktree to be told in, and is left out.
+    pub(crate) fn interrupted(&self) -> Vec<(Topology, InterruptedJob)> {
+        self.statuses()
+            .into_iter()
+            .filter(|(_, job)| matches!(job.state, JobState::Running))
+            .filter_map(|(topology, JobStatus { id, command, cwd, .. })| {
+                Some((topology?, InterruptedJob { id, command, cwd }))
+            })
             .collect()
     }
 

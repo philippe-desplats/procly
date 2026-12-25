@@ -55,6 +55,20 @@ export function matchesFilter(
   return fields.some((field) => field.toLowerCase().includes(wanted));
 }
 
+/** Whether a filter keeps what the last Daemon stop ended in `worktree`: by one of its Services or Jobs. */
+export function matchesEnded(
+  query: string,
+  worktree: Pick<WorktreeStatus, "path" | "ended_by_daemon_stop">,
+): boolean {
+  const ended = worktree.ended_by_daemon_stop ?? null;
+  return (
+    ended !== null &&
+    [...ended.services, ...ended.jobs.map((job) => job.command)].some((name) =>
+      matchesFilter(query, name, worktree.path, []),
+    )
+  );
+}
+
 /** The items of a Worktree a filter keeps, by kind, with how many that is out of how many it has. */
 export function matchingItems(worktree: WorktreeStatus, query: string) {
   const keeps = (name: string, ports: (number | null)[]): boolean =>

@@ -1,5 +1,5 @@
 import type { FailureKey, NeedsYou } from "./daemon";
-import { matchedCount, matchesOutsideJob, matchingItems, useFilter } from "./filter";
+import { matchedCount, matchesEnded, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { basename, worktreeTooltip } from "./labels";
 import { isSeen, useFailed } from "./needs-you";
@@ -43,7 +43,11 @@ export function TileGroups({
   const outside = report.jobs_outside_repositories.filter((job) => matchesOutsideJob(query, job));
   const matched = worktrees.reduce((total, { kept }) => total + kept.shown, outside.length);
   if (query !== "" && matched === 0) {
-    return <NoMatch />;
+    // What the last Daemon stop ended has a line in Needs you and no tile, so its match shows above.
+    const above = report.repositories.some((repository) =>
+      repository.worktrees.some((worktree) => matchesEnded(query, worktree)),
+    );
+    return above ? null : <NoMatch />;
   }
   return (
     <div className="tile-groups">
