@@ -154,7 +154,7 @@ Allow banners for Procly in System Settings > Notifications first, since macOS d
 
 ### Open at login
 
-1. In Settings, "Open at login" is off on a Mac that never had it. Turn it on and check `~/Library/LaunchAgents` for a `com.pdesplats.procly-app` file, and System Settings under Login Items.
+1. In Settings, "Open at login" is off on a Mac that never had it. Turn it on and check `~/Library/LaunchAgents` for `Procly.plist`, with the label `Procly` and the argument `--hidden`, and System Settings under Login Items.
 2. Log out and in. The app starts with no window and no Dock icon, only the glyph, and it has not started the Daemon.
 3. Remove the app from Login Items in System Settings. Open Settings again: the switch reads off, since its state comes from the system and is never stored.
 4. Start the app by hand with the switch on: it opens its window, since only the login launch passes `--hidden`.
