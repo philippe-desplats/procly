@@ -7,7 +7,7 @@
 
 **A local supervisor for coding agents, built for parallel git worktrees**
 
-Agents call `procly up` instead of starting dev servers and containers themselves, so parallel agents and parallel worktrees never duplicate a process, a container or a port.
+Agents call `procly up` instead of starting dev servers and containers themselves, so parallel agents and parallel worktrees never duplicate a process, a container or a port. Procly comes as a command line and a macOS desktop app over the same Daemon.
 
 [![CI](https://github.com/philippe-desplats/procly/actions/workflows/ci.yml/badge.svg)](https://github.com/philippe-desplats/procly/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/philippe-desplats/procly?sort=semver)](https://github.com/philippe-desplats/procly/releases)
@@ -44,6 +44,7 @@ Procly is a single per-user Daemon that owns every Service, port and container a
 - **Self-check**: `procly doctor` checks the installation and the Repository, and gives the command that fixes each problem.
 - **Integrations**: `procly mcp` serves the Daemon verbs as MCP tools, `procly worktree hooks` makes Worktrunk run `worktree init` and `worktree release`, and with `portless = true` each HTTP Lease gets a Portless alias that does not change from one Worktree to the next.
 - **Built for agents to parse**: stable exit codes, and a versioned `--json` document on every command but `guard` and `mcp`.
+- **[Desktop app](#desktop-app) for macOS**: see what runs and what needs you across every Repository and Worktree, read the Output and act from the keyboard.
 
 ## Installation
 
@@ -164,6 +165,35 @@ Every command but `guard`, `mcp` and a bare `daemon` accepts `--json` and then p
 To point your agents at Procly, run `procly agent install` once and commit what it writes. The Guard covers Claude Code: it reads each Bash call through a `PreToolUse` hook, lets unknown commands through without asking the Daemon, and denies a known dev-server or `docker compose up` command with the equivalent Procly command. See [Steering agents to Procly](docs/agents.md).
 
 Agents that prefer MCP to a shell can use `procly mcp`, a stdio MCP server whose tools return the `--json` document of `run`, `wait`, `logs`, `up`, `down`, `env`, `status`, `worktree init`, `worktree release`, `gc` and `doctor`. You register it with your agent yourself, for example `claude mcp add procly -- procly mcp`, and Procly writes no agent configuration. See [The MCP server](docs/mcp.md).
+
+## Desktop app
+
+The desktop app, `Procly.app` for macOS 13 or newer, is for the developer who keeps an eye on several agents: see at a glance what runs and what needs you across your Repositories and Worktrees, read the Output of what broke, and act from the keyboard.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/desktop-overview-dark.png">
+  <img src="docs/desktop-overview-light.png" alt="The Overview: what needs you, the tiles of each Worktree and the Output of a failed Service" width="720">
+</picture>
+</div>
+
+- The sidebar lists your Repositories and their Worktrees, with the reason under a Worktree that needs you: a Service or a Job that failed, or a Foreign process. Doctor, Orphans and Settings sit at its foot.
+- The Overview pins what needs you on top, then draws a tile for each Process service, Isolated Compose service, Job and Foreign process, grouped by Worktree.
+- The Output drawer is docked under the tiles, with 1 tab that follows the selection and the tabs you pin. A new failure pins its own.
+- The bottom bar shows the state of the Daemon and what Enter does for the selection.
+- `⌘K` opens the Actions panel for the selection, its Worktree and Procly, and typing on a list filters it by name, Worktree or port.
+- Doctor shows the checks of `procly doctor` with the command that fixes each problem, Orphans deletes the Orphans you tick, and Settings holds your preferences, such as the editor and the terminal to open a Worktree in.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/desktop-actions-dark.png">
+  <img src="docs/desktop-actions-light.png" alt="The Actions panel open over the screen of a Worktree" width="720">
+</picture>
+</div>
+
+The app holds no logic of its own: it is a client of the same Daemon as the command line, over the same socket, and runs `procly doctor` and `procly daemon stop` through the copy of `procly` it embeds ([ADR 0009](docs/adr/0009-cli-is-the-contract.md), [ADR 0017](docs/adr/0017-the-desktop-app-is-a-workbench.md)). Its menu bar glyph shows when something needs you, and turns to an outline when the Daemon cannot be reached.
+
+Install it with [its Homebrew cask](#homebrew).
 
 ## Try it without touching your setup
 
