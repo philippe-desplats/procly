@@ -432,6 +432,7 @@ mod tests {
                 worktrees,
             }],
             jobs_outside_repositories: Vec::new(),
+            unlisted_leases: Vec::new(),
         }
     }
 

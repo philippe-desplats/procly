@@ -9,6 +9,8 @@ import { REFRESH_REQUESTED, checksWithoutDaemon, type DoctorDocument } from "./d
 import { MENU_CHOICE } from "./menu";
 import machine from "./fixtures/doctor.json";
 import leasedEnvDoctor from "./fixtures/doctor-leased-env.json";
+import leasedOnlyDoctor from "./fixtures/doctor-leased-only.json";
+import leasedRemovedDoctor from "./fixtures/doctor-leased-removed.json";
 import leasedSecondaryDoctor from "./fixtures/doctor-leased-secondary.json";
 import noDaemon from "./fixtures/doctor-no-daemon.json";
 import drift from "./fixtures/doctor-release-drift.json";
@@ -16,7 +18,9 @@ import repairs from "./fixtures/doctor-worktree-repairs.json";
 import ofWorktree from "./fixtures/doctor-worktree.json";
 import recordedGc from "./fixtures/gc.json";
 import leasedEnv from "./fixtures/status-leased-env.json";
+import leasedOnly from "./fixtures/status-leased-only.json";
 import leasedPinned from "./fixtures/status-leased-pinned.json";
+import leasedRemoved from "./fixtures/status-leased-removed.json";
 import leasedSecondary from "./fixtures/status-leased-secondary.json";
 import recorded from "./fixtures/status.json";
 import type { Response } from "./protocol/Response";
@@ -664,6 +668,16 @@ describe("the actions that show where a problem is", () => {
       lease: "of a secondary Port name",
       recordedStatus: leasedSecondary,
       recordedDoctor: leasedSecondaryDoctor,
+    },
+    {
+      lease: "of a Worktree removed without a release",
+      recordedStatus: leasedRemoved,
+      recordedDoctor: leasedRemovedDoctor,
+    },
+    {
+      lease: "of a Repository that holds only Leases",
+      recordedStatus: leasedOnly,
+      recordedDoctor: leasedOnlyDoctor,
     },
   ])(
     "offers Show the Process for a Foreign process on the Lease $lease, and it selects it",

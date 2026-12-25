@@ -239,7 +239,9 @@ A Worktree lists under `leases` every Lease it holds, main and secondary Port na
 "leases":[{"service":"web","port_name":"debug","port":24002},{"service":"web","port_name":"http","port":24001}]
 ```
 
-A Worktree on a Pinned branch also lists the Leases of that branch, which the Main worktree never does. The list is `[]` for a Worktree that holds no Lease. The key is left out when the Leases cannot be read, and a Daemon older than the key sends none. It was added without a change of the schema version. The text of `procly status` does not show the Leases. The status lists a Repository for what the Daemon ran in it, as before: with `--all`, a Repository that only holds Leases is not listed, unless it holds the current directory.
+A Worktree on a Pinned branch also lists the Leases of that branch, which the Main worktree never does. The list is `[]` for a Worktree that holds no Lease. The key is left out when the Leases cannot be read, and a Daemon older than the key sends none. It was added without a change of the schema version. The text of `procly status` does not show the Leases.
+
+The status lists a Repository for what the Daemon ran in it, and the one holding the current directory. A Repository that only holds Leases is not listed, except by `--all` while a process Procly did not start holds one of its leased ports, wherever that process runs: a process listening on TCP outside the process groups of the Services and Jobs of Procly, or a running container of a compose project Procly did not start or adopt. A process expected on a Lease declared `foreign` does not count, see [Foreign processes](daemon.md#foreign-processes). The Repository then reads as any other, so that the Foreign process is listed under its Worktree when it runs in one, and it leaves the status once the port is free. A removed Repository is never listed this way.
 
 A Repository lists under `pinned_leases` every Lease bound to one of its Pinned branches, in the shape of `leases`, whether a Worktree has that branch checked out or not, so the port of a branch Lease stays known once its Worktree is removed:
 
@@ -248,6 +250,14 @@ A Repository lists under `pinned_leases` every Lease bound to one of its Pinned 
 ```
 
 A Lease of a Worktree on that branch is listed both there and under the `leases` of the Worktree. The key is left out when there is none, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
+
+With `--all`, the document lists at its top, under `unlisted_leases`, every Lease that no `leases` of a Worktree and no `pinned_leases` of a Repository in it carries, in the shape of `leases`, such as the Lease of a Worktree removed without a [release](worktree-release.md) that has no row, and the Leases of a Repository that is not listed. A port is held by 1 Lease at most, so a Foreign process on one of these ports is on a leased port:
+
+```json
+"unlisted_leases":[{"service":"web","port_name":"http","port":24002}]
+```
+
+The key is left out when there is none, without `--all`, when the Leases cannot be read, and by a Daemon older than the key. It was added without a change of the schema version.
 
 ### Services that never ran
 

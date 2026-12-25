@@ -354,6 +354,43 @@ pub(super) fn listening() -> Vec<(listeners::Listener, PathBuf)> {
 }
 
 impl Sighting {
+    /// The ports among `leased` that a process listening on TCP or a running container of a compose project holds,
+    /// wherever it runs, when Procly did not start it. What Procly runs now, in `owned`, or ran when the Sighting was
+    /// made is Procly's, and a process `expected` in its working directory is left out. `expected` is asked only about
+    /// a process that holds a port of `leased`.
+    pub(super) fn held(
+        &self,
+        leased: &BTreeSet<u16>,
+        owned: &Owned,
+        expected: impl Fn(&listeners::Listener, &Path) -> bool,
+    ) -> BTreeSet<u16> {
+        let mut held = BTreeSet::new();
+        for (listener, directory) in &self.listeners {
+            if owned.contains_group(listener.pgid) || self.owned.contains_group(listener.pgid) {
+                continue;
+            }
+            let on_leases: Vec<u16> = listener
+                .ports
+                .iter()
+                .copied()
+                .filter(|port| leased.contains(port))
+                .collect();
+            if !on_leases.is_empty() && !expected(listener, directory) {
+                held.extend(on_leases);
+            }
+        }
+        for (container, _) in &self.containers {
+            let (Some(project), Some(service)) = (&container.project, &container.service) else {
+                continue;
+            };
+            if owned.contains_container(project, service) || self.owned.contains_container(project, service) {
+                continue;
+            }
+            held.extend(container.ports.iter().filter(|port| leased.contains(port)));
+        }
+        held
+    }
+
     /// The Foreign processes of each of `worktrees`, in their order: the processes listening on TCP whose working
     /// directory is in the Worktree, and the running containers of compose projects whose directory is. What Procly
     /// runs now, in `owned`, or ran when the Sighting was made is Procly's, and a process `expected` in its working
@@ -592,6 +629,43 @@ mod tests {
                 }],
             ]
         );
+    }
+
+    #[test]
+    fn a_leased_port_is_held_only_by_what_procly_did_not_start_and_no_configuration_expects() {
+        let publishing = |service: &str, port: u16| {
+            let mut container = compose_container("app", service);
+            container.ports = vec![port];
+            (container, PathBuf::from("/src/app"))
+        };
+        let sighting = Sighting {
+            listeners: vec![
+                (listener(10, 3000), PathBuf::from("/anywhere")),
+                (listener(20, 3001), PathBuf::from("/src/app")),
+                (listener(30, 3002), PathBuf::from("/src/app")),
+                (listener(40, 3003), PathBuf::from("/src/runner")),
+                (listener(50, 3004), PathBuf::from("/src/app")),
+            ],
+            containers: vec![
+                publishing("db", 4000),
+                publishing("cache", 4001),
+                publishing("queue", 4002),
+                publishing("mail", 4003),
+            ],
+            owned: Owned {
+                groups: BTreeSet::from([20]),
+                containers: BTreeSet::from([("app".to_owned(), "cache".to_owned())]),
+            },
+        };
+        let now = Owned {
+            groups: BTreeSet::from([30]),
+            containers: BTreeSet::from([("app".to_owned(), "queue".to_owned())]),
+        };
+        let leased = BTreeSet::from([3000, 3001, 3002, 3003, 4000, 4001, 4002]);
+
+        let held = sighting.held(&leased, &now, |_, directory| directory == Path::new("/src/runner"));
+
+        assert_eq!(held, BTreeSet::from([3000, 4000]));
     }
 
     fn named(command: &str) -> listeners::Listener {
