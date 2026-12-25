@@ -706,9 +706,18 @@ mod tests {
         let client = DaemonClient::new(state.clone(), PathBuf::from("/p/bin/procly"))
             .with_status_deadline(Duration::from_millis(10));
         failed_status(&client);
-        let _queued = fill_queue(&state);
+        let queued = fill_queue(&state);
+        // A child another test is starting holds a copy of each descriptor until it runs its program, so the socket
+        // may outlive the drop, as it does here for as long as this copy lives.
+        let copy = listener.try_clone().expect("the listener is copied");
         // Gone, its socket file left behind.
         drop(listener);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(copy);
+        });
+        // Only the closed socket ends a connection still in its queue, so the refresh waits for that.
+        let _ = (&queued[0]).read(&mut [0]);
 
         client.stop_waiting();
         let error = failed_status(&client);
