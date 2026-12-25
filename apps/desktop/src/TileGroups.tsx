@@ -1,4 +1,5 @@
 import type { FailureKey, NeedsYou } from "./daemon";
+import { startCommandAfterStop } from "./ended-by-daemon-stop";
 import { matchedCount, matchesEnded, matchesOutsideJob, matchingItems, useFilter } from "./filter";
 import { NoMatch } from "./FilterField";
 import { basename, worktreeTooltip } from "./labels";
@@ -43,7 +44,7 @@ export function TileGroups({
   const outside = report.jobs_outside_repositories.filter((job) => matchesOutsideJob(query, job));
   const matched = worktrees.reduce((total, { kept }) => total + kept.shown, outside.length);
   if (query !== "" && matched === 0) {
-    // What the last Daemon stop ended has a line in Needs you and no tile, so its match shows above.
+    // What a Daemon stop ended has a line in Needs you and no tile, so its match shows above.
     const above = report.repositories.some((repository) =>
       repository.worktrees.some((worktree) => matchesEnded(query, worktree)),
     );
@@ -142,7 +143,7 @@ export function ServiceTile({
   at,
 }: {
   service: ServiceStatus;
-  /** The Worktree of the Service, whose list of what the last Daemon stop ended the tile tells of. */
+  /** The Worktree of the Service, whose list of what a Daemon stop ended the tile tells of. */
   worktree: WorktreeStatus;
   seen: FailureKey[];
   at: number;
@@ -155,10 +156,7 @@ export function ServiceTile({
   };
   const failed = useFailed(key);
   const marked = isSeen(seen, key);
-  const ended = worktree.ended_by_daemon_stop ?? null;
-  // A Service a listed Group covered ended with it, and only the Group is listed.
-  const endedByStop =
-    ended !== null && [...ended.services, ...(ended.covered ?? [])].includes(service.service);
+  const endedByStop = startCommandAfterStop(worktree, service.service) !== null;
   return (
     <Tile
       target={{ kind: "service", worktree: worktree.path, service: service.service }}

@@ -2,17 +2,18 @@ import type { ReactNode } from "react";
 
 import { CopyBox } from "./CopyBox";
 import { useMaySend } from "./daemon-gate";
-import { dismissEnded, endedStatement, interruptedWord } from "./ended-by-daemon-stop";
+import { dismissEnded, ENDED_LOOK } from "./ended-by-daemon-stop";
 import { matchesEnded, useFilter } from "./filter";
 import { basename } from "./labels";
 import type { EndedByDaemonStop } from "./protocol/EndedByDaemonStop";
+import type { EndedLabel } from "./protocol/EndedLabel";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { Section } from "./Section";
 import { useServiceAction } from "./ServiceActions";
 import { StateGlyph } from "./StateMark";
 
 /**
- * What the developer does about the Services and Jobs the last Daemon stop ended in the Worktree at `worktree`: copies
+ * What the developer does about the Services and Jobs a Daemon stop ended in the Worktree at `worktree`: copies
  * the command that starts the Services again, or dismisses the list. The app starts nothing itself, since no
  * environment survives the Daemon that held it (ADR 0014).
  */
@@ -53,30 +54,34 @@ function EndedActs({
   );
 }
 
-/** The line of Needs you for what the last Daemon stop ended in one Worktree. It names no item the drawer could open. */
+/**
+ * The line of Needs you for what a Daemon stop ended in one Worktree, in the words Rust gives the menu bar menu too. It
+ * names no item the drawer could open.
+ */
 export function EndedLine({
+  label: { name, word, jobs },
   ended,
   worktree,
   where,
   whereTitle,
   onChanged,
 }: {
+  label: EndedLabel;
   ended: EndedByDaemonStop;
   worktree: string;
   where: ReactNode;
   whereTitle: string;
   onChanged: () => void;
 }) {
-  const { name, state, jobs } = endedStatement(ended);
   return (
     <li className="item needs-line">
       <div className="needs-text">
-        <StateGlyph tone={state.tone} glyph={state.glyph} />
+        <StateGlyph {...ENDED_LOOK} />
         <span className="item-main">
           <span className="item-name mono" title={name}>
             {name}
           </span>{" "}
-          <span className={`word tone-${state.tone}`}>{state.word}</span>
+          <span className={`word tone-${ENDED_LOOK.tone}`}>{word}</span>
         </span>
         <span className="item-where" title={whereTitle}>
           {where}
@@ -93,7 +98,7 @@ export function EndedLine({
 }
 
 /**
- * What the last Daemon stop ended in `worktree`, one row each, nothing when the Daemon lists none. The command and
+ * What a Daemon stop ended in `worktree`, one row each, nothing when the Daemon lists none. The command and
  * Dismiss act on the whole list, so a filter keeps all of it or none.
  */
 export function EndedSection({ worktree, onChanged }: { worktree: WorktreeStatus; onChanged: () => void }) {
@@ -106,18 +111,17 @@ export function EndedSection({ worktree, onChanged }: { worktree: WorktreeStatus
     ...ended.services.map((service) => ({ key: `service:${service}`, name: service, word: "ended" })),
     ...ended.jobs.map((job) => ({ key: `job:${job.id}`, name: job.command, word: "interrupted" })),
   ];
-  const { tone, glyph } = interruptedWord("ended");
   return (
-    <Section title="Ended by the last Daemon stop" meta={String(rows.length)}>
+    <Section title="Ended by a Daemon stop" meta={String(rows.length)}>
       <ul className="list">
         {rows.map((row) => (
           <li key={row.key} className="item">
-            <StateGlyph tone={tone} glyph={glyph} />
+            <StateGlyph {...ENDED_LOOK} />
             <span className="item-main">
               <span className="item-name mono" title={row.name}>
                 {row.name}
               </span>{" "}
-              <span className={`word tone-${tone}`}>{row.word}</span>
+              <span className={`word tone-${ENDED_LOOK.tone}`}>{row.word}</span>
             </span>
           </li>
         ))}

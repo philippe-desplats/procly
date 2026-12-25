@@ -5,6 +5,7 @@ import type { AppFailure } from "./protocol/AppFailure";
 import type { ClientFailure } from "./protocol/ClientFailure";
 import type { ClientFailureKind } from "./protocol/ClientFailureKind";
 import type { EndedByDaemonStop } from "./protocol/EndedByDaemonStop";
+import type { EndedLabel } from "./protocol/EndedLabel";
 import type { ForeignProcess } from "./protocol/ForeignProcess";
 import type { JobEnd } from "./protocol/JobEnd";
 import type { ProtocolMismatch } from "./protocol/ProtocolMismatch";
@@ -18,13 +19,13 @@ export type FailureKey =
   | { kind: "job"; id: string };
 
 /**
- * One line of "Needs you", derived in Rust: a failure that is not Seen, what the last Daemon stop ended in a Worktree,
+ * One line of "Needs you", derived in Rust: a failure that is not Seen, what a Daemon stop ended in a Worktree,
  * or a Foreign process.
  */
 export type NeedsYou =
   | { kind: "service"; worktree: string; service: string; started_at: number; end: ServiceEnd }
   | { kind: "job"; worktree: string | null; id: string; command: string; end: JobEnd }
-  | { kind: "daemon_stop"; worktree: string; ended: EndedByDaemonStop }
+  | { kind: "ended_by_daemon_stop"; worktree: string; label: EndedLabel; ended: EndedByDaemonStop }
   | { kind: "foreign"; worktree: string; process: ForeignProcess };
 
 /** What the window knows of the Daemon: the last answer of the poller, or why there is none. `at` is when it was read. */

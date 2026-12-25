@@ -21,7 +21,7 @@ checks: Array<Check>,
  */
 leased_ports_prompt: Array<string>, 
 /**
- * What the prompt of a coding agent says of the Services the last Daemon stop ended, one line each. Empty when
+ * What the prompt of a coding agent says of the Services a Daemon stop ended, one line each. Empty when
  * nothing is listed, and from a Daemon older than the key.
  */
 ended_prompt: Array<string>, };

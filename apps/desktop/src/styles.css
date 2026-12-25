@@ -1647,7 +1647,7 @@ body {
   font-size: var(--size-small);
 }
 
-/* What the developer does about what the last Daemon stop ended: the command to copy, which takes the width there is,
+/* What the developer does about what a Daemon stop ended: the command to copy, which takes the width there is,
    then Dismiss. In a line of Needs you it has a row of its own, under the item. */
 .ended-acts {
   display: flex;

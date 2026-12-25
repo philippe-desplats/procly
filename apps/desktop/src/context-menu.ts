@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useRef } from "react";
 
 import { useTauriEvent } from "./doctor";
+import { startCommandAfterStop } from "./ended-by-daemon-stop";
 import { logsCommand, portOf, stopCommandOf } from "./menu";
 import type { ContextEntry } from "./protocol/ContextEntry";
 import type { MenuChoice } from "./protocol/MenuChoice";
@@ -74,9 +75,13 @@ export function rowMenu(
   if (logs !== null) {
     lines.push(copy("Copy Logs Command", logs));
   }
-  // A Service that never ran has nothing to restart, its command starts it.
+  // A Service that never ran has nothing to restart, its command starts it. One a Daemon stop ended is started again
+  // with the whole list of its Worktree, as the drawer says.
   if (selected.kind === "service" && selected.service.state === "stopped") {
-    lines.push(copy("Copy Up Command", inWorktree(selected.worktree.path, ["up", selected.service.service])));
+    const up =
+      startCommandAfterStop(selected.worktree, selected.service.service) ??
+      inWorktree(selected.worktree.path, ["up", selected.service.service]);
+    lines.push(copy("Copy Up Command", up));
   } else if (selected.kind === "service") {
     lines.push(
       copy("Copy Restart Command", inWorktree(selected.worktree.path, ["restart", selected.service.service])),

@@ -40,7 +40,7 @@ pub(crate) enum LineGlyph {
     Failure,
     /// A Foreign process: the amber diamond.
     Foreign,
-    /// What the last Daemon stop ended: the amber ring.
+    /// What a Daemon stop ended: the amber ring.
     Ended,
 }
 
@@ -58,7 +58,7 @@ impl LineGlyph {
     fn of(item: &NeedsYou) -> Self {
         match item {
             NeedsYou::Service { .. } | NeedsYou::Job { .. } => Self::Failure,
-            NeedsYou::DaemonStop { .. } => Self::Ended,
+            NeedsYou::EndedByDaemonStop { .. } => Self::Ended,
             NeedsYou::Foreign { .. } => Self::Foreign,
         }
     }
@@ -178,15 +178,8 @@ fn line(item: &NeedsYou, report: &StatusReport) -> String {
                 .as_ref()
                 .map_or(what.clone(), |worktree| format!("{}: {what}", name_of(worktree)))
         }
-        NeedsYou::DaemonStop { worktree, ended } => {
-            // The words of the window, which names the Jobs only when no Service was ended.
-            let what = if ended.services.is_empty() {
-                let commands: Vec<&str> = ended.jobs.iter().map(|job| job.command.as_str()).collect();
-                format!("{} interrupted", short(&commands.join(", ")))
-            } else {
-                format!("{} ended", short(&ended.services.join(", ")))
-            };
-            format!("{}: {what} by the last Daemon stop", name_of(worktree))
+        NeedsYou::EndedByDaemonStop { worktree, label, .. } => {
+            format!("{}: {} {}", name_of(worktree), short(&label.name), label.word)
         }
         NeedsYou::Foreign { worktree, process } => {
             let what = match process {
@@ -423,6 +416,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::needs_you::EndedLabel;
 
     fn at(hour: u32, minute: u32, second: u32) -> u64 {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).expect("a date");
@@ -892,10 +886,9 @@ mod tests {
     }
 
     #[test]
-    fn a_line_names_what_the_last_daemon_stop_ended_by_service_or_by_job_when_it_ended_no_service() {
-        let stop = |services: &[&str]| NeedsYou::DaemonStop {
-            worktree: PathBuf::from("/p/work/acme/web-fix"),
-            ended: EndedByDaemonStop {
+    fn a_line_names_what_a_daemon_stop_ended_by_service_or_by_job_when_it_ended_no_service() {
+        let stop = |services: &[&str]| {
+            let ended = EndedByDaemonStop {
                 covered: Vec::new(),
                 services: services.iter().map(|&service| service.to_owned()).collect(),
                 jobs: vec![InterruptedJob {
@@ -904,7 +897,12 @@ mod tests {
                     cwd: PathBuf::from("/p/work/acme/web-fix"),
                 }],
                 start_command: None,
-            },
+            };
+            NeedsYou::EndedByDaemonStop {
+                worktree: PathBuf::from("/p/work/acme/web-fix"),
+                label: EndedLabel::of(&ended),
+                ended,
+            }
         };
 
         let shown = known(&[stop(&["web", "worker"]), stop(&[])]);
@@ -912,8 +910,8 @@ mod tests {
         assert_eq!(
             shown.needs_you,
             [
-                "web-fix: web, worker ended by the last Daemon stop",
-                "web-fix: bun test interrupted by the last Daemon stop",
+                "web-fix: web, worker ended by a Daemon stop",
+                "web-fix: bun test interrupted by a Daemon stop",
             ]
         );
         assert_eq!(shown.glyphs, [LineGlyph::Ended, LineGlyph::Ended]);

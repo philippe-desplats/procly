@@ -56,6 +56,18 @@ _Avoid_: meta-service, umbrella
 A bounded, ad hoc command started without a config entry, deduplicated by its Fingerprint and ending with an exit code. An ended Job stays known to the Daemon until a bounded retention evicts it, its Worktree is released, or the Daemon restarts.
 _Avoid_: temp, temporary process, task
 
+**Interrupted Job**:
+A Job that still ran when its Daemon was told to stop, so it never finished. It is on the Ended list of its Worktree until a Dismiss or a Worktree release, even once the same command runs again as another Job.
+_Avoid_: failed job, killed job, lost job
+
+**Ended list**:
+The Services and the Interrupted Jobs that Daemon stops ended in one Worktree, kept by the next Daemon until each Service is started again, or the whole list is dismissed or its Worktree released. Procly starts nothing of it on its own.
+_Avoid_: stopped services, lost services, restart queue
+
+**Dismiss**:
+The request that forgets the Ended list of one Worktree, and starts and stops nothing.
+_Avoid_: clear, acknowledge, mark as Seen
+
 **Fingerprint**:
 The identity of a Job, made of its Worktree, working directory and command, used to return the running Job instead of starting a duplicate.
 _Avoid_: hash, key

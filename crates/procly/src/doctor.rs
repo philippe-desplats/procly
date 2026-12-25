@@ -53,7 +53,7 @@ pub(crate) struct Report {
     /// What the prompt of a coding agent gives under the `daemon` check in place of its fix, one line each. Empty when
     /// an agent may run that fix.
     pub(crate) daemon_prompt: Vec<String>,
-    /// What the prompt of a coding agent says, after the problems, of the Services the last Daemon stop ended, as the
+    /// What the prompt of a coding agent says, after the problems, of the Services a Daemon stop ended, as the
     /// Daemon wrote it, one line each.
     pub(crate) ended_prompt: Vec<String>,
 }
@@ -600,7 +600,7 @@ pub(crate) fn text(report: &Report) -> String {
 /// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes or diagnoses it. The
 /// `leased_ports` check gets what the Daemon wrote for an agent instead of its fix, which may stop a process Procly did
 /// not start. The `daemon` check of a Daemon to restart gets [`RESTART_PROMPT`] instead of its fix, which stops what
-/// every agent runs. After the problems come the Services the last Daemon stop ended, when there are any. `None` when no
+/// every agent runs. After the problems come the Services a Daemon stop ended, when there are any. `None` when no
 /// check failed, since there is then nothing to fix and no agent is started.
 pub(crate) fn prompt(report: &Report) -> Option<String> {
     let failed: Vec<&Check> = report

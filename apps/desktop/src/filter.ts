@@ -55,7 +55,7 @@ export function matchesFilter(
   return fields.some((field) => field.toLowerCase().includes(wanted));
 }
 
-/** Whether a filter keeps what the last Daemon stop ended in `worktree`: by one of its Services or Jobs. */
+/** Whether a filter keeps what a Daemon stop ended in `worktree`: by one of its Services or Jobs. */
 export function matchesEnded(
   query: string,
   worktree: Pick<WorktreeStatus, "path" | "ended_by_daemon_stop">,

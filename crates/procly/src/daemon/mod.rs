@@ -73,7 +73,7 @@ pub(crate) use self::compose::major as compose_major;
 use self::compose::{Composes, DeclaredCompose};
 pub(crate) use self::compose::{lacks_compose_plugin, no_compose_plugin_reason};
 use self::container_record::ContainerRecords;
-use self::ended::EndedRecords;
+use self::ended::{EndedRecords, ServiceRun};
 use self::foreign_cache::ForeignCache;
 use self::held::HeldEnvironments;
 use self::index::Indexes;
@@ -155,8 +155,8 @@ impl Registry {
                 let _ = tokio::task::spawn_blocking(move || {
                     // The Services a Group covers are in `running` by their own name too, so each one that runs has its
                     // turn here, whatever took the place of its Group before.
-                    for (worktree, service) in running {
-                        ended.started(&worktree, &service, &[], |_| false);
+                    for (worktree, name) in running {
+                        ended.started(&worktree, &ServiceRun::alone(name), |_| false);
                     }
                 })
                 .await;
@@ -501,7 +501,7 @@ async fn dispatch(
     }
 }
 
-/// The status asked from `cwd`. With `dismiss`, the list of what the last Daemon stop ended in the Worktree holding
+/// The status asked from `cwd`. With `dismiss`, the list of what a Daemon stop ended in the Worktree holding
 /// `cwd` is forgotten first, and the answer is an error when it cannot be.
 async fn status(registry: &Arc<Registry>, cwd: PathBuf, all: bool, dismiss: bool) -> Response {
     let reporting = Arc::clone(registry);

@@ -1,4 +1,4 @@
-//! Stopping and restarting one Service of a Worktree, and dismissing what the last Daemon stop ended in it: each is one
+//! Stopping and restarting one Service of a Worktree, and dismissing what a Daemon stop ended in it: each is one
 //! `Request` and the `Response` comes back unchanged.
 //!
 //! The window can ask for those 3 things and nothing that starts a Service. There is no command that sends `Up`:
@@ -34,7 +34,7 @@ impl DaemonClient {
         self.send(Request::Restart { service, cwd }).await
     }
 
-    /// Has the Daemon forget what the last Daemon stop ended in the Worktree at `cwd`, with `DismissEnded`.
+    /// Has the Daemon forget what a Daemon stop ended in the Worktree at `cwd`, with `DismissEnded`.
     ///
     /// # Errors
     ///
@@ -73,7 +73,7 @@ pub(crate) async fn restart_service(
     client.restart_service(service, cwd).await
 }
 
-/// Dismisses what the last Daemon stop ended in a Worktree. It starts and stops nothing.
+/// Dismisses what a Daemon stop ended in a Worktree. It starts and stops nothing.
 ///
 /// # Errors
 ///

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::compose::{ComposeError, ComposeKey, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
 use super::doctor::held_by;
+use super::ended::ServiceRun;
 use super::environment::{self, DeclaredService, Leasing};
 use super::health::HealthCheck;
 use super::held::Admission;
@@ -849,9 +850,15 @@ fn start_service(
             outcome: StartOutcome::Started,
             ..
         } => {
-            // `touched` holds the Services a Group covers, and the Service itself when it is no Group.
+            let started = ServiceRun {
+                name: name.to_owned(),
+                covers: match relation {
+                    Relation::Group { covers } => covers.to_vec(),
+                    Relation::Covered { .. } | Relation::Alone => Vec::new(),
+                },
+            };
             let runs = |other: &str| registry.services.runs(&worktree, other);
-            registry.ended.started(&worktree, name, &touched, runs);
+            registry.ended.started(&worktree, &started, runs);
             let (registry, service) = (Arc::clone(registry), Arc::clone(service));
             tokio::spawn(async move {
                 service.ended().await;

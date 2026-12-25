@@ -45,6 +45,7 @@ export function ServiceActions({
   running,
   restartable,
   neverStarted = false,
+  startCommand = null,
   failed = false,
   onChanged,
   onRefused,
@@ -58,6 +59,8 @@ export function ServiceActions({
   restartable: boolean;
   /** Whether the Service is declared and has no row of its own, so that the command to copy starts it with `up`. */
   neverStarted?: boolean;
+  /** The command to copy in place of the one for this Service alone, see `startCommandAfterStop`. */
+  startCommand?: string | null;
   /** Whether it ended in a failure, as Rust said it. */
   failed?: boolean;
   onChanged: () => void;
@@ -67,7 +70,7 @@ export function ServiceActions({
 }) {
   const { busy, error, run } = useServiceAction(onChanged, onRefused);
   const copy = useCopy();
-  const command = commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
+  const command = startCommand ?? commandIn(cwd, `${neverStarted ? "up" : "restart"} ${name}`);
   const target = { name, where: cwd };
   const maySend = useMaySend();
   const restart = (): void => {
