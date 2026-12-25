@@ -475,7 +475,7 @@ fn held_ports(registry: &Registry, scope: &Scope, ports: &[u16], env: &[(String,
         .iter()
         .filter(|&&port| !is_foreign_lease(registry, scope, port))
         .filter_map(|&port| {
-            let (occupant, stop) = foreign::occupant(port, Some(env))?;
+            let (occupant, stop) = foreign::listening_occupant(port, Some(env))?;
             let runner = Runner::of(registry, &occupant);
             let held = format!(
                 "port {port} of its Lease is held by {}",
