@@ -5,9 +5,11 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub(crate) use procly_client::protocol::Worktree;
 
+use crate::daemon::listeners::{LOOKUP_TIMEOUT, bounded_output};
 use crate::spawn;
 
 /// The longest Worktree slug, leaving room for a prefix and a suffix in a 63-byte Postgres identifier.
@@ -23,6 +25,8 @@ pub(crate) enum TopologyError {
     },
     #[error("git {args} failed in {dir}: {stderr}")]
     Git { dir: PathBuf, args: String, stderr: String },
+    #[error("git {args} did not answer within {} s in {dir}", LOOKUP_TIMEOUT.as_secs())]
+    TimedOut { dir: PathBuf, args: String },
     #[error("git {args} printed nothing in {dir}")]
     EmptyOutput { dir: PathBuf, args: String },
     #[error("{dir} is not in a git repository")]
@@ -37,6 +41,14 @@ pub(crate) enum TopologyError {
         #[source]
         source: io::Error,
     },
+}
+
+impl TopologyError {
+    /// Why `git` told nothing, as the status says it of a Worktree, when it was stopped for not answering.
+    pub(crate) fn unanswered(&self) -> Option<String> {
+        matches!(self, Self::TimedOut { .. })
+            .then(|| format!("git did not answer within {} s", LOOKUP_TIMEOUT.as_secs()))
+    }
 }
 
 /// Where a directory sits: the Repository, identified by its common git directory, and the Worktree.
@@ -240,7 +252,8 @@ pub(crate) fn listed_roots(git_common_dir: &Path) -> Result<BTreeSet<PathBuf>, T
 }
 
 /// Runs `git` in `dir`, ignoring the `GIT_*` variables the Daemon inherited from whichever command started it,
-/// with messages in English so that a directory outside any Repository is recognized.
+/// with messages in English so that a directory outside any Repository is recognized. A `git` that has not ended
+/// after [`LOOKUP_TIMEOUT`] is stopped, so that a file system that hangs never holds up the Daemon for ever.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, TopologyError> {
     let mut command = spawn::command("git");
     for (name, _) in std::env::vars_os() {
@@ -248,15 +261,21 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, TopologyError> {
             command.env_remove(name);
         }
     }
-    let output = command
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("LC_ALL", "C")
-        .output()
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    let output = bounded_output(&mut command)
         .map_err(|source| TopologyError::Spawn {
             dir: dir.to_owned(),
             source,
+        })?
+        .ok_or_else(|| TopologyError::TimedOut {
+            dir: dir.to_owned(),
+            args: args.join(" "),
         })?;
     if output.status.success() {
         let mut stdout = output.stdout;

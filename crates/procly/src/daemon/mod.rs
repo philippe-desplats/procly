@@ -23,7 +23,7 @@ mod index;
 mod isolated_record;
 mod job;
 mod lease;
-mod listeners;
+pub(crate) mod listeners;
 mod managed;
 pub(crate) mod mismatch;
 mod off;

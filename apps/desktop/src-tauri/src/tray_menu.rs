@@ -445,6 +445,7 @@ mod tests {
             },
             branch: None,
             listed: true,
+            git_unreadable: None,
             services,
             jobs: Vec::new(),
             foreign: Vec::new(),

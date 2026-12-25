@@ -890,6 +890,10 @@ pub struct WorktreeStatus {
     /// Whether `git worktree list` still lists the Worktree. A Worktree the Daemon ran something in, and that git
     /// no longer lists, is reported with `false`.
     pub listed: bool,
+    /// Why `git` told nothing of the Worktree, which then has no `branch` and counts as `listed`. Left out when git
+    /// answered, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_unreadable: Option<String>,
     pub services: Vec<ServiceStatus>,
     pub jobs: Vec<JobStatus>,
     /// What runs in the Worktree without Procly having started it. Left out when empty, so that the status of a
@@ -1708,6 +1712,7 @@ mod tests {
             },
             branch: branch.map(str::to_owned),
             listed,
+            git_unreadable: None,
             services: vec![ServiceStatus {
                 service: "web".to_owned(),
                 port: Some(24000),
@@ -1838,6 +1843,23 @@ mod tests {
             panic!("the line decodes to a status report: {line}");
         };
         assert_eq!(report.repositories[0].worktrees[0].leases, Some(held));
+    }
+
+    #[test]
+    fn why_git_told_nothing_of_a_worktree_is_left_out_when_it_answered() {
+        let answered = status_line(worktree_status(None, true));
+        let mut unread = worktree_status(None, true);
+        unread.git_unreadable = Some("git did not answer within 5 s".to_owned());
+        let unread = status_line(unread);
+
+        assert!(!answered.contains("git_unreadable"), "{answered}");
+        for (line, expected) in [(answered, None), (unread, Some("git did not answer within 5 s"))] {
+            let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+                panic!("the line decodes to a status report: {line}");
+            };
+            let status = &report.repositories[0].worktrees[0];
+            assert_eq!(status.git_unreadable.as_deref(), expected);
+        }
     }
 
     #[test]

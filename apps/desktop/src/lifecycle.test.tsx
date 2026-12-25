@@ -113,8 +113,8 @@ describe("a Daemon that does not answer well", () => {
 
     render(<App store={createDaemonStore()} />);
 
-    await screen.findByRole("heading", { name: "The Daemon did not answer" });
-    expectCenteredScreen("The Daemon did not answer");
+    await screen.findByRole("heading", { name: "The Daemon answered with an error" });
+    expectCenteredScreen("The Daemon answered with an error");
     expectNoShell();
     expect(screen.getByText("unreadable answer from the daemon")).toBeInTheDocument();
   });
@@ -143,7 +143,7 @@ describe("a Daemon that does not answer well", () => {
 
     render(<App store={createDaemonStore()} />);
 
-    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+    await screen.findByRole("heading", { name: "The Daemon answered with an error" });
     expect(screen.queryByText(/updated at/)).not.toBeInTheDocument();
   });
 });
@@ -330,6 +330,71 @@ describe("a Daemon that stops answering", () => {
 
     expect(commands).toEqual(["last_update", "refresh"]);
     expect(screen.getByText(/Its Services may still run/)).toBeInTheDocument();
+  });
+
+  it("says that Try Again waits, and asks once, until the next answer", async () => {
+    const commands = rust(failed(UNANSWERED), { refresh: () => undefined });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    const waiting = screen.getByRole("button", { name: "Waiting for an answer…" });
+    expect(waiting).toBeDisabled();
+    expect(waiting).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(waiting);
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(commands).toEqual(["last_update", "refresh"]);
+
+    await tick({ ...failed(UNANSWERED), at_ms: AT + 8000 });
+
+    const again = screen.getByRole("button", { name: "Try Again" });
+    expect(again).toBeEnabled();
+    expect(again).toHaveFocus();
+  });
+
+  it("says that Try Again waits on the banner too, past the blocking screen that replaces it", async () => {
+    await answering({ refresh: () => undefined });
+    await tick(failed(UNANSWERED));
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(screen.getByRole("button", { name: "Waiting for an answer…" })).toBeDisabled();
+
+    await wait(30);
+
+    expect(screen.getByRole("heading", { name: "The Daemon did not answer" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Waiting for an answer…" })).toBeDisabled();
+  });
+
+  it("offers Try Again once more when the refresh could not be asked", async () => {
+    rust(failed(UNANSWERED), { refresh: () => Promise.reject(new Error("no window to answer")) });
+    render(<App store={createDaemonStore()} />);
+    await screen.findByRole("heading", { name: "The Daemon did not answer" });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    });
+
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeEnabled();
+  });
+
+  it.each([
+    ["an error", { at_ms: AT, response: { response: "error", message: "cannot list the Worktrees" } }],
+    [
+      "an unreadable answer",
+      { at_ms: AT, failure: { kind: "decode", message: "cannot list the Worktrees" } },
+    ],
+  ] as const)("names %s, not a silence, in the banner and on the screen that follows", async (_name, bad) => {
+    await answering();
+
+    await tick({ ...bad, needs_you: [], seen: [] } as Update);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The Daemon answered with an error");
+    expect(screen.getByText(/cannot list the Worktrees/)).toBeInTheDocument();
+
+    await wait(30);
+
+    expect(screen.getByRole("heading", { name: "The Daemon answered with an error" })).toBeInTheDocument();
   });
 });
 
