@@ -1,5 +1,6 @@
 mod common;
 
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -248,21 +249,43 @@ fn a_job_starts_even_where_git_fails_to_resolve_the_topology() {
     assert_eq!(stdout(&procly.procly(&["wait", &job])), "inside\n");
 }
 
-/// A `git` in `bin` that never answers a call naming the directory written in `hung`, and is the real one otherwise.
-fn fake_git(bin: &Path, hung: &Path) {
+/// A `git` in `bin` that never answers a call naming the text written in `hung`, answers after 6 s one naming the text
+/// written in `slow`, as a healthy git of a loaded machine does, and is the real one otherwise. Returns the `PATH` that
+/// finds it first.
+fn fake_git(bin: &Path, hung: &Path, slow: &Path) -> OsString {
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|directory| directory.join("git"))
         .find(|git| git.is_file())
         .expect("git is on the PATH");
     let script = format!(
-        "#!/bin/sh\nif [ -f '{hung}' ]; then\n  case \"$*\" in *\"$(cat '{hung}')\"*) exec sleep 30 ;; esac\nfi\n\
+        "#!/bin/sh\nif [ -f '{hung}' ]; then\n  case \"$*\" in *\"$(cat '{hung}')\"*) exec sleep 120 ;; esac\nfi\n\
+         if [ -f '{slow}' ]; then\n  case \"$*\" in *\"$(cat '{slow}')\"*) sleep 6 ;; esac\nfi\n\
          exec '{real}' \"$@\"\n",
         hung = hung.display(),
+        slow = slow.display(),
         real = real.display(),
     );
     std::fs::create_dir(bin).expect("create the directory of the fake git");
     std::fs::write(bin.join("git"), script).expect("write the fake git");
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    std::env::join_paths(
+        std::iter::once(bin.to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("join the PATH")
+}
+
+/// Runs `procly` from `dir` with `path` as its `PATH`, and returns what it printed once it succeeded. The first such
+/// command starts the Daemon, which keeps that `PATH`.
+fn procly_with_path(procly: &Procly, dir: &Path, path: &OsStr, args: &[&str]) -> String {
+    let output = procly
+        .command()
+        .current_dir(dir)
+        .env("PATH", path)
+        .args(args)
+        .output()
+        .expect("the procly binary runs");
+    assert_success(&output);
+    stdout(&output)
 }
 
 #[test]
@@ -271,21 +294,9 @@ fn a_git_that_hangs_in_one_repository_leaves_the_status_of_the_others_and_names_
     let stuck = git_repository(procly.scratch(), "stuck");
     let fine = git_repository(procly.scratch(), "fine");
     let (bin, hung) = (procly.scratch().join("bin"), procly.scratch().join("hung"));
-    fake_git(&bin, &hung);
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    )
-    .expect("join the PATH");
-    // The first command starts the Daemon, which keeps its PATH.
+    let path = fake_git(&bin, &hung, &procly.scratch().join("slow"));
     for repository in [&stuck, &fine] {
-        let output = procly
-            .command()
-            .current_dir(repository)
-            .env("PATH", &path)
-            .args(["run", "sleep 30"])
-            .output()
-            .expect("the procly binary runs");
-        assert_success(&output);
+        procly_with_path(&procly, repository, &path, &["run", "sleep 30"]);
     }
     std::fs::write(&hung, stuck.as_os_str().as_encoded_bytes()).expect("make git hang");
 
@@ -293,7 +304,7 @@ fn a_git_that_hangs_in_one_repository_leaves_the_status_of_the_others_and_names_
     let status = status_json(&procly, procly.scratch(), &["--all"]);
     let took = began.elapsed();
 
-    // git is given 5 s, and the fake one would take 30.
+    // git is given 5 s where the other Repositories wait for it, and the fake one would take 120.
     assert!(took < Duration::from_secs(20), "{took:?}");
     let worktree_of = |root: &Path| {
         status["repositories"]
@@ -322,10 +333,49 @@ fn a_git_that_hangs_in_one_repository_leaves_the_status_of_the_others_and_names_
         "{text}"
     );
 
-    // Without `--all`, the one git call that can hang once the Topology is known is the one that reads the branch.
+    // Without `--all`, no other Repository waits for the branch of the asker's own Worktree, which is waited for 30 s.
     std::fs::write(&hung, format!("{} branch", stuck.display())).expect("make git branch hang");
     let here = status_json(&procly, &stuck, &[]);
     let worktree = &here["repositories"][0]["worktrees"][0];
-    assert_eq!(worktree["git_unreadable"], "git did not answer within 5 s", "{here}");
+    assert_eq!(worktree["git_unreadable"], "git did not answer within 30 s", "{here}");
     assert_eq!(worktree.get("branch"), None);
+}
+
+#[test]
+fn a_git_that_takes_more_than_5_s_fails_no_command_and_is_waited_for_on_the_askers_own_worktree() {
+    let procly = Procly::new();
+    let repository = git_repository(procly.scratch(), "slow");
+    let slow = procly.scratch().join("slow-git");
+    let path = fake_git(&procly.scratch().join("bin"), &procly.scratch().join("hung"), &slow);
+    procly_with_path(&procly, &repository, &path, &["run", "sleep 60"]);
+    std::fs::write(&slow, repository.as_os_str().as_encoded_bytes()).expect("make git slow");
+
+    procly_with_path(&procly, &repository, &path, &["down"]);
+    let here = status_json(&procly, &repository, &[]);
+
+    let worktree = &here["repositories"][0]["worktrees"][0];
+    assert_eq!(worktree["branch"], "main", "{here}");
+    assert_eq!(worktree.get("git_unreadable"), None);
+}
+
+#[test]
+fn a_git_that_hangs_while_the_status_reads_where_a_service_is_reached_holds_up_no_other_repository_for_long() {
+    let procly = Procly::new();
+    let stuck = git_repository(procly.scratch(), "stuck");
+    let linked = git_worktree_add(&stuck, "develop");
+    let fine = git_repository(procly.scratch(), "fine");
+    // A Repository with a Pinned branch needs the branch of a linked Worktree to tell which Leases its Services hold.
+    let config = "[services.web]\nrun = 'exec sleep 60'\n[pinned.develop]\n";
+    std::fs::write(linked.join("procly.toml"), config).expect("write procly.toml");
+    let hung = procly.scratch().join("hung");
+    let path = fake_git(&procly.scratch().join("bin"), &hung, &procly.scratch().join("slow"));
+    procly_with_path(&procly, &linked, &path, &["up", "web"]);
+    std::fs::write(&hung, format!("{} branch", linked.display())).expect("make git branch hang");
+
+    let began = Instant::now();
+    let status = status_json(&procly, &fine, &[]);
+    let took = began.elapsed();
+
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(status["repositories"][0]["worktrees"][0]["branch"], "main", "{status}");
 }

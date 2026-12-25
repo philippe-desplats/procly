@@ -18,8 +18,8 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 /// Where `lsof` lives on macOS and on Linux, tried after the `PATH` of the Daemon, which may lack `/usr/sbin`.
 const LSOF: [&str; 3] = ["lsof", "/usr/sbin/lsof", "/usr/bin/lsof"];
-/// How long a lookup with `lsof`, `docker ps` or `git` may run, so that a stuck Docker engine or file system never
-/// holds up `up` or `status`.
+/// How long a lookup with `lsof` or `docker ps` may run, and a `git` other Repositories wait for, so that a stuck
+/// Docker engine or file system never holds up `up` or `status`.
 pub(crate) const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a running lookup is checked for its end.
 const LOOKUP_POLL: Duration = Duration::from_millis(10);
@@ -264,10 +264,15 @@ fn lsof(args: &[&str]) -> Option<Output> {
     None
 }
 
-/// Runs `command` and returns what it printed on stdout, `Ok(None)` when it ran past [`LOOKUP_TIMEOUT`] and was
-/// killed, or when another process still held its pipes by then, and the error when it could not start. Its stderr is
-/// the caller's to redirect, and is returned when the caller pipes it. Blocking.
-pub(crate) fn bounded_output(command: &mut Command) -> io::Result<Option<Output>> {
+/// [`bounded_output_within`] [`LOOKUP_TIMEOUT`].
+pub(super) fn bounded_output(command: &mut Command) -> io::Result<Option<Output>> {
+    bounded_output_within(command, LOOKUP_TIMEOUT)
+}
+
+/// Runs `command` and returns what it printed on stdout, `Ok(None)` when it ran past `timeout` and was killed, or when
+/// another process still held its pipes by then, and the error when it could not start. Its stderr is the caller's to
+/// redirect, and is returned when the caller pipes it. Blocking.
+pub(crate) fn bounded_output_within(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped above");
     let stderr = child.stderr.take();
@@ -275,7 +280,7 @@ pub(crate) fn bounded_output(command: &mut Command) -> io::Result<Option<Output>
         Some(File::from(OwnedFd::from(stdout))),
         stderr.map(|stderr| File::from(OwnedFd::from(stderr))),
     ];
-    let deadline = Instant::now() + LOOKUP_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     // Read before its end is waited for, so that a command printing more than the pipe holds never blocks.
     if let Some([stdout, stderr]) = read_until(pipes, deadline) {
         loop {
