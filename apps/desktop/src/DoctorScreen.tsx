@@ -122,7 +122,7 @@ function AgentPrompt({ prompt }: { prompt: string }) {
           type="button"
           className="button"
           onClick={() => {
-            void navigator.clipboard.writeText(prompt);
+            copy(prompt, "Copied the prompt");
           }}
         >
           Copy the prompt

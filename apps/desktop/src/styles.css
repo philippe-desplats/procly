@@ -2129,6 +2129,11 @@ body {
   cursor: default;
 }
 
+/* :where keeps the weight of 2 classes, so the variants below that paint their own fill keep it. */
+.button:where(:not(:disabled)):hover {
+  background: var(--raise);
+}
+
 .subtitle {
   display: flex;
   align-items: baseline;

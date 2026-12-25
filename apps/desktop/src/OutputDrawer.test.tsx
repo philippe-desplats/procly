@@ -848,6 +848,7 @@ describe("the drawer of a Service", () => {
     fireEvent.click(within(drawer()).getByRole("button", { name: "Copy Logs Command" }));
 
     expect(written).toEqual(["(cd /p/work/acme/web && procly logs api)"]);
+    expect(await screen.findByText("Copied the logs command")).toBeInTheDocument();
   });
 
   it("says so when no line holds the text", async () => {

@@ -155,7 +155,7 @@ describe("the palette", () => {
     expectContrast(theme, TEXT, 4.5);
     // A banner and a button under the pointer are drawn on the raised surface, and say their words in these.
     const colours = palette()[theme];
-    for (const name of ["--text", "--muted"]) {
+    for (const name of ["--text", "--muted", "--faint", "--fail"]) {
       const ratio = contrast(colours.get(name) ?? "", colours.get("--raise") ?? "");
       expect(ratio, `${name} on --raise, ${theme}`).toBeGreaterThanOrEqual(4.5);
     }

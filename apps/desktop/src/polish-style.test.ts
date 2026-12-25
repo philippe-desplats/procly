@@ -61,3 +61,16 @@ describe("a port pill", () => {
     expect(declarations(":focus-visible")).toMatch(/outline:\s*2px solid var\(--focus\)\s*;/);
   });
 });
+
+describe("a plain button", () => {
+  it("raises under the pointer unless disabled, and weighs no more than the brand and default fills", () => {
+    const hover = declarations(".button:where(:not(:disabled)):hover");
+    expect(hover).toMatch(/background:\s*var\(--raise\)\s*;/);
+    // A variant that paints its own fill comes later in the sheet, at the same weight, so it keeps it.
+    for (const variant of [".button.brand {", ".button.default {"]) {
+      expect(css.indexOf(variant), variant).toBeGreaterThan(
+        css.indexOf(".button:where(:not(:disabled)):hover"),
+      );
+    }
+  });
+});

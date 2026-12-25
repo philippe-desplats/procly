@@ -250,6 +250,7 @@ function FollowedPanel({
   const reading = useOutputReading(output.lines, drawer.show);
   const naming = namingOf(selected, useWorktreeName());
   const logs = logsCommand(selected);
+  const copy = useCopy();
   const markSeen =
     key !== null && failed && !isSeen(seen, key) ? (
       <button
@@ -272,7 +273,7 @@ function FollowedPanel({
           snapshot={selected.kind === "compose"}
           onCopyLogs={() => {
             if (logs !== null) {
-              void navigator.clipboard.writeText(logs);
+              copy(logs, "Copied the logs command");
             }
           }}
         />

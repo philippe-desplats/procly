@@ -324,6 +324,18 @@ describe("the Doctor screen", () => {
     expect(prompt).not.toHaveTextContent(/kill 4812/);
   });
 
+  it("says in a toast that the prompt is copied, from its button beside the heading", async () => {
+    rust(answered(), () => MACHINE);
+    clipboard();
+    render(<App store={createDaemonStore()} />);
+    const doctor = await openDoctor();
+
+    const prompt = await within(doctor).findByRole("group", { name: "Prompt for your agent" });
+    fireEvent.click(within(prompt).getByRole("button", { name: "Copy the prompt" }));
+
+    expect(await screen.findByText("Copied the prompt")).toBeInTheDocument();
+  });
+
   it("offers no prompt when no check failed", async () => {
     const healthy: DoctorDocument = {
       ...MACHINE,

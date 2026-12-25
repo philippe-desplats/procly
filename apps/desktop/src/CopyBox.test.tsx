@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CopyBox } from "./CopyBox";
+import { ToastProvider } from "./Toast";
 
 afterEach(cleanup);
 
@@ -32,5 +33,21 @@ describe("a copy box", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
 
     expect(written).toEqual(["procly daemon stop"]);
+  });
+
+  it("says in a toast that the command is copied", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.resolve() },
+    });
+    render(
+      <ToastProvider>
+        <CopyBox text="procly daemon stop" />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    expect(await screen.findByText("Copied the command")).toBeInTheDocument();
   });
 });
