@@ -776,26 +776,38 @@ mod tests {
         let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
         let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
         let late = SHORT * 4;
+        let (go, freeze_over) = mpsc::channel::<()>();
+        let (answered, written) = mpsc::channel::<()>();
         thread::spawn(move || {
             // Fast, then frozen once, then silent.
             let first = accept_request(&listener);
             (&first).write_all(answer.as_bytes()).expect("the answer is written");
             let second = accept_request(&listener);
-            thread::sleep(late);
+            freeze_over.recv().expect("the app has given up twice");
             (&second).write_all(answer.as_bytes()).expect("the answer is written");
-            let _silent: Vec<_> = listener.incoming().collect();
+            answered.send(()).expect("the test waits for the answer");
+            // Not collected: the size `incoming` announces has no end, and the collection would panic.
+            let mut silent = Vec::new();
+            for stream in listener.incoming() {
+                silent.push(stream);
+            }
         });
         let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
         tauri::async_runtime::block_on(client.status()).expect("the first is answered at once");
         // The 2 reads of the Status sent, then 1 more of it, before the answer comes.
         failed_status(&client);
         failed_status(&client);
+        // Far later than a deadline, so that waiting as long again would show below.
+        thread::sleep(late);
+        go.send(()).expect("the stand-in Daemon waits");
+        written.recv_timeout(PATIENCE).expect("the stand-in Daemon answers");
         tauri::async_runtime::block_on(client.status()).expect("the late answer comes");
 
         let began = Instant::now();
-        failed_status(&client);
+        let error = failed_status(&client);
 
         assert!(began.elapsed() < late, "{:?}", began.elapsed());
+        assert!(!error.is_unreachable(), "the Daemon accepted the connection: it runs");
     }
 
     #[test]
