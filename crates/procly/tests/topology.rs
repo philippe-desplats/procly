@@ -1,7 +1,9 @@
 mod common;
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use common::{Procly, assert_success, git, git_repository, git_worktree_add, stdout};
 use serde_json::{Value, json};
@@ -244,4 +246,86 @@ fn a_job_starts_even_where_git_fails_to_resolve_the_topology() {
 
     assert_eq!(outcome, "started");
     assert_eq!(stdout(&procly.procly(&["wait", &job])), "inside\n");
+}
+
+/// A `git` in `bin` that never answers a call naming the directory written in `hung`, and is the real one otherwise.
+fn fake_git(bin: &Path, hung: &Path) {
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("git"))
+        .find(|git| git.is_file())
+        .expect("git is on the PATH");
+    let script = format!(
+        "#!/bin/sh\nif [ -f '{hung}' ]; then\n  case \"$*\" in *\"$(cat '{hung}')\"*) exec sleep 30 ;; esac\nfi\n\
+         exec '{real}' \"$@\"\n",
+        hung = hung.display(),
+        real = real.display(),
+    );
+    std::fs::create_dir(bin).expect("create the directory of the fake git");
+    std::fs::write(bin.join("git"), script).expect("write the fake git");
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+}
+
+#[test]
+fn a_git_that_hangs_in_one_repository_leaves_the_status_of_the_others_and_names_the_worktree_it_could_not_read() {
+    let procly = Procly::new();
+    let stuck = git_repository(procly.scratch(), "stuck");
+    let fine = git_repository(procly.scratch(), "fine");
+    let (bin, hung) = (procly.scratch().join("bin"), procly.scratch().join("hung"));
+    fake_git(&bin, &hung);
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("join the PATH");
+    // The first command starts the Daemon, which keeps its PATH.
+    for repository in [&stuck, &fine] {
+        let output = procly
+            .command()
+            .current_dir(repository)
+            .env("PATH", &path)
+            .args(["run", "sleep 30"])
+            .output()
+            .expect("the procly binary runs");
+        assert_success(&output);
+    }
+    std::fs::write(&hung, stuck.as_os_str().as_encoded_bytes()).expect("make git hang");
+
+    let began = Instant::now();
+    let status = status_json(&procly, procly.scratch(), &["--all"]);
+    let took = began.elapsed();
+
+    // git is given 5 s, and the fake one would take 30.
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    let worktree_of = |root: &Path| {
+        status["repositories"]
+            .as_array()
+            .expect("the repositories are a list")
+            .iter()
+            .flat_map(|repository| repository["worktrees"].as_array().expect("the worktrees are a list"))
+            .find(|worktree| worktree["path"] == root.to_str().expect("a UTF-8 path"))
+            .unwrap_or_else(|| panic!("{} is reported: {status}", root.display()))
+            .clone()
+    };
+    let unread = worktree_of(&stuck);
+    assert_eq!(unread["git_unreadable"], "git did not answer within 5 s");
+    assert_eq!(unread["listed"], true, "what git did not tell is not told as removed");
+    assert_eq!(unread["jobs"][0]["state"], "running");
+    let read = worktree_of(&fine);
+    assert_eq!(read["branch"], "main");
+    assert_eq!(read.get("git_unreadable"), None);
+
+    let text = stdout(&procly.procly(&["status", "--all"]));
+    assert!(
+        text.contains(&format!(
+            "  worktree stuck (main) {}\n    git did not answer within 5 s\n",
+            stuck.display()
+        )),
+        "{text}"
+    );
+
+    // Without `--all`, the one git call that can hang once the Topology is known is the one that reads the branch.
+    std::fs::write(&hung, format!("{} branch", stuck.display())).expect("make git branch hang");
+    let here = status_json(&procly, &stuck, &[]);
+    let worktree = &here["repositories"][0]["worktrees"][0];
+    assert_eq!(worktree["git_unreadable"], "git did not answer within 5 s", "{here}");
+    assert_eq!(worktree.get("branch"), None);
 }

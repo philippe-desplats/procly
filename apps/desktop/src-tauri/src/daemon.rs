@@ -408,6 +408,7 @@ mod tests {
                     worktree: worktree.clone(),
                     branch: Some("main".to_owned()),
                     listed: true,
+                    git_unreadable: None,
                     services: Vec::new(),
                     jobs: Vec::new(),
                     foreign: Vec::new(),

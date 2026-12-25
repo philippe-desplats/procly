@@ -391,6 +391,7 @@ mod tests {
             },
             branch: branch.map(str::to_owned),
             listed: true,
+            git_unreadable: None,
             services: Vec::new(),
             jobs: Vec::new(),
             foreign: Vec::new(),

@@ -39,10 +39,10 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     }
     let containers = composes.isolated();
     // Every Worktree the Daemon ran something in.
-    let known: Vec<&Topology> = services
+    let known: Vec<Topology> = services
         .iter()
-        .map(|(topology, _)| topology)
-        .chain(statuses.iter().filter_map(|(topology, _)| topology.as_ref()))
+        .map(|(topology, _)| topology.clone())
+        .chain(statuses.iter().filter_map(|(topology, _)| topology.clone()))
         .collect();
 
     let mut git_common_dirs: Vec<&PathBuf> = here.iter().map(|here| &here.git_common_dir).collect();
@@ -57,11 +57,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .map(|git_common_dir| {
             let worktrees = match (&here, all) {
                 // One more git call, as the listing of every Worktree of the Repository is not made.
-                (Some(here), false) => vec![Placed {
-                    branch: topology::branch(&here.worktree.path).unwrap_or_default(),
-                    worktree: here.worktree.clone(),
-                    listed: true,
-                }],
+                (Some(here), false) => vec![here_placed(here)],
                 _ => worktrees(git_common_dir, &known),
             };
             RepositoryStatus {
@@ -84,6 +80,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                         worktree: placed.worktree,
                         branch: placed.branch,
                         listed: placed.listed,
+                        git_unreadable: placed.git_unreadable,
                         foreign: Vec::new(),
                     })
                     .collect(),
@@ -213,24 +210,44 @@ pub(super) fn owned(registry: &Registry) -> foreign::Owned {
     }
 }
 
-/// A Worktree of a Repository, with the branch checked out in it and whether git lists it.
+/// A Worktree of a Repository, with the branch checked out in it, whether git lists it, and why git told neither when
+/// it did not answer.
 struct Placed {
     worktree: Worktree,
     branch: Option<String>,
     listed: bool,
+    git_unreadable: Option<String>,
+}
+
+/// The Worktree `here`, the only one reported without `all`.
+fn here_placed(here: &Topology) -> Placed {
+    let (branch, git_unreadable) = match topology::branch(&here.worktree.path) {
+        Ok(branch) => (branch, None),
+        Err(error) => (None, error.unanswered()),
+    };
+    Placed {
+        worktree: here.worktree.clone(),
+        branch,
+        listed: true,
+        git_unreadable,
+    }
 }
 
 /// The Worktrees git lists for a Repository, followed by the ones its Services and Jobs ran in that git no longer
-/// lists.
-fn worktrees(git_common_dir: &Path, known: &[&Topology]) -> Vec<Placed> {
+/// lists. When git does not answer, only the latter are known, and none of them is told as removed.
+fn worktrees(git_common_dir: &Path, known: &[Topology]) -> Vec<Placed> {
     // A Repository deleted since its Jobs ran is still reported, through the Worktrees they recorded.
-    let mut worktrees: Vec<Placed> = topology::worktrees_on_branches(git_common_dir)
-        .unwrap_or_default()
+    let (listed, unanswered) = match topology::worktrees_on_branches(git_common_dir) {
+        Ok(listed) => (listed, None),
+        Err(error) => (Vec::new(), error.unanswered()),
+    };
+    let mut worktrees: Vec<Placed> = listed
         .into_iter()
         .map(|(worktree, branch)| Placed {
             worktree,
             branch,
             listed: true,
+            git_unreadable: None,
         })
         .collect();
     for topology in known {
@@ -242,7 +259,8 @@ fn worktrees(git_common_dir: &Path, known: &[&Topology]) -> Vec<Placed> {
             worktrees.push(Placed {
                 worktree: topology.worktree.clone(),
                 branch: None,
-                listed: false,
+                listed: unanswered.is_some(),
+                git_unreadable: unanswered.clone(),
             });
         }
     }
@@ -336,6 +354,7 @@ mod tests {
             },
             branch: None,
             listed: true,
+            git_unreadable: None,
             services: rows
                 .iter()
                 .map(|(service, state)| ServiceStatus {
