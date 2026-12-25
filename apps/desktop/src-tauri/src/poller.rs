@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use procly_client::ClientError;
 use procly_client::protocol::Response;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
@@ -58,6 +59,27 @@ impl WindowState {
             Self::Front | Self::Visible => Duration::from_secs(5),
             Self::Closed => Duration::from_secs(30),
         }
+    }
+}
+
+/// How slow the Daemon is, from how long each of the last 2 answered `Status` took since it was sent. The one
+/// definition of it: the wait before the next `Status` and the read of a new one both come from it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Slowness([Duration; 2]);
+
+impl Slowness {
+    /// Takes in a `Status` that ended after `took`, on `failure` when it did not end on a `Response`. It counts when
+    /// the Daemon answered it, with a `Response` or with something the app cannot read.
+    pub(crate) fn observe(&mut self, failure: Option<&ClientError>, took: Duration) {
+        if matches!(failure, None | Some(ClientError::Decode(_))) {
+            self.0 = [self.0[1], took];
+        }
+    }
+
+    /// What the last 2 both took. Only that stretches a wait: a freeze inflates the 1 `Status` it caught, which says
+    /// nothing of what a `Status` costs.
+    pub(crate) fn both(self) -> Duration {
+        self.0[0].min(self.0[1])
     }
 }
 
@@ -135,9 +157,7 @@ struct Schedule {
     /// Whether the last tick found a Daemon. A poller starts by assuming one runs, so that its first tick is a
     /// `Status` and the window learns at once that none does.
     connected: bool,
-    /// How long each of the last 2 answered `Status` took since it was sent. Only what both took stretches the wait:
-    /// a freeze inflates the 1 `Status` it caught, which says nothing of what a `Status` costs.
-    took: [Duration; 2],
+    slowness: Slowness,
     /// Whether the `Status` of the last tick passed its deadline, so that the next tick waits for its answer.
     unanswered: bool,
 }
@@ -147,7 +167,7 @@ impl Schedule {
         if self.unanswered {
             return self.window.status_interval().min(LONGEST_UNANSWERED_WAIT);
         }
-        next_delay(self.window, self.connected, self.took.into_iter().min())
+        next_delay(self.window, self.connected, Some(self.slowness.both()))
     }
 
     fn receive(&mut self, message: Message) -> Effect {
@@ -184,10 +204,13 @@ impl Schedule {
                 self.connected = true;
                 self.unanswered = true;
             }
-            Ok(_) | Err(_) => {
-                self.connected = true;
-                self.took = [self.took[1], took];
-            }
+            Ok(_) | Err(_) => self.connected = true,
+        }
+        match &answer {
+            Ok(_) => self.slowness.observe(None, took),
+            Err(CommandError::Client(error)) => self.slowness.observe(Some(error), took),
+            // No other failure comes from the Daemon.
+            Err(_) => {}
         }
         Some(Update::now(match answer {
             Ok(response) => Answer::Response(response),
@@ -306,7 +329,7 @@ pub(crate) async fn run<S: Source>(
         window,
         asleep: false,
         connected: true,
-        took: [Duration::ZERO; 2],
+        slowness: Slowness::default(),
         unanswered: false,
     };
     let mut finished = Instant::now();
@@ -408,7 +431,6 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use procly_client::ClientError;
     use procly_client::protocol::StatusReport;
     use tokio::time::sleep;
 
@@ -429,6 +451,8 @@ mod tests {
         misses: Arc<AtomicUsize>,
         /// When the missed `Status` that has no answer yet was sent.
         unanswered: Arc<Mutex<Option<Instant>>>,
+        /// Whether the Daemon closes each connection after `takes` without answering.
+        closes: bool,
         /// When the Daemon freezes and when it runs again, both from the start of the test.
         freeze: Option<(Duration, Duration)>,
         calls: Arc<Mutex<Vec<Call>>>,
@@ -442,6 +466,7 @@ mod tests {
                 takes,
                 misses: Arc::default(),
                 unanswered: Arc::default(),
+                closes: false,
                 freeze: None,
                 calls: Arc::default(),
             }
@@ -526,6 +551,8 @@ mod tests {
                     path: PathBuf::from("/p/state/procly.sock"),
                     source: io::Error::from(io::ErrorKind::WouldBlock),
                 }))
+            } else if self.closes {
+                Err(CommandError::Client(ClientError::NoResponse))
             } else if self.up.load(Ordering::SeqCst) {
                 Ok(Response::Status(StatusReport {
                     repositories: Vec::new(),
@@ -610,6 +637,19 @@ mod tests {
 
         // The first ends at 1.5 s and alone stretches nothing. The second ends at 5 s, the next waits 6 s from there.
         assert_eq!(rig.daemon.statuses(), [0, 3_500, 11_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_status_the_daemon_closed_without_answering_says_nothing_of_how_slow_it_is() {
+        let daemon = Fake {
+            closes: true,
+            ..Fake::new(true, Duration::from_millis(1_500))
+        };
+        let rig = start(WindowState::Front, daemon);
+
+        pass(12_000).await;
+
+        assert_eq!(rig.daemon.statuses(), [0, 3_500, 7_000, 10_500]);
     }
 
     #[tokio::test(start_paused = true)]

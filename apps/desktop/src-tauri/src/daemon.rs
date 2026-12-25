@@ -14,7 +14,7 @@ use serde::{Serialize, Serializer};
 use tokio::time::Instant;
 
 use crate::failure::{self, AppFailureKind, PROTOCOL_MISMATCH, ProtocolMismatch};
-use crate::poller::Source;
+use crate::poller::{Slowness, Source};
 
 /// The name of the embedded `procly`, which sits beside the executable of the app.
 const SIDECAR: &str = "procly";
@@ -124,8 +124,8 @@ pub(crate) struct DaemonClient {
     unanswered: Arc<Mutex<Option<Unanswered>>>,
     /// Set by a refresh, so that an unanswered `Status` is asked again, also while it is being read.
     refresh: Arc<AtomicBool>,
-    /// How long each of the last 2 answered `Status` took, which says how slow the Daemon is.
-    took: Arc<Mutex<[Duration; 2]>>,
+    /// How slow the Daemon is, which says how long a `Status` just sent is waited on.
+    slowness: Arc<Mutex<Slowness>>,
 }
 
 /// A `Status` the Daemon took and has not answered.
@@ -149,7 +149,7 @@ impl DaemonClient {
             status_deadline: STATUS_DEADLINE,
             unanswered: Arc::default(),
             refresh: Arc::default(),
-            took: Arc::default(),
+            slowness: Arc::default(),
         }
     }
 
@@ -227,7 +227,7 @@ impl DaemonClient {
     async fn timed_status(&self) -> (Result<Response, CommandError>, Duration) {
         let (state, deadline) = (self.state.clone(), self.status_deadline);
         let (unanswered, refresh) = (Arc::clone(&self.unanswered), Arc::clone(&self.refresh));
-        let history = Arc::clone(&self.took);
+        let slowness = Arc::clone(&self.slowness);
         // Read here and not on the blocking thread, so that the paused clock of a test counts.
         let now = Instant::now();
         tauri::async_runtime::spawn_blocking(move || {
@@ -235,10 +235,7 @@ impl DaemonClient {
             let time = || now + called.elapsed();
             let keep = |held: Unanswered| *lock(&unanswered) = Some(held);
             let answered = |answer: &Result<Response, ClientError>, took: Duration| {
-                if answer.is_ok() {
-                    let mut history = lock(&history);
-                    *history = [history[1], took];
-                }
+                lock(&slowness).observe(answer.as_ref().err(), took);
             };
             let ask = || -> Result<Responses, ClientError> {
                 // With `all` the directory only has to exist, the answer does not depend on it.
@@ -287,7 +284,7 @@ impl DaemonClient {
                 }
             }
             let sent = time();
-            let patience = fresh_patience(deadline, *lock(&history));
+            let patience = fresh_patience(deadline, *lock(&slowness));
             let answer = ask().and_then(|mut responses| {
                 let answer = response_within(&mut responses, patience, None);
                 if is_still_awaited(&answer) {
@@ -317,12 +314,11 @@ fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
         .expect("no thread panics while it holds a lock of the client")
 }
 
-/// How long a `Status` just sent is waited on, given how long the last 2 answered ones took: 2 deadlines, since a
-/// Daemon that is only slow answers within the second one, and longer when both were slower than that, up to
-/// [`LONGEST_PATIENCE`]. The shorter of the 2 counts, so that 1 answer a frozen Daemon gave late says nothing.
-fn fresh_patience(deadline: Duration, took: [Duration; 2]) -> Duration {
-    let both = took[0].min(took[1]);
-    (both + deadline).clamp(2 * deadline, LONGEST_PATIENCE.max(2 * deadline))
+/// How long a `Status` just sent is waited on, given how slow the Daemon is: 2 deadlines, since a Daemon that is only
+/// slow answers within the second one, and longer when its last 2 answers were both slower than that, up to
+/// [`LONGEST_PATIENCE`].
+fn fresh_patience(deadline: Duration, slowness: Slowness) -> Duration {
+    (slowness.both() + deadline).clamp(2 * deadline, LONGEST_PATIENCE.max(2 * deadline))
 }
 
 /// The response on `responses` within `patience`, a `Status` has no progress to tell, so its first response is its
@@ -726,28 +722,51 @@ mod tests {
         assert!(error.is_unreachable(), "{error}");
     }
 
-    #[test]
-    fn a_daemon_that_was_slow_2_times_in_a_row_is_waited_on_for_as_long_before_it_is_told_as_failing() {
+    /// Has a `client` of a Daemon answer 2 `Status` with `first_answers`, each once it has been given up on, after a
+    /// time that only the paused clock of the test counts, and far longer than a test machine could take. Returns what
+    /// came of those 2, then of a third the Daemon answers after the 2 reads of a `Status` just sent.
+    async fn statuses_after_2_slow_answers(first_answers: &[u8]) -> [Result<Response, CommandError>; 3] {
+        let slow = Duration::from_secs(30);
         let (_dir, state) = state();
         let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
         let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
-        // Longer than the 2 reads of a Status just sent.
-        let takes = SHORT * 5 / 2;
-        thread::spawn(move || {
-            loop {
-                let stream = accept_request(&listener);
-                thread::sleep(takes);
-                (&stream).write_all(answer.as_bytes()).expect("the answer is written");
-            }
-        });
         let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        let mut answered = Vec::new();
         for _ in 0..2 {
-            failed_status(&client);
-            tauri::async_runtime::block_on(client.status()).expect("the slow answer comes");
+            client.status().await.expect_err("nobody answers yet");
+            let held = accept_request(&listener);
+            tokio::time::advance(slow).await;
+            (&held).write_all(first_answers).expect("the answer is written");
+            answered.push(client.status().await);
         }
+        let daemon = thread::spawn(move || {
+            let stream = accept_request(&listener);
+            // Past the 2 reads: only a client that counts the slow answers still waits, for longer than they took.
+            thread::sleep(SHORT * 5 / 2);
+            // A client that gave up has closed the connection, which the assertions of the test report.
+            let _ = (&stream).write_all(answer.as_bytes());
+        });
+        answered.push(client.status().await);
+        daemon.join().expect("the stand-in Daemon ends");
+        answered.try_into().expect("3 answers")
+    }
 
-        let third = tauri::async_runtime::block_on(client.status());
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_that_was_slow_2_times_in_a_row_is_waited_on_for_as_long_before_it_is_told_as_failing() {
+        let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
 
+        let [first, second, third] = statuses_after_2_slow_answers(answer.as_bytes()).await;
+
+        assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        assert!(third.is_ok(), "{third:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_the_app_cannot_read_says_as_much_of_how_slow_the_daemon_is_as_any_other() {
+        let [first, second, third] = statuses_after_2_slow_answers(b"not an answer\n").await;
+
+        let unreadable = |answer| matches!(answer, Err(CommandError::Client(ClientError::Decode(_))));
+        assert!(unreadable(first) && unreadable(second));
         assert!(third.is_ok(), "{third:?}");
     }
 
@@ -957,24 +976,31 @@ mod tests {
     #[test]
     fn a_refresh_asked_during_a_read_does_not_wait_for_its_deadline() {
         let (_dir, state) = state();
-        // Never accepting: the new Status is queued as the held one, and neither is answered.
-        let _listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
-        let deadline = SHORT * 4;
-        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(deadline);
-        failed_status(&client);
-        let reading = client.clone();
-        let next = thread::spawn(move || {
-            let began = Instant::now();
-            let _ = tauri::async_runtime::block_on(reading.status());
-            began.elapsed()
+        let listener = UnixListener::bind(state.socket()).expect("the stand-in Daemon binds the socket");
+        let answer = protocol::encode(Response::Status(StatusReport::default())).expect("the answer encodes");
+        let (received, new_request) = mpsc::channel();
+        thread::spawn(move || {
+            let _held = accept_request(&listener);
+            let new = accept_request(&listener);
+            received.send(()).expect("the test waits for the new request");
+            (&new).write_all(answer.as_bytes()).expect("the answer is written");
         });
-        thread::sleep(SHORT / 5);
+        let client = DaemonClient::new(state, PathBuf::from("/p/bin/procly")).with_status_deadline(SHORT);
+        failed_status(&client);
+        // A deadline far longer than the test waits: only the refresh can end the read in time.
+        let patient = client.with_status_deadline(Duration::from_hours(1));
+        let reading = patient.clone();
+        thread::spawn(move || tauri::async_runtime::block_on(reading.status()));
+        // The held Status is taken to be read, so that the refresh is asked during its read.
+        while lock(&patient.unanswered).is_some() {
+            thread::sleep(Duration::from_millis(1));
+        }
 
-        client.stop_waiting();
-        let took = next.join().expect("the status ends");
+        patient.stop_waiting();
 
-        // The held read ends at once, then the new Status is read for 1 deadline.
-        assert!(took < deadline * 3 / 2, "{took:?}");
+        new_request
+            .recv_timeout(PATIENCE)
+            .expect("a new Status is sent without waiting for the deadline");
     }
 
     #[test]
@@ -995,12 +1021,13 @@ mod tests {
     #[test]
     fn however_slow_the_daemon_was_a_status_just_sent_is_waited_on_for_a_minute_at_most() {
         let hour = Duration::from_secs(3_600);
+        let mut slowness = Slowness::default();
 
-        assert_eq!(fresh_patience(STATUS_DEADLINE, [hour, hour]), Duration::from_secs(60));
-        assert_eq!(
-            fresh_patience(STATUS_DEADLINE, [hour, Duration::ZERO]),
-            2 * STATUS_DEADLINE
-        );
+        // 1 long answer alone says nothing.
+        slowness.observe(None, hour);
+        assert_eq!(fresh_patience(STATUS_DEADLINE, slowness), 2 * STATUS_DEADLINE);
+        slowness.observe(None, hour);
+        assert_eq!(fresh_patience(STATUS_DEADLINE, slowness), Duration::from_secs(60));
     }
 
     #[test]
