@@ -20,9 +20,9 @@ use crate::poller::Source;
 const SIDECAR: &str = "procly";
 
 /// How long the Daemon may say nothing before a read of a `Status` is given up. It is above the 5 s the Daemon allows
-/// each of its own lookups with `lsof` or `docker ps`, which a `Status` may wait for, so that a slow answer is not
-/// taken for a missing one. A `Status` just sent is read twice before it is told as unanswered, since a Daemon that
-/// is only slow answers within the second read.
+/// each of its own lookups with `lsof`, `docker ps` or `git`, which a `Status` may wait for, so that a slow answer is
+/// not taken for a missing one. A `Status` just sent is waited on for 2 of these before it is told as unanswered,
+/// longer for a Daemon that was slow (see [`fresh_patience`]).
 const STATUS_DEADLINE: Duration = Duration::from_secs(8);
 
 /// How long a `Status` is waited on before one more is sent beside it, in case the Daemon answers new requests and
