@@ -50,12 +50,10 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
         .chain(statuses.iter().filter_map(|(topology, _)| topology.clone()))
         .collect();
 
+    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
     let mut git_common_dirs: Vec<PathBuf> = here.iter().map(|here| here.git_common_dir.clone()).collect();
     if all {
         git_common_dirs.extend(known.iter().map(|topology| topology.git_common_dir.clone()));
-    }
-    let sighting = registry.foreign.sighting(|| foreign_cache::sight(registry));
-    if all {
         git_common_dirs.extend(held_leases_only(registry, &sighting, &owned, &git_common_dirs));
     }
     git_common_dirs.sort();
