@@ -158,6 +158,25 @@ export async function openingWorktree(folder: string, within = 60_000): Promise<
   await until(`the Worktree ${folder} in the sidebar`, () => openWorktree(folder), within);
 }
 
+/** Opens the Overview from the sidebar and tells whether the window shows it. */
+export async function openOverview(): Promise<boolean> {
+  return browser.execute((css: string) => {
+    const row = Array.from(document.querySelectorAll<HTMLElement>(".sidebar-scroll > button.row")).find(
+      (candidate) => candidate.querySelector(".row-name")?.textContent === "Overview",
+    );
+    row?.click();
+    return document.querySelector(css) !== null;
+  }, OVERVIEW);
+}
+
+/**
+ * Waits until the window shows the Overview, opening it from the sidebar. The window keeps the screen a previous flow
+ * left it on, and a Worktree whose Daemon stop ended something stays listed with that screen open.
+ */
+export async function openingOverview(within = 60_000): Promise<void> {
+  await until("the Overview", openOverview, within);
+}
+
 /** Waits until the window has an enabled button named `label`. */
 export async function showingButton(label: string, within = 60_000): Promise<void> {
   await until(`the button "${label}"`, () => hasButton(label), within);
