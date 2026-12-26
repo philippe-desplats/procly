@@ -9,8 +9,8 @@ use crate::daemon::mismatch::REPORT_GRACE;
 use crate::duration;
 use crate::printable;
 use crate::protocol::{
-    ContainerStatus, ForeignProcess, JobEnd, JobState, JobStatus, ServiceEnd, ServicePorts, ServiceState,
-    ServiceStatus, StatusReport,
+    ContainerStatus, EndedByDaemonStop, ForeignProcess, JobEnd, JobState, JobStatus, ServiceEnd, ServicePorts,
+    ServiceState, ServiceStatus, StatusReport,
 };
 
 pub(crate) fn json(report: &StatusReport) -> String {
@@ -55,6 +55,9 @@ pub(crate) fn text(report: &StatusReport) -> String {
             }
             for job in &status.jobs {
                 job_line(&mut text, "    ", job, &worktree.path);
+            }
+            if let Some(ended) = &status.ended_by_daemon_stop {
+                ended_section(&mut text, ended, &worktree.path);
             }
         }
     }
@@ -279,12 +282,39 @@ fn job_line(text: &mut String, indent: &str, job: &JobStatus, worktree: &Path) {
             duration::format(Duration::from_millis(timeout_ms))
         ),
     };
-    let dir = match job.cwd.strip_prefix(worktree) {
+    let dir = job_dir(&job.cwd, worktree);
+    let _ = writeln!(text, "{indent}job {} {state}{dir}: {}", job.id, job.command);
+}
+
+/// ` in <directory>` for the directory of a Job, relative to its Worktree, empty at its root.
+fn job_dir(cwd: &Path, worktree: &Path) -> String {
+    match cwd.strip_prefix(worktree) {
         Ok(relative) if relative.as_os_str().is_empty() => String::new(),
         Ok(relative) => format!(" in {}", relative.display()),
-        Err(_) => format!(" in {}", job.cwd.display()),
-    };
-    let _ = writeln!(text, "{indent}job {} {state}{dir}: {}", job.id, job.command);
+        Err(_) => format!(" in {}", cwd.display()),
+    }
+}
+
+/// What a Daemon stop ended in the Worktree, with the command that starts its Services again and the one that
+/// forgets the list.
+fn ended_section(text: &mut String, ended: &EndedByDaemonStop, worktree: &Path) {
+    text.push_str("    Ended by a Daemon stop\n");
+    for service in &ended.services {
+        let _ = writeln!(text, "      service {}", printable::line(service));
+    }
+    for job in &ended.jobs {
+        let _ = writeln!(
+            text,
+            "      job {} interrupted{}: {}",
+            job.id,
+            printable::line(&job_dir(&job.cwd, worktree)),
+            printable::line(&job.command)
+        );
+    }
+    if let Some(command) = &ended.start_command {
+        let _ = writeln!(text, "      start again with {}", printable::line(command));
+    }
+    text.push_str("      forget this list with procly status --dismiss-ended\n");
 }
 
 #[cfg(test)]
@@ -292,7 +322,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::protocol::{CoveredService, RepositoryStatus, WorktreeStatus};
+    use crate::protocol::{CoveredService, InterruptedJob, RepositoryStatus, WorktreeStatus};
     use crate::topology::Worktree;
 
     #[test]
@@ -311,6 +341,38 @@ mod tests {
             cwd: PathBuf::from(cwd),
             state,
         }
+    }
+
+    fn ended_with(end: JobEnd) -> JobState {
+        JobState::Ended { end }
+    }
+
+    #[test]
+    fn a_name_a_worktree_holds_never_breaks_the_lines_of_what_a_daemon_stop_ended() {
+        let mut text = String::new();
+        let ended = EndedByDaemonStop {
+            covered: Vec::new(),
+            services: vec!["we\nb".to_owned()],
+            jobs: vec![InterruptedJob {
+                id: "ea79fa81".to_owned(),
+                command: "make\n  worktree fake".to_owned(),
+                cwd: PathBuf::from("/src/app/pa\nth"),
+            }],
+            start_command: Some("(cd '/src/a\npp' && procly up web)".to_owned()),
+        };
+
+        ended_section(&mut text, &ended, Path::new("/src/app"));
+
+        assert_eq!(
+            text.lines().map(str::trim_start).collect::<Vec<_>>(),
+            [
+                "Ended by a Daemon stop",
+                "service we b",
+                "job ea79fa81 interrupted in pa th: make   worktree fake",
+                "start again with (cd '/src/a pp' && procly up web)",
+                "forget this list with procly status --dismiss-ended",
+            ]
+        );
     }
 
     #[test]
@@ -356,6 +418,7 @@ mod tests {
                         ],
                         containers: vec![],
                         leases: None,
+                        ended_by_daemon_stop: None,
                     },
                     WorktreeStatus {
                         worktree: Worktree {
@@ -376,6 +439,7 @@ mod tests {
                             port: Some(24_001),
                         }],
                         leases: None,
+                        ended_by_daemon_stop: None,
                     },
                 ],
             }],
@@ -385,17 +449,13 @@ mod tests {
                     "77aa88bb",
                     "make",
                     "/tmp/scratch",
-                    JobState::Ended {
-                        end: JobEnd::Signaled { signal: 15 },
-                    },
+                    ended_with(JobEnd::Signaled { signal: 15 }),
                 ),
                 job(
                     "99cc00dd",
                     "sleep 99",
                     "/tmp/scratch",
-                    JobState::Ended {
-                        end: JobEnd::TimedOut { timeout_ms: 90_000 },
-                    },
+                    ended_with(JobEnd::TimedOut { timeout_ms: 90_000 }),
                 ),
             ],
         };
@@ -438,6 +498,7 @@ mod tests {
                     foreign: vec![],
                     containers: vec![],
                     leases: None,
+                    ended_by_daemon_stop: None,
                 }],
             }],
             jobs_outside_repositories: vec![],

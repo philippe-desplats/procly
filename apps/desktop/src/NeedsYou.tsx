@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { FailureKey, NeedsYou } from "./daemon";
-import { matchedCount, matchesFilter, useFilter } from "./filter";
+import { EndedLine } from "./EndedByDaemonStop";
+import { matchedCount, matchesEnded, matchesFilter, useFilter } from "./filter";
 import { ItemRow } from "./ItemRow";
 import { basename } from "./labels";
 import { stopCommand } from "./menu";
@@ -9,7 +10,7 @@ import { failureKey, isSeen } from "./needs-you";
 import type { StatusReport } from "./protocol/StatusReport";
 import type { WorktreeStatus } from "./protocol/WorktreeStatus";
 import { foreignDetail, foreignName, worktreeWhere } from "./Rows";
-import { foreignId, targetOfLine, type Selection } from "./selection";
+import { foreignId, isItemLine, targetOfLine, type ItemLine, type Selection } from "./selection";
 import { useMaySend } from "./daemon-gate";
 import { useServiceAction } from "./ServiceActions";
 import { restartService } from "./services";
@@ -23,7 +24,7 @@ export interface LineActs {
   onShowOutput: (target: Selection) => void;
   onMarkSeen: (key: FailureKey) => void;
   onMarkUnseen: (key: FailureKey) => void;
-  /** Asks the poller for a fresh answer after a Restart. */
+  /** Asks the poller for a fresh answer after a Restart or a Dismiss. */
   onChanged: () => void;
 }
 
@@ -144,6 +145,8 @@ function lineMatches(line: NeedsYou, query: string, worktrees: WorktreeStatus[])
     }
     case "job":
       return matchesFilter(query, line.command, line.worktree, []);
+    case "ended_by_daemon_stop":
+      return matchesEnded(query, { path: line.worktree, ended_by_daemon_stop: line.ended });
     case "foreign":
       return matchesFilter(query, foreignName(line.process), line.worktree, line.process.ports);
     default: {
@@ -159,6 +162,8 @@ function lineKey(line: NeedsYou): string {
       return `service:${line.worktree}:${line.service}:${String(line.started_at)}`;
     case "job":
       return `job:${line.id}`;
+    case "ended_by_daemon_stop":
+      return `ended_by_daemon_stop:${line.worktree}`;
     case "foreign":
       return `foreign:${line.worktree}:${foreignId(line.process)}`;
     default: {
@@ -170,7 +175,8 @@ function lineKey(line: NeedsYou): string {
 
 /**
  * One item of Needs you, picked like any row, with the actions that fix it beside it. A Foreign process is stopped by
- * hand, so its line copies the command. A Seen failure keeps its line and offers to be marked as Unseen.
+ * hand, so its line copies the command. A Seen failure keeps its line and offers to be marked as Unseen. What a Daemon
+ * stop ended is several items at once, so its line picks none.
  */
 function Line({
   line,
@@ -183,6 +189,17 @@ function Line({
     return worktree === undefined ? { where: basename(path), whereTitle: path } : worktreeWhere(worktree);
   };
   const copy = useCopy();
+  if (!isItemLine(line)) {
+    return (
+      <EndedLine
+        label={line.label}
+        ended={line.ended}
+        worktree={line.worktree}
+        {...whereOf(line.worktree)}
+        onChanged={acts.onChanged}
+      />
+    );
+  }
   // A Seen failure keeps the shape of its glyph and loses its red.
   const muted = seen ? { glyphTone: "muted" as const } : {};
   const row = { target: targetOfLine(line), seen, className: "needs-line", ...muted };
@@ -272,7 +289,7 @@ function Actions({
   onMarkUnseen,
   onChanged,
 }: {
-  line: NeedsYou;
+  line: ItemLine;
   name: string;
   /** The Worktree the Restart of the Service runs in, `null` when there is none to offer. */
   restartIn: string | null;

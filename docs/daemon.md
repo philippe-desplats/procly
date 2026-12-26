@@ -111,6 +111,35 @@ $ procly daemon stop --json
 {"schema_version":1,"outcome":"not_running","pid":null}
 ```
 
+### What a stop ended
+
+A Daemon told to stop, by `procly daemon stop`, the restart of the desktop app or the session manager, first writes the Services and Jobs it is about to end to `ended.json` in its state directory, by Worktree. The next Daemon reports them, so that an agent whose dev server is gone reads why, and what to run:
+
+```console
+$ procly status
+repository /home/me/app/.git
+  worktree app (main) /home/me/app on main
+    service web stopped
+    service worker stopped
+    no jobs
+    Ended by a Daemon stop
+      service web
+      service worker
+      job 3f9a1c2e interrupted: bun test
+      start again with (cd /home/me/app && procly up web && procly up worker)
+      forget this list with procly status --dismiss-ended
+```
+
+Procly starts none of them on its own. A Service leaves the list once it is started again, whoever starts it, a covered Service also when its Group starts. A Group and a Service it covers are never listed together, since the Group could not start over it: when a Service of a listed Group starts on its own, the other Services the Group covered take its place in the list, unless they run. The Daemon goes by what the Group covered when it ran, so a `covers` edited in `procly.toml` between 2 stops can still leave a Group listed with a Service it now covers. The whole list of a Worktree goes with `procly status --dismiss-ended`, run in that Worktree, with Dismiss in the desktop app, or with its [Worktree release](worktree-release.md). What is left stays listed across the next stops of the Daemon.
+
+- A Service that had already ended, or that a `procly down` was stopping, is not listed, nor is a Compose service, whose container [keeps running](#containers-after-a-crash-or-a-restart).
+- A Job is listed as interrupted, with its command. Running the same command again starts another Job and does not take it off the list. A Job started outside any Repository has no Worktree to be listed under, and is left out.
+- A Daemon that crashed or was killed writes no record, since its Services [outlive it](#after-a-crash).
+- A Worktree whose directory is gone is not reported, and the next stop of the Daemon drops its list.
+- The record holds the names of the Services and the command lines of the Jobs, never an environment. It is readable by your user only.
+
+`procly status --json` carries the list, see [JSON output](json.md#what-a-daemon-stop-ended). The desktop app shows it in Needs you and on the Worktree, with the command to copy: it does not start the Services itself, since the environment they ran in went with the Daemon that held it. An `ended.json` that cannot be read costs the list and nothing else: `status` answers without it, and [`procly doctor`](doctor.md#the-checks) names the file. Nothing is written over it, so `status --dismiss-ended` fails with exit code 125 and its path, and a stop records nothing, until it is fixed or removed.
+
 ## Foreign processes
 
 `procly status` lists under each Worktree what runs in it without Procly having started it, so that an agent that bypassed Procly shows up:

@@ -124,6 +124,13 @@ impl StateDir {
         self.path.join("services.json")
     }
 
+    /// The document recording the Services and Jobs the Daemon ended as it stopped, which the next Daemon reports until
+    /// they are started again, dismissed or their Worktree released.
+    #[must_use]
+    pub fn ended(&self) -> PathBuf {
+        self.path.join("ended.json")
+    }
+
     /// The document recording every container Procly started or adopted, with the Worktrees that need it, which the
     /// next Daemon reconciles after a crash or a restart.
     #[must_use]

@@ -1,6 +1,7 @@
 //! "Needs you": the one thing the app derives from the `Status` answer instead of drawing it (`docs/rules/tauri.md`).
 //!
-//! It lists the failures the developer has not marked as Seen and the Foreign processes, nothing routine. The Seen
+//! It lists the failures the developer has not marked as Seen, what a Daemon stop ended and the Foreign processes,
+//! nothing routine. The Seen
 //! set is held here too, so that the window and the menu bar menu read the same list. It is presentation, it decides
 //! nothing in the Daemon.
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::{fs, io};
 
 use procly_client::protocol::{
-    ForeignProcess, JobEnd, JobState, JobStatus, Response, ServiceEnd, ServiceState, StatusReport,
+    EndedByDaemonStop, ForeignProcess, JobEnd, JobState, JobStatus, Response, ServiceEnd, ServiceState, StatusReport,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -35,6 +36,41 @@ pub(crate) enum FailureKey {
     },
 }
 
+/// The words of the line of what a Daemon stop ended in a Worktree, which the window and the menu bar menu both draw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub(crate) struct EndedLabel {
+    /// The Services by name, or the Jobs by command when no Service was ended.
+    pub(crate) name: String,
+    /// What became of what `name` tells.
+    pub(crate) word: String,
+    /// How many Jobs were interrupted beside the Services, nothing when `name` already tells them or there is none.
+    pub(crate) jobs: Option<String>,
+}
+
+impl EndedLabel {
+    pub(crate) fn of(ended: &EndedByDaemonStop) -> Self {
+        let jobs = &ended.jobs;
+        if ended.services.is_empty() {
+            let commands: Vec<&str> = jobs.iter().map(|job| job.command.as_str()).collect();
+            return Self {
+                name: commands.join(", "),
+                word: "interrupted by a Daemon stop".to_owned(),
+                jobs: None,
+            };
+        }
+        Self {
+            name: ended.services.join(", "),
+            word: "ended by a Daemon stop".to_owned(),
+            jobs: match jobs.len() {
+                0 => None,
+                1 => Some("1 Job interrupted".to_owned()),
+                count => Some(format!("{count} Jobs interrupted")),
+            },
+        }
+    }
+}
+
 /// One line of "Needs you", with what the window needs to draw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -52,6 +88,13 @@ pub(crate) enum NeedsYou {
         id: String,
         command: String,
         end: JobEnd,
+    },
+    /// What a Daemon stop ended in a Worktree, and that nothing started again. It is no failure: it is dismissed
+    /// in the Daemon and never marked as Seen.
+    EndedByDaemonStop {
+        worktree: PathBuf,
+        label: EndedLabel,
+        ended: EndedByDaemonStop,
     },
     /// A process or a container that runs in a Worktree without Procly having started it.
     Foreign { worktree: PathBuf, process: ForeignProcess },
@@ -88,7 +131,7 @@ impl NeedsYou {
                 worktree: worktree.clone(),
                 id: id.clone(),
             },
-            Self::Foreign { worktree, .. } => Place::Worktree {
+            Self::EndedByDaemonStop { worktree, .. } | Self::Foreign { worktree, .. } => Place::Worktree {
                 worktree: worktree.clone(),
             },
         }
@@ -161,6 +204,22 @@ fn job_failure(job: &JobStatus, worktree: Option<&Path>) -> Option<(FailureKey, 
     })
 }
 
+/// What a Daemon stop ended in each Worktree of the answer that has any of it left.
+fn ended_by_daemon_stops(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
+    report
+        .repositories
+        .iter()
+        .flat_map(|repository| &repository.worktrees)
+        .filter_map(|worktree| {
+            let ended = worktree.ended_by_daemon_stop.clone()?;
+            Some(NeedsYou::EndedByDaemonStop {
+                worktree: worktree.worktree.path.clone(),
+                label: EndedLabel::of(&ended),
+                ended,
+            })
+        })
+}
+
 /// The Foreign processes of every Worktree of the answer.
 fn foreign_processes(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
     report
@@ -175,12 +234,14 @@ fn foreign_processes(report: &StatusReport) -> impl Iterator<Item = NeedsYou> {
         })
 }
 
-/// What needs the developer in `report`: the failures not marked as Seen, then the Foreign processes.
+/// What needs the developer in `report`: the failures not marked as Seen, then what a Daemon stop ended, then the
+/// Foreign processes.
 pub(crate) fn needs_you(report: &StatusReport, seen: &Seen) -> Vec<NeedsYou> {
     failures(report)
         .into_iter()
         .filter(|(key, _)| !seen.contains(key))
         .map(|(_, line)| line)
+        .chain(ended_by_daemon_stops(report))
         .chain(foreign_processes(report))
         .collect()
 }
@@ -401,7 +462,7 @@ impl Attention {
 mod tests {
     use std::collections::BTreeMap;
 
-    use procly_client::protocol::{RepositoryStatus, ServiceStatus, Worktree, WorktreeStatus};
+    use procly_client::protocol::{InterruptedJob, RepositoryStatus, ServiceStatus, Worktree, WorktreeStatus};
 
     use super::*;
 
@@ -420,6 +481,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 
@@ -652,6 +714,84 @@ mod tests {
                     process: foreign[1].clone(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn what_a_daemon_stop_ended_is_one_line_per_worktree_between_the_failures_and_the_foreign_processes() {
+        let ended = EndedByDaemonStop {
+            covered: Vec::new(),
+            services: vec!["web".to_owned(), "worker".to_owned()],
+            jobs: Vec::new(),
+            start_command: Some("(cd /p/work/acme/web && procly up web && procly up worker)".to_owned()),
+        };
+        let mut web = worktree("/p/work/acme/web");
+        web.ended_by_daemon_stop = Some(ended.clone());
+        web.foreign = vec![ForeignProcess::Process {
+            pid: 7,
+            command: "node".to_owned(),
+            ports: Vec::new(),
+        }];
+        web.services
+            .push(ended_service("api", 1_000, ServiceEnd::Exited { code: 1 }));
+        let report = report(vec![web, worktree("/p/work/acme/web-fix")]);
+
+        let lines = needs(&report);
+
+        let [NeedsYou::Service { .. }, stop, NeedsYou::Foreign { .. }] = &lines[..] else {
+            panic!("a failure, the Daemon stop, then a Foreign process: {lines:?}");
+        };
+        assert_eq!(
+            serde_json::to_value(stop).expect("serializes"),
+            serde_json::json!({
+                "kind": "ended_by_daemon_stop",
+                "worktree": "/p/work/acme/web",
+                "label": { "name": "web, worker", "word": "ended by a Daemon stop", "jobs": null },
+                "ended": ended,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(stop.place()).expect("serializes"),
+            serde_json::json!({ "kind": "worktree", "worktree": "/p/work/acme/web" })
+        );
+        // It is no failure, so it raises no banner and is never marked as Seen.
+        assert_eq!(failures(&report).len(), 1);
+    }
+
+    #[test]
+    fn the_label_of_what_a_daemon_stop_ended_names_the_jobs_only_when_it_ended_no_service() {
+        let label = |services: &[&str], commands: &[&str]| {
+            let job = |&command: &&str| InterruptedJob {
+                id: "ea79fa81".to_owned(),
+                command: command.to_owned(),
+                cwd: PathBuf::from("/p/work/acme/web"),
+            };
+            let EndedLabel { name, word, jobs } = EndedLabel::of(&EndedByDaemonStop {
+                services: services.iter().map(|&service| service.to_owned()).collect(),
+                covered: Vec::new(),
+                jobs: commands.iter().map(job).collect(),
+                start_command: None,
+            });
+            (name, word, jobs)
+        };
+        let ended = |name: &str, jobs: Option<&str>| {
+            let word = "ended by a Daemon stop".to_owned();
+            (name.to_owned(), word, jobs.map(str::to_owned))
+        };
+
+        assert_eq!(label(&["web", "worker"], &[]), ended("web, worker", None));
+        assert_eq!(label(&["web"], &["make"]), ended("web", Some("1 Job interrupted")));
+        assert_eq!(
+            label(&["web"], &["make", "bun test"]),
+            ended("web", Some("2 Jobs interrupted"))
+        );
+        assert_eq!(
+            label(&[], &["make", "bun test"]),
+            (
+                "make, bun test".to_owned(),
+                "interrupted by a Daemon stop".to_owned(),
+                None
+            )
         );
     }
 

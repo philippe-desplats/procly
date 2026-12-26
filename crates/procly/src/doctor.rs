@@ -53,6 +53,9 @@ pub(crate) struct Report {
     /// What the prompt of a coding agent gives under the `daemon` check in place of its fix, one line each. Empty when
     /// an agent may run that fix.
     pub(crate) daemon_prompt: Vec<String>,
+    /// What the prompt of a coding agent says, after the problems, of the Services a Daemon stop ended, as the
+    /// Daemon wrote it, one line each.
+    pub(crate) ended_prompt: Vec<String>,
 }
 
 impl Report {
@@ -78,13 +81,18 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
     let placement = place(cwd);
     let worktree = placement.worktree.as_deref();
     let answer = client::send_if_running(state, &Request::Doctor);
-    let (daemon_version, leased_ports_prompt) = match &answer {
+    let (daemon_version, leased_ports_prompt, ended_prompt) = match &answer {
         Ok(Response::Doctor(DaemonChecks {
             procly_version,
             leased_ports_prompt,
+            ended_prompt,
             ..
-        })) => (Some(procly_version.clone()), leased_ports_prompt.clone()),
-        _ => (None, Vec::new()),
+        })) => (
+            Some(procly_version.clone()),
+            leased_ports_prompt.clone(),
+            ended_prompt.clone(),
+        ),
+        _ => (None, Vec::new(), Vec::new()),
     };
     let (daemon_check, daemon_checks, daemon_prompt) = daemon_checks(state, answer);
     let needs_shell = |check: Check, tool: &str| if shell_env { check } else { unless_failed(check, tool) };
@@ -108,6 +116,7 @@ pub(crate) fn run(state: &StateDir, cwd: &Path, shell_env: bool) -> Report {
         daemon_version,
         leased_ports_prompt,
         daemon_prompt,
+        ended_prompt,
     }
 }
 
@@ -591,7 +600,8 @@ pub(crate) fn text(report: &Report) -> String {
 /// What `doctor --agent` hands to the coding agent: each failed check with the command that fixes or diagnoses it. The
 /// `leased_ports` check gets what the Daemon wrote for an agent instead of its fix, which may stop a process Procly did
 /// not start. The `daemon` check of a Daemon to restart gets [`RESTART_PROMPT`] instead of its fix, which stops what
-/// every agent runs. `None` when no check failed, since there is then nothing to fix and no agent is started.
+/// every agent runs. After the problems come the Services a Daemon stop ended, when there are any. `None` when no
+/// check failed, since there is then nothing to fix and no agent is started.
 pub(crate) fn prompt(report: &Report) -> Option<String> {
     let failed: Vec<&Check> = report
         .checks
@@ -636,6 +646,9 @@ pub(crate) fn prompt(report: &Report) -> Option<String> {
             let _ = writeln!(prompt, "   {step}");
         }
     }
+    if !report.ended_prompt.is_empty() {
+        let _ = write!(prompt, "\n{}\n", report.ended_prompt.join("\n"));
+    }
     Some(prompt)
 }
 
@@ -659,6 +672,7 @@ mod tests {
             daemon_version: None,
             leased_ports_prompt: Vec::new(),
             daemon_prompt: Vec::new(),
+            ended_prompt: Vec::new(),
         };
         assert!(!report(&[CheckStatus::Passed, CheckStatus::Skipped, CheckStatus::Warning]).failed());
         assert!(report(&[CheckStatus::Passed, CheckStatus::Failed]).failed());
@@ -675,6 +689,7 @@ mod tests {
             daemon_version: None,
             leased_ports_prompt: Vec::new(),
             daemon_prompt: Vec::new(),
+            ended_prompt: Vec::new(),
         };
         assert_eq!(
             text(&report),
@@ -696,6 +711,7 @@ mod tests {
             daemon_version: None,
             leased_ports_prompt: Vec::new(),
             daemon_prompt: Vec::new(),
+            ended_prompt: Vec::new(),
         };
         let prompt = prompt(&report).expect("two checks failed");
         assert!(prompt.contains("found 2 problems"), "{prompt}");
@@ -725,6 +741,7 @@ mod tests {
             daemon_version: Some("0.0.1".to_owned()),
             leased_ports_prompt: Vec::new(),
             daemon_prompt: Vec::new(),
+            ended_prompt: Vec::new(),
         };
         let prompt = prompt(&report).expect("a check failed");
         assert!(
@@ -744,6 +761,7 @@ mod tests {
             daemon_version: None,
             leased_ports_prompt: Vec::new(),
             daemon_prompt: Vec::new(),
+            ended_prompt: Vec::new(),
         };
         assert_eq!(prompt(&report), None);
     }

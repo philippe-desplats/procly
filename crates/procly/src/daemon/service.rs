@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 
 use super::clock::Clock;
 use super::cpu::groups_cpu;
+use super::ended::ServiceRun;
 use super::health::{ALIVE_BEFORE_HEALTHY, HealthCheck};
 use super::idle::{IdleTracker, Sample};
 use super::listeners::listening_ports;
@@ -450,6 +451,22 @@ impl Services {
             .flat_map(|((worktree, name), service)| {
                 let covered = service.covers.iter().map(|covered| (worktree.clone(), covered.clone()));
                 std::iter::once((worktree.clone(), name.clone())).chain(covered)
+            })
+            .collect()
+    }
+
+    /// Every running Service that nothing asked to stop, with its Topology, which [`Services::stop_all`] is about to
+    /// end. One that a `down` is stopping is not one of them.
+    pub(crate) fn unasked_to_stop(&self) -> Vec<(Topology, ServiceRun)> {
+        self.table()
+            .iter()
+            .filter(|(_, service)| service.is_running() && !service.is_stopping())
+            .map(|((_, name), service)| {
+                let run = ServiceRun {
+                    name: name.clone(),
+                    covers: service.covers.clone(),
+                };
+                (service.topology.clone(), run)
             })
             .collect()
     }

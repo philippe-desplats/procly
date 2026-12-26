@@ -145,6 +145,10 @@ pub enum Request {
     /// Services it needs that do not run, and restarts a Service a Group covers through its Group. Without a held
     /// environment, answers `Error`.
     Restart { service: String, cwd: PathBuf },
+    /// Forgets the [`EndedByDaemonStop`] of the Worktree holding `cwd`, and answers as `Status` without `all` does, the
+    /// list gone. It starts and stops nothing. A Daemon older than the request refuses it as malformed, so it needs no
+    /// bump of [`PROTOCOL_VERSION`].
+    DismissEnded { cwd: PathBuf },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -915,6 +919,38 @@ pub struct WorktreeStatus {
     /// left out, from a Daemon older than the key and when the Leases cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leases: Option<Vec<LeaseHeld>>,
+    /// What a Daemon ended in the Worktree as it stopped, which nothing started again since. Left out when there is
+    /// none, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by_daemon_stop: Option<EndedByDaemonStop>,
+}
+
+/// The Services and Jobs that ran in a Worktree when its Daemon was told to stop, and that the stop ended. A Service
+/// leaves the list once it is started again by any path, and all of it goes once it is dismissed, with
+/// [`Request::DismissEnded`], or the Worktree is released. Procly starts none of them on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EndedByDaemonStop {
+    /// The Services, by name, a Group under its own name and not under those of the Services it covers.
+    pub services: Vec<String>,
+    /// The Services the Groups of `services` covered, which ran through them and start again with them. Left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<String>,
+    /// The Jobs that never finished.
+    pub jobs: Vec<InterruptedJob>,
+    /// The command that starts `services` again from any directory. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_command: Option<String>,
+}
+
+/// A Job that a Daemon stop interrupted. The next Daemon does not know its `id`, which only tells it from the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct InterruptedJob {
+    pub id: String,
+    pub command: String,
+    pub cwd: PathBuf,
 }
 
 /// An Isolated container Procly started or adopted for a Worktree, which runs.
@@ -1395,6 +1431,10 @@ pub struct DaemonChecks {
     /// that sends none, whose fix the prompt leaves out all the same.
     #[serde(default)]
     pub leased_ports_prompt: Vec<String>,
+    /// What the prompt of a coding agent says of the Services a Daemon stop ended, one line each. Empty when
+    /// nothing is listed, and from a Daemon older than the key.
+    #[serde(default)]
+    pub ended_prompt: Vec<String>,
 }
 
 #[cfg(test)]
@@ -1734,6 +1774,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 
@@ -1791,6 +1832,62 @@ mod tests {
             panic!("the line decodes to a status report: {older}");
         };
         assert_eq!(report.unlisted_leases, Vec::new());
+    }
+
+    #[test]
+    fn what_a_daemon_stop_ended_is_additive_in_both_directions_and_keeps_the_protocol_version() {
+        /// The status of a Worktree as a client older than the key reads it.
+        #[derive(Deserialize)]
+        struct WorktreeStatusBefore {
+            services: Vec<ServiceStatus>,
+        }
+        let ended = EndedByDaemonStop {
+            covered: Vec::new(),
+            services: vec!["web".to_owned()],
+            jobs: vec![InterruptedJob {
+                id: "ea79fa81".to_owned(),
+                command: "make test".to_owned(),
+                cwd: PathBuf::from("/src/app"),
+            }],
+            start_command: Some("(cd /src/app && procly up web)".to_owned()),
+        };
+        let mut status = worktree_status(None, true);
+        status.ended_by_daemon_stop = Some(ended.clone());
+
+        let line = status_line(status);
+
+        assert!(line.starts_with("{\"version\":27,"), "{line}");
+        assert!(
+            line.contains(
+                r#""ended_by_daemon_stop":{"services":["web"],"jobs":[{"id":"ea79fa81","command":"make test","cwd":"/src/app"}],"start_command":"(cd /src/app && procly up web)"}"#
+            ),
+            "{line}"
+        );
+        let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let worktree = envelope["repositories"][0]["worktrees"][0].clone();
+        let before: WorktreeStatusBefore = serde_json::from_value(worktree).unwrap();
+        assert_eq!(before.services.len(), 1);
+        let Ok(Response::Status(report)) = decode::<Response>(&line) else {
+            panic!("the line decodes to a status report: {line}");
+        };
+        assert_eq!(report.repositories[0].worktrees[0].ended_by_daemon_stop, Some(ended));
+
+        // A Daemon older than the key sends none, which a Worktree with an empty list reads as too.
+        let older = status_line(worktree_status(None, true));
+        assert!(!older.contains("ended_by_daemon_stop"), "{older}");
+        let Ok(Response::Status(report)) = decode::<Response>(&older) else {
+            panic!("the line decodes to a status report: {older}");
+        };
+        assert_eq!(report.repositories[0].worktrees[0].ended_by_daemon_stop, None);
+
+        let dismiss = encode(Request::DismissEnded {
+            cwd: PathBuf::from("/src/app"),
+        })
+        .unwrap();
+        assert_eq!(
+            dismiss,
+            "{\"version\":27,\"request\":\"dismiss_ended\",\"cwd\":\"/src/app\"}\n"
+        );
     }
 
     #[test]

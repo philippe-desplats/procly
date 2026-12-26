@@ -1600,7 +1600,8 @@ body {
   border-bottom: 0;
 }
 
-.needs-line .item-select {
+.needs-line .item-select,
+.needs-line .needs-text {
   display: flex;
   flex: 1 1 260px;
   align-items: baseline;
@@ -1641,6 +1642,41 @@ body {
 }
 
 .needs-actions .error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--size-small);
+}
+
+/* What the developer does about what a Daemon stop ended: the command to copy, which takes the width there is,
+   then Dismiss. In a line of Needs you it has a row of its own, under the item. */
+.ended-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 0;
+}
+
+.needs-line .ended-acts {
+  flex: 1 0 100%;
+  padding-top: 0;
+}
+
+.ended-acts .copybox {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.ended-acts .button {
+  flex: none;
+}
+
+.needs-line .ended-acts .button {
+  padding: 2px 8px;
+  font-size: var(--size-small);
+}
+
+.ended-acts .error {
   flex-basis: 100%;
   margin: 0;
   font-size: var(--size-small);

@@ -40,6 +40,8 @@ pub(crate) enum LineGlyph {
     Failure,
     /// A Foreign process: the amber diamond.
     Foreign,
+    /// What a Daemon stop ended: the amber ring.
+    Ended,
 }
 
 impl LineGlyph {
@@ -48,6 +50,7 @@ impl LineGlyph {
         match self {
             Self::Failure => include_bytes!("../icons/menu-failure.png"),
             Self::Foreign => include_bytes!("../icons/menu-foreign.png"),
+            Self::Ended => include_bytes!("../icons/menu-ended.png"),
         }
     }
 
@@ -55,6 +58,7 @@ impl LineGlyph {
     fn of(item: &NeedsYou) -> Self {
         match item {
             NeedsYou::Service { .. } | NeedsYou::Job { .. } => Self::Failure,
+            NeedsYou::EndedByDaemonStop { .. } => Self::Ended,
             NeedsYou::Foreign { .. } => Self::Foreign,
         }
     }
@@ -173,6 +177,9 @@ fn line(item: &NeedsYou, report: &StatusReport) -> String {
             worktree
                 .as_ref()
                 .map_or(what.clone(), |worktree| format!("{}: {what}", name_of(worktree)))
+        }
+        NeedsYou::EndedByDaemonStop { worktree, label, .. } => {
+            format!("{}: {} {}", name_of(worktree), short(&label.name), label.word)
         }
         NeedsYou::Foreign { worktree, process } => {
             let what = match process {
@@ -404,9 +411,12 @@ mod tests {
     use std::path::PathBuf;
 
     use chrono::FixedOffset;
-    use procly_client::protocol::{ContainerStatus, RepositoryStatus, ServiceStatus, Worktree, WorktreeStatus};
+    use procly_client::protocol::{
+        ContainerStatus, EndedByDaemonStop, InterruptedJob, RepositoryStatus, ServiceStatus, Worktree, WorktreeStatus,
+    };
 
     use super::*;
+    use crate::needs_you::EndedLabel;
 
     fn at(hour: u32, minute: u32, second: u32) -> u64 {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).expect("a date");
@@ -451,6 +461,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             leases: None,
+            ended_by_daemon_stop: None,
         }
     }
 
@@ -863,7 +874,7 @@ mod tests {
 
     #[test]
     fn each_line_glyph_ships_as_a_png_the_size_of_an_image_in_a_menu_item() {
-        for glyph in [LineGlyph::Failure, LineGlyph::Foreign] {
+        for glyph in [LineGlyph::Failure, LineGlyph::Foreign, LineGlyph::Ended] {
             let png = glyph.png();
             assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "{glyph:?}");
             let width = u32::from_be_bytes(png[16..20].try_into().expect("4 bytes"));
@@ -871,6 +882,39 @@ mod tests {
             assert_eq!((width, height), (32, 32), "{glyph:?}");
         }
         assert_ne!(LineGlyph::Failure.png(), LineGlyph::Foreign.png());
+        assert_ne!(LineGlyph::Ended.png(), LineGlyph::Foreign.png());
+    }
+
+    #[test]
+    fn a_line_names_what_a_daemon_stop_ended_by_service_or_by_job_when_it_ended_no_service() {
+        let stop = |services: &[&str]| {
+            let ended = EndedByDaemonStop {
+                covered: Vec::new(),
+                services: services.iter().map(|&service| service.to_owned()).collect(),
+                jobs: vec![InterruptedJob {
+                    id: "ea79fa81".to_owned(),
+                    command: "bun test".to_owned(),
+                    cwd: PathBuf::from("/p/work/acme/web-fix"),
+                }],
+                start_command: None,
+            };
+            NeedsYou::EndedByDaemonStop {
+                worktree: PathBuf::from("/p/work/acme/web-fix"),
+                label: EndedLabel::of(&ended),
+                ended,
+            }
+        };
+
+        let shown = known(&[stop(&["web", "worker"]), stop(&[])]);
+
+        assert_eq!(
+            shown.needs_you,
+            [
+                "web-fix: web, worker ended by a Daemon stop",
+                "web-fix: bun test interrupted by a Daemon stop",
+            ]
+        );
+        assert_eq!(shown.glyphs, [LineGlyph::Ended, LineGlyph::Ended]);
     }
 
     #[test]

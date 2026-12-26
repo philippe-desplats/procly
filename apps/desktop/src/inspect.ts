@@ -108,9 +108,14 @@ function serviceEnd(end: ServiceEnd): Pick<Statement, "summary" | "next"> {
 
 /**
  * What to say of a Service, from its state and, once it ended, how it ended. `failed` says whether that end is a
- * failure, as Rust decided it.
+ * failure, as Rust decided it. `startCommand` is the one that starts it again when a Daemon stop ended it, see
+ * `startCommandAfterStop`.
  */
-export function serviceStatement(service: ServiceStatus, failed: boolean): Statement {
+export function serviceStatement(
+  service: ServiceStatus,
+  failed: boolean,
+  startCommand: string | null = null,
+): Statement {
   const state = serviceWord(service, failed);
   switch (service.state) {
     case "starting":
@@ -130,7 +135,13 @@ export function serviceStatement(service: ServiceStatus, failed: boolean): State
     case "ended":
       return { state, ...serviceEnd(service.end) };
     case "stopped":
-      return { state, summary: "Declared, never started.", next: "Nothing to do." };
+      return startCommand === null
+        ? { state, summary: "Declared, never started.", next: "Nothing to do." }
+        : {
+            state,
+            summary: "Ended by a Daemon stop, and nothing started it again.",
+            next: `Run ${startCommand} to start again what the stop ended in this Worktree.`,
+          };
     default: {
       const unknown: never = service;
       return {
