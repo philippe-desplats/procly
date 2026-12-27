@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - Cargo.lock
+      - .cargo/audit.toml
       - apps/desktop/bun.lock
       - .github/workflows/security.yml
   schedule:
