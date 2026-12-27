@@ -1602,9 +1602,17 @@ fn docker_an_isolated_container_of_the_main_worktree_moves_to_its_new_declared_p
     let status = stdout(&fixture.procly.procly_in(&fixture.main, &["status"]));
     assert!(status.contains(&kept), "{status}");
     // Another Worktree runs a container of its own, on its own Lease, whatever the Main worktree declares.
-    let other = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
-    assert_success(&other);
-    assert_eq!(stderr(&other), "");
+    std::fs::write(fixture.other.join("procly.toml"), config(moved)).expect("write the config");
+    for outcome in ["started", "reused"] {
+        let other = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+        assert_success(&other);
+        assert!(
+            stdout(&other).starts_with(&format!("db {outcome} ")),
+            "{}",
+            stdout(&other)
+        );
+        assert_eq!(stderr(&other), "");
+    }
     assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
     let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
     assert_success(&up);

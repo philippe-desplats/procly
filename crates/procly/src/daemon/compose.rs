@@ -1368,7 +1368,6 @@ impl Container {
     fn stopped(&self) {
         let mut state = self.state();
         state.alive = None;
-        state.generation += 1;
         state.deadline = None;
     }
 

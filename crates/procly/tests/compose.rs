@@ -3150,6 +3150,18 @@ fn docker_a_compose_file_that_still_publishes_the_old_port_is_told_about_the_dec
         assert_eq!(stderr(&up), refusal, "attempt {attempt}");
         assert!(fixture.project.is_running(), "attempt {attempt} stopped the container");
     }
+    // A compose file on a port that was never declared is not told about the change.
+    common::replace_in(
+        &fixture.main.join("compose.yaml"),
+        &format!("\"{port}:80\""),
+        &format!("\"{}:80\"", free_port()),
+    );
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert!(
+        stderr(&up).contains(&format!("does not publish port {moved}, the Lease of Port name db")),
+        "{}",
+        stderr(&up)
+    );
 }
 
 #[test]
@@ -3174,5 +3186,41 @@ fn docker_a_worktree_on_the_old_port_is_told_the_compose_file_publishes_the_new_
              the Lease is still on port {port}: declare the ports of db here as the Main worktree does, then run this \
              command again\n"
         )
+    );
+    // A compose file on neither port is not told about the change.
+    common::replace_in(
+        &fixture.main.join("compose.yaml"),
+        &format!("\"{moved}:80\""),
+        &format!("\"{}:80\"", free_port()),
+    );
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert!(
+        stderr(&up).contains(&format!("does not publish port {port}, the Lease of Port name db")),
+        "{}",
+        stderr(&up)
+    );
+}
+
+#[test]
+fn docker_a_worktree_whose_container_did_not_start_again_after_an_outside_stop_no_longer_counts_after_its_down() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("grace_period = \"1m\"\n");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+    let compose = std::fs::read_to_string(fixture.main.join("compose.yaml")).expect("read the compose file");
+    publish(&fixture, free_port());
+    let failed = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_eq!(failed.status.code(), Some(125), "{}", stderr(&failed));
+    std::fs::write(fixture.main.join("compose.yaml"), compose).expect("restore the compose file");
+
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    let down = fixture.procly.procly_in(&fixture.other, &["down", "db"]);
+    assert_eq!(
+        stdout(&down),
+        "db released, it stops after 1m unless a Worktree needs it again\n"
     );
 }

@@ -1026,17 +1026,13 @@ fn attempt(
 /// Whether the Leases of `request` follow their declared ports although their container runs: one of these ports changed,
 /// and no Worktree needs the container. Without a change nothing moves under it, a fallback port included.
 fn follows_while_running(table: &Table, request: &LeaseRequest<'_>) -> bool {
-    let main = &request.topology.worktree;
-    main.main
-        && of_service(table, &request.topology.git_common_dir, &main.path, request.service).any(
-            |(port_name, granted)| {
-                request
-                    .ports
-                    .get(port_name)
-                    .is_some_and(|declared| declaration_changed(Some(*granted), declared.port))
-            },
-        )
-        && request.let_go.is_some_and(|let_go| (let_go.0)())
+    let worktree = &request.topology.worktree.path;
+    of_service(table, &request.topology.git_common_dir, worktree, request.service).any(|(port_name, granted)| {
+        request
+            .ports
+            .get(port_name)
+            .is_some_and(|declared| declaration_changed(Some(*granted), declared.port))
+    }) && request.let_go.is_some_and(|let_go| (let_go.0)())
 }
 
 /// Names the process holding the declared port of a refused move, which a grant leaves unnamed. Blocking: it asks
@@ -2340,6 +2336,9 @@ mod tests {
         // On its fallback under the same declaration, it is not outdated.
         let unchanged = port_configs(&[("http", 3000), ("test", 3001)]);
         assert_eq!(leases.outdated(repository, root, web, &unchanged).unwrap(), []);
+        // Nor is it once the port it is on is the one declared.
+        let caught_up = port_configs(&[("http", 24000), ("test", 3001)]);
+        assert_eq!(leases.outdated(repository, root, web, &caught_up).unwrap(), []);
         assert_eq!(leases.declared_before(repository, root, web).unwrap(), BTreeMap::new());
 
         // Kept by the grants that follow the move, and by the document.
