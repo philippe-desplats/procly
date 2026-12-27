@@ -60,7 +60,12 @@ needed_by: string | null,
 /**
  * What holds a port of a Lease of the Service, one line each. Empty from a Daemon older than the key.
  */
-warnings?: Array<string>, } | { "response": "env", variables: Array<[string, string]>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, 
+warnings?: Array<string>, } | { "response": "env", variables: Array<[string, string]>, 
+/**
+ * What is worth knowing of its Leases, one line each. Left out when empty, and in the answer of a Daemon older
+ * than the key.
+ */
+warnings?: Array<string>, } | { "response": "down", stopped: Array<string>, released: Array<Released>, 
 /**
  * The ones among `stopped` that only the `SIGKILL` of the stop timeout ended. Left out when empty, and in the
  * answer of a Daemon older than the key.

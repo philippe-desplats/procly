@@ -648,14 +648,23 @@ The container of a Shared or Logical Compose service holds the Leases of the Mai
   procly: warning: this Worktree declares db = 5433 for the ports of service db and the Main worktree declares db = 42432: the container every Worktree shares runs on the ports of the Main worktree, declare the same ones here, as by merging its change
   ```
 
-  While the `procly.toml` of the Main worktree cannot be read, a request of another Worktree leaves the Leases of the Main worktree where they are.
+- A request of another Worktree moves such a Lease only when the Main worktree declares the Service. While the configuration of the Main worktree cannot be read, while it has no `procly.toml`, or while that file does not declare the Service, the Lease stays where it is, whatever the Worktree asking declares and whether the container runs, runs out its Grace period or stopped. That Worktree gets the port of the Lease from `procly env`, `procly up` and `procly restart`, and `procly env` and `procly up` say why when it declares another one, on stderr or under `warnings` with `--json`:
+
+  ```
+  procly: warning: Lease db.db stays on port 5433 although this Worktree declares port 42432: only the Main worktree moves the Leases of a container every Worktree shares, and /home/me/app/procly.toml does not declare service db, declare service db there to have them follow it
+  ```
+
+  The reason is `/home/me/app/procly.toml does not exist` for an absent file, and `its configuration cannot be read: invalid TOML in /home/me/app/procly.toml` for one that does not parse. In these 2 cases the request takes no port from any other Lease of the Main worktree either. A container that has no Lease yet gets the ports the Worktree asking declares. A Port name the Main worktree does not declare, for a Service it does declare, follows the same rule: its Lease stays.
+
 - Only a changed declaration moves a container that runs. One on a fallback port keeps it during its Grace period, even once its declared port is free, and takes the declared port on its first start after it stopped.
-- A container that stopped on its own, or through `docker compose stop`, is started on the Leases of a stopped Service, unless another Worktree still needs it.
+- A container that stopped on its own, or through `docker compose stop`, is started on the Leases of a stopped Service, which `procly env` gives too, unless another Worktree still needs it.
 - When the compose file did not follow the change and still publishes the old port, `procly up` fails with 125 and names the change instead of asking for a port to interpolate, and a container that runs is left alone:
 
   ```
-  procly: the declared port of Port name db of service db changed from 5433 to 42432, but the compose service postgres still publishes port 5433: publish port 42432 there, or declare port 5433 again in procly.toml
+  procly: the declared port of Port name db of service db changed from 5433 to 42432, but the compose service postgres still publishes port 5433: publish port 42432 there, or declare port 5433 again in /home/me/app/procly.toml
   ```
+
+  The file is the one of the Main worktree, whichever Worktree asks. A compose file that is several changes of the declared port behind is told about the port it still publishes the same way.
 
 - The Lease can therefore move before the container does, after a `procly env` or such a refusal. Until the container is started again or stops, `procly status` says so in the Main worktree, and its document carries the Lease under `moved_leases`:
 
@@ -831,6 +840,8 @@ $ eval "$(procly env web)" && pnpm --filter web test
 ```
 
 With `--json`, the variables are the object `variables`, in the same order. See [JSON output](json.md).
+
+When the Lease of a shared container stays on another port than this Worktree declares because the Main worktree does not declare it, a warning on stderr says why, or `warnings` with `--json`, see [When the declared port of a container changes](#when-the-declared-port-of-a-container-changes).
 
 ```console
 $ procly env --json web

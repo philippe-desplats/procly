@@ -211,6 +211,10 @@ pub enum Response {
     /// The variables Procly injects into the Service, by name.
     Env {
         variables: Vec<(String, String)>,
+        /// What is worth knowing of its Leases, one line each. Left out when empty, and in the answer of a Daemon older
+        /// than the key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// The Services `down` stopped, by name, and the Compose services it let go of.
     Down {

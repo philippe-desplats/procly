@@ -135,6 +135,14 @@ A Service whose Leases or container name are held outside Procly has a `result` 
 
 A Group asked to start over a Service it covers that runs on its own, see [Groups](configuration.md#groups), also exits with 5, with or without a Service named, but prints no document: what keeps the Group from starting and the `procly down` command of each Service it covers that runs are on stderr, as without `--json`. Nothing is started or stopped then, see [exit codes](exit-codes.md). Up to v0.5.0 it exited with 125.
 
+## `env`
+
+`variables` holds the variables of the Service by name, see [`procly env`](configuration.md#procly-env). `warnings` lists what is worth knowing of its Leases, such as the one of a shared container that [stays on another port than this Worktree declares](configuration.md#when-the-declared-port-of-a-container-changes). It is left out when there is nothing to say, and was added without a change of the schema version. Without `--json` each warning is on stderr as `procly: warning: ...`, and stdout holds the `export` lines alone.
+
+```json
+{"schema_version":1,"service":"db","variables":{"PORT":"5433","PORT_DB":"5433","PROCLY":"1","PROCLY_SERVICE":"db"}}
+```
+
 ## `down`
 
 ```console

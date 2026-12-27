@@ -30,9 +30,9 @@ use super::foreign::{self, Container as ListedContainer, Holding};
 use super::health::HealthCheck;
 use super::isolated_record::{IsolatedRecord, IsolatedRecords};
 use super::job::{Fingerprint, JobSpec, Jobs};
-use super::lease::{Leases, OutdatedLease};
+use super::lease::{Hold, Leases, OutdatedLease};
 use super::store::StoreError;
-use crate::config::{Retention, Seed};
+use crate::config::{Retention, Seed, VERSIONED_FILE};
 use crate::derived::Resource;
 use crate::driver::{self, Driver, DriverError};
 use crate::duration;
@@ -126,7 +126,8 @@ pub(crate) enum ComposeError {
     #[error(
         "the declared port of Port name {port_name} of service {service} changed from {before} to {port}, but the \
          compose service {compose} still publishes port {before}: publish port {port} there, or declare port {before} \
-         again in procly.toml"
+         again in {}",
+        printable::path_line(.file)
     )]
     PublishedBefore {
         service: String,
@@ -134,6 +135,8 @@ pub(crate) enum ComposeError {
         port_name: String,
         before: u16,
         port: u16,
+        /// The `procly.toml` whose declaration the Lease follows.
+        file: PathBuf,
     },
     #[error("{}", still_needed(.outdated, .needed_by))]
     StillNeeded {
@@ -367,8 +370,8 @@ pub(crate) struct PlannedResource {
 pub(crate) struct PublishedLease {
     pub(crate) port_name: String,
     pub(crate) port: u16,
-    /// The declared port before the change the Lease followed, when it did follow one.
-    pub(crate) declared_before: Option<u16>,
+    /// The declared ports before the changes the Lease followed, the oldest first.
+    pub(crate) declared_before: Vec<u16>,
     /// Set when the declared port changed in the Main worktree and the Lease did not follow it, for the Worktrees that
     /// need the container.
     pub(crate) outdated: Option<OutdatedLease>,
@@ -1001,6 +1004,28 @@ impl Composes {
             .filter(|docker| !docker.may_run())
             .map(|docker| (docker.project_dir, docker.service))
             .collect()
+    }
+
+    /// How far the container `key` holds its Leases in place for a request of the Worktree `asking` that does not start
+    /// it. As [`Composes::up`] finds it: one that Docker lists no more is started on the Leases of a stopped Service,
+    /// unless another Worktree needs it. Blocking, it may run `docker`.
+    pub(crate) fn hold(&self, key: &ComposeKey, asking: &Path) -> Hold {
+        let Some(container) = self.table().get(key).map(Arc::clone) else {
+            return Hold::Needed;
+        };
+        let Some(docker) = container.state().alive.as_ref().map(|alive| alive.docker.clone()) else {
+            return Hold::Needed;
+        };
+        let needed_by = container.existing_worktrees();
+        if needed_by.iter().any(|worktree| worktree != asking) {
+            Hold::Needed
+        } else if !docker.may_run() {
+            Hold::Stopped
+        } else if needed_by.is_empty() {
+            Hold::LetGo
+        } else {
+            Hold::Needed
+        }
     }
 
     /// The Worktrees that need the container `key`, without those whose directory no longer exists, none during its
@@ -1728,8 +1753,10 @@ fn not_published(spec: &ComposeSpec, published: &PublishedLease, service: &Stack
             needed_by: spec.needed_by.clone(),
         };
     }
-    if let Some(before) = published.declared_before
-        && service.publishes(before)
+    if let Some(&before) = published
+        .declared_before
+        .iter()
+        .rfind(|&&before| service.publishes(before))
     {
         return ComposeError::PublishedBefore {
             service: spec.name.clone(),
@@ -1737,6 +1764,7 @@ fn not_published(spec: &ComposeSpec, published: &PublishedLease, service: &Stack
             port_name: published.port_name.clone(),
             before,
             port: published.port,
+            file: spec.project_dir.join(VERSIONED_FILE),
         };
     }
     ComposeError::NotPublished {

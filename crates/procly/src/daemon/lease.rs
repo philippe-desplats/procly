@@ -188,7 +188,7 @@ pub(super) struct LeaseKey {
 }
 
 /// A granted port, and when a Service last used it, read on [`Clock::since_epoch`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Granted {
     port: u16,
     /// Compared with `settings.lease_expiry` to drop a Lease no Service used for that long.
@@ -197,9 +197,9 @@ struct Granted {
     /// told from a declared port that was taken at the first grant. `None` for any other Lease, and for a Lease
     /// stored before the declaration was.
     declared: Option<u16>,
-    /// The declared port before the change the Lease last followed, as long as it stays where it moved. A compose file
-    /// that still publishes that port is then told about the change.
-    declared_before: Option<u16>,
+    /// The declared ports before the changes the Lease followed, the oldest first, without the one it follows now. A
+    /// compose file that still publishes one of them is then told about the change.
+    declared_before: Vec<u16>,
 }
 
 type Table = BTreeMap<LeaseKey, Granted>;
@@ -217,9 +217,9 @@ struct Lease {
     /// stored, and ignored by a procly that does not know it, so the version of the document stays the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     declared: Option<u16>,
-    /// The declared port before the change the Lease last followed. Optional and ignored as `declared` is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    declared_before: Option<u16>,
+    /// The declared ports before the changes the Lease followed. Optional and ignored as `declared` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    declared_before: Vec<u16>,
 }
 
 /// The document holding every Lease.
@@ -282,9 +282,12 @@ pub(crate) struct LeaseRequest<'a> {
     pub(crate) expiry: Duration,
     /// The Services that run, whose Leases are in use and never expire.
     pub(crate) running: Running<'a>,
-    /// For a Compose service, whether its container runs with no Worktree needing it, as in its Grace period, so that
-    /// its Leases follow a declared port that changed as those of a stopped Service do. `None` for any other Service.
-    pub(crate) let_go: Option<LetGo<'a>>,
+    /// For a Compose service, how far its container, counted as running, holds its Leases in place. `None` for any other
+    /// Service, whose Leases stay while it runs.
+    pub(crate) hold: Option<ReadHold<'a>>,
+    /// Which Leases of the Main worktree the declarations of the request may move. A Lease they may not stays on its
+    /// port, whatever runs, and yields it to no other.
+    pub(crate) may_move: MayMove<'a>,
     /// Keeps a Lease already granted as it is, even where a freed preferred port would take it back. For a request
     /// that does not start the Service, as the Service may run on that Lease right now. A Lease of the Main worktree
     /// follows its declaration instead whenever its Service does not run, whatever the request.
@@ -337,14 +340,37 @@ impl fmt::Debug for Running<'_> {
     }
 }
 
-/// Tells whether no Worktree needs the running container of the Service. Read as [`Running`] is, under the lock of the
-/// Leases, so it must never ask for the Leases itself.
-#[derive(Clone, Copy)]
-pub(crate) struct LetGo<'a>(pub(crate) &'a dyn Fn() -> bool);
+/// How far a container counted as running holds its Leases in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// A Worktree needs it, or it is being started: they stay.
+    Needed,
+    /// It runs with no Worktree needing it, as in its Grace period: they follow a declared port that changed.
+    LetGo,
+    /// It stopped from outside Procly, and no other Worktree than the one asking needs it: they are those of a stopped
+    /// Service.
+    Stopped,
+}
 
-impl fmt::Debug for LetGo<'_> {
+/// Reads the [`Hold`] of the container of the Service, asked only when a Lease is not on its declared port, since it may
+/// run `docker`. Read as [`Running`] is, under the lock of the Leases, so it must never ask for the Leases itself.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadHold<'a>(pub(crate) &'a dyn Fn() -> Hold);
+
+impl fmt::Debug for ReadHold<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LetGo(..)")
+        f.write_str("ReadHold(..)")
+    }
+}
+
+/// Tells whether the declarations of a request may move the Lease of a Service and a Port name of the Main worktree. Those
+/// of another Worktree may not when the Main worktree itself does not declare it.
+#[derive(Clone, Copy)]
+pub(crate) struct MayMove<'a>(pub(crate) &'a dyn Fn(&str, &str) -> bool);
+
+impl fmt::Debug for MayMove<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MayMove(..)")
     }
 }
 
@@ -626,18 +652,19 @@ impl Leases {
         })
     }
 
-    /// The declared port before the change each Lease of the Service `service` bound to the Main worktree `main` of the
-    /// Repository `repository` last followed, by Port name, a Lease that followed none left out. Blocking: it reads the
-    /// document on the first request.
+    /// The declared ports before the changes each Lease of the Service `service` bound to the Main worktree `main` of the
+    /// Repository `repository` followed, the oldest first, by Port name, a Lease that followed none left out. Blocking:
+    /// it reads the document on the first request.
     pub(super) fn declared_before(
         &self,
         repository: &Path,
         main: &Path,
         service: &str,
-    ) -> Result<BTreeMap<String, u16>, StoreError> {
+    ) -> Result<BTreeMap<String, Vec<u16>>, StoreError> {
         self.with_table(|table| {
             of_service(table, repository, main, service)
-                .filter_map(|(port_name, granted)| Some((port_name.to_owned(), granted.declared_before?)))
+                .filter(|(_, granted)| !granted.declared_before.is_empty())
+                .map(|(port_name, granted)| (port_name.to_owned(), granted.declared_before.clone()))
                 .collect()
         })
     }
@@ -794,7 +821,7 @@ impl Leases {
                 // Saturated, a reading past year 500 million is no date anyway.
                 last_used_ms: Some(u64::try_from(granted.last_used.as_millis()).unwrap_or(u64::MAX)),
                 declared: granted.declared,
-                declared_before: granted.declared_before,
+                declared_before: granted.declared_before.clone(),
             })
             .collect();
         store::save(&self.path, DOCUMENT_VERSION, &LeaseDocument { leases })
@@ -1009,7 +1036,7 @@ fn attempt(
     let mut running = (request.running.0)();
     let mut table = table.clone();
     expire(&mut table, request, &running, now);
-    if follows_while_running(&table, request) {
+    if follows_while_counted(&table, request) {
         running.remove(&(request.topology.worktree.path.clone(), request.service.to_owned()));
     }
     let preferred_is_free = |port| settling.is_free(port, &is_free, &answers);
@@ -1023,16 +1050,33 @@ fn attempt(
     })
 }
 
-/// Whether the Leases of `request` follow their declared ports although their container runs: one of these ports changed,
-/// and no Worktree needs the container. Without a change nothing moves under it, a fallback port included.
-fn follows_while_running(table: &Table, request: &LeaseRequest<'_>) -> bool {
-    let worktree = &request.topology.worktree.path;
-    of_service(table, &request.topology.git_common_dir, worktree, request.service).any(|(port_name, granted)| {
-        request
-            .ports
-            .get(port_name)
-            .is_some_and(|declared| declaration_changed(Some(*granted), declared.port))
-    }) && request.let_go.is_some_and(|let_go| (let_go.0)())
+/// Whether the Leases of `request` follow their declared ports although their container counts as running: it stopped, or
+/// one of these ports changed and no Worktree needs it. Without a change nothing moves under a container that runs, a
+/// fallback port included.
+fn follows_while_counted(table: &Table, request: &LeaseRequest<'_>) -> bool {
+    let Topology {
+        git_common_dir,
+        worktree,
+    } = request.topology;
+    let Some(hold) = request.hold.filter(|_| worktree.main && request.pinned.is_none()) else {
+        return false;
+    };
+    let (mut elsewhere, mut changed) = (false, false);
+    for (port_name, granted) in of_service(table, git_common_dir, &worktree.path, request.service) {
+        if let Some(declared) = request.ports.get(port_name)
+            && declared.port != granted.port
+            && (request.may_move.0)(request.service, port_name)
+        {
+            elsewhere = true;
+            changed |= declaration_changed(Some(granted), declared.port);
+        }
+    }
+    elsewhere
+        && match (hold.0)() {
+            Hold::Needed => false,
+            Hold::LetGo => changed,
+            Hold::Stopped => true,
+        }
 }
 
 /// Names the process holding the declared port of a refused move, which a grant leaves unnamed. Blocking: it asks
@@ -1063,7 +1107,8 @@ fn scope_text(scope: &Scope) -> String {
 }
 
 /// Whether the Lease `other`, granted `granted`, yields its port to the Lease `key` of `request`: in the Main worktree,
-/// the Lease of a stopped Service of the same Worktree that its own declaration no longer gives that port.
+/// the Lease of a stopped Service of the same Worktree that its own declaration no longer gives that port, when the
+/// request may move it.
 fn yields(
     request: &LeaseRequest<'_>,
     running: &BTreeSet<(PathBuf, String)>,
@@ -1076,6 +1121,7 @@ fn yields(
         && other.repository == key.repository
         && other.scope == key.scope
         && !running.contains(&(request.topology.worktree.path.clone(), other.service.clone()))
+        && (request.may_move.0)(&other.service, &other.port_name)
         && request
             .declarations
             .get(&(other.service.clone(), other.port_name.clone()))
@@ -1109,23 +1155,25 @@ fn holder_of(
     }
 }
 
-/// The declared port a Lease of the Main worktree granted `port` is stored with, `previous` being what it was before
-/// and `declared` its declared port now. A Lease kept as it is keeps the declaration it was granted under, so that a
-/// running Service that keeps it still moves once it stops. A Lease stored without its declaration, by procly 0.5.0 or
-/// older, has an unknown one, so it takes the current declaration as its own.
-fn declared_then(previous: Option<Granted>, port: u16, declared: u16) -> u16 {
-    match previous {
-        Some(previous) if previous.port == port => previous.declared.unwrap_or(declared),
-        _ => declared,
-    }
-}
-
 /// Whether the Lease `previous` was granted under another declaration than `declared`. A Lease stored without its
 /// declaration has an unknown one, which never counts as changed, so it keeps a fallback silently as procly 0.5.0 did.
-fn declaration_changed(previous: Option<Granted>, declared: u16) -> bool {
+fn declaration_changed(previous: Option<&Granted>, declared: u16) -> bool {
     previous
         .and_then(|granted| granted.declared)
         .is_some_and(|declared_then| declared_then != declared)
+}
+
+/// The declared ports before the changes a Lease followed, once granted on `declared`, `previous` being what it was before.
+fn declared_before(previous: Option<&Granted>, declared: u16) -> Vec<u16> {
+    let Some(previous) = previous else {
+        return Vec::new();
+    };
+    let left = previous.declared.filter(|&port| port != declared);
+    let mut before = previous.declared_before.clone();
+    // Each port once, where it was declared last.
+    before.retain(|&port| port != declared && Some(port) != left);
+    before.extend(left);
+    before
 }
 
 /// What the Leases of `request` are bound to: its Pinned branch, else its Worktree.
@@ -1149,8 +1197,8 @@ fn scope_of(request: &LeaseRequest<'_>) -> Scope {
 ///
 /// In the Main worktree, the Lease follows its declaration: it is kept as it is only while its Service runs, whatever
 /// the request asks, and the Lease of a stopped Service of the Main worktree that is no longer on its own declared
-/// port yields it. A Lease whose declaration changed and whose declared port is held otherwise is an error, the old
-/// port is not kept silently. A declared port taken when it was first granted under that declaration stays a
+/// port yields it. A Lease the request may not move is kept as it is, its declaration included. A Lease whose
+/// declaration changed and whose declared port is held otherwise is an error, the old port is not kept silently. A declared port taken when it was first granted under that declaration stays a
 /// fallback, as it always was, and so does the Lease of an unknown declaration.
 fn grant_in(
     table: &mut Table,
@@ -1174,13 +1222,14 @@ fn grant_in(
             service: request.service.to_owned(),
             port_name: port_name.clone(),
         };
-        let previous = table.get(&key).copied();
-        let current = previous.map(|granted| granted.port);
+        let previous = table.get(&key).cloned();
+        let current = previous.as_ref().map(|granted| granted.port);
+        let fixed = follows_declaration && current.is_some() && !(request.may_move.0)(request.service, port_name);
         let holder = |port: u16| {
             table
                 .iter()
                 .find(|(other, granted)| granted.port == port && **other != key)
-                .map(|(other, granted)| (other.clone(), *granted))
+                .map(|(other, granted)| (other.clone(), granted.clone()))
         };
         let available = |port: u16| holder(port).is_none() && is_free(port);
         // Only the preferred port is taken from a Lease that yields it, the Pool and the Range skip every Lease.
@@ -1196,7 +1245,7 @@ fn grant_in(
         let preferred = explicit.or_else(|| request.topology.worktree.main.then_some(declared.port));
         let keep = current.is_some()
             && if follows_declaration {
-                runs(request.service)
+                fixed || runs(request.service)
             } else {
                 request.keep
             };
@@ -1218,7 +1267,7 @@ fn grant_in(
                 && !keep
                 && !request.keep
                 && current != declared.port
-                && declaration_changed(previous, declared.port)
+                && declaration_changed(previous.as_ref(), declared.port)
             {
                 return Err(LeaseError::DeclaredPortHeld {
                     service: request.service.to_owned(),
@@ -1243,21 +1292,25 @@ fn grant_in(
                     range: request.range,
                 })?
         };
-        let declared_then = follows_declaration.then(|| declared_then(previous, port, declared.port));
-        let declared_before = match previous {
-            Some(previous) if previous.port == port => previous.declared_before,
-            Some(previous) if declaration_changed(Some(previous), declared.port) => previous.declared,
-            _ => None,
-        };
-        table.insert(
-            key,
-            Granted {
+        let settled = match previous {
+            // A Lease kept as it is keeps the declaration it was granted under, so that a running Service that keeps it
+            // still moves once it stops. One stored without its declaration, by procly 0.5.0 or older, has an unknown
+            // one, so it takes the current declaration as its own, unless that one may not move it.
+            Some(previous) if previous.port == port => Granted {
+                last_used: now,
+                declared: previous
+                    .declared
+                    .or_else(|| (follows_declaration && !fixed).then_some(declared.port)),
+                ..previous
+            },
+            previous => Granted {
                 port,
                 last_used: now,
-                declared: declared_then,
-                declared_before,
+                declared: follows_declaration.then_some(declared.port),
+                declared_before: declared_before(previous.as_ref(), declared.port),
             },
-        );
+        };
+        table.insert(key, settled);
         granted.insert(port_name.clone(), port);
     }
     Ok((granted, yielded))
@@ -1352,7 +1405,8 @@ mod tests {
             pinned: None,
             expiry: 30 * DAY,
             running: Running(running),
-            let_go: None,
+            hold: None,
+            may_move: MayMove(&|_, _| true),
             keep: false,
             claimed: None,
             budget: &NO_WAIT,
@@ -1955,7 +2009,7 @@ mod tests {
                 port: 3001,
                 last_used: Duration::ZERO,
                 declared: None,
-                declared_before: None,
+                declared_before: Vec::new(),
             },
         )]);
         let ports = port_configs(&[("http", 3000)]);
@@ -2155,7 +2209,7 @@ mod tests {
                         port,
                         last_used: Duration::ZERO,
                         declared: None,
-                        declared_before: None,
+                        declared_before: Vec::new(),
                     },
                 )
             })
@@ -2209,7 +2263,7 @@ mod tests {
                     port,
                     last_used: Duration::ZERO,
                     declared: None,
-                    declared_before: None,
+                    declared_before: Vec::new(),
                 },
             )
         })
@@ -2262,16 +2316,16 @@ mod tests {
         );
     }
 
-    /// Grants the Leases of `web` in the Main worktree for the declared ports `ports` while its container runs, needed by
-    /// no Worktree when `let_go`, as a start does.
-    fn grant_under_container(table: &mut Table, ports: &[(&str, u16)], let_go: bool) -> BTreeMap<String, u16> {
+    /// Grants the Leases of `web` in the Main worktree for the declared ports `ports` while its container counts as
+    /// running and holds them as `hold` tells, as a start does.
+    fn grant_under_container(table: &mut Table, ports: &[(&str, u16)], hold: Hold) -> BTreeMap<String, u16> {
         let main = topology("/src/app", true);
         let ports = port_configs(ports);
         let declared = ports.values().map(|port| port.port).collect();
         let running = || BTreeSet::from([(PathBuf::from("/src/app"), "web".to_owned())]);
-        let let_go = || let_go;
+        let hold = || hold;
         let request = LeaseRequest {
-            let_go: Some(LetGo(&let_go)),
+            hold: Some(ReadHold(&hold)),
             ..request(&main, &ports, &declared, &running)
         };
         grant_settled(table, &request, |_| true, |_, _| false).unwrap()
@@ -2283,22 +2337,112 @@ mod tests {
         grant(&mut table, &topology("/src/app", true), &[("http", 3000)], |_| true);
 
         assert_eq!(
-            grant_under_container(&mut table, &[("http", 4000)], false)["http"],
+            grant_under_container(&mut table, &[("http", 4000)], Hold::Needed)["http"],
             3000
         );
-        assert_eq!(grant_under_container(&mut table, &[("http", 4000)], true)["http"], 4000);
+        assert_eq!(
+            grant_under_container(&mut table, &[("http", 4000)], Hold::LetGo)["http"],
+            4000
+        );
+        assert_eq!(
+            grant_under_container(&mut table, &[("http", 5000)], Hold::Stopped)["http"],
+            5000
+        );
     }
 
     #[test]
-    fn a_fallback_lease_never_moves_under_a_running_container_while_its_declaration_stays() {
+    fn a_fallback_lease_moves_under_a_counted_container_only_once_it_stopped_while_its_declaration_stays() {
         let mut table = Table::new();
         let main = topology("/src/app", true);
         grant(&mut table, &main, &[("http", 3000)], |port| port != 3000);
 
+        for hold in [Hold::Needed, Hold::LetGo] {
+            assert_eq!(
+                grant_under_container(&mut table, &[("http", 3000)], hold)["http"],
+                24000,
+                "{hold:?}"
+            );
+        }
         assert_eq!(
-            grant_under_container(&mut table, &[("http", 3000)], true)["http"],
-            24000
+            grant_under_container(&mut table, &[("http", 3000)], Hold::Stopped)["http"],
+            3000
         );
+    }
+
+    #[test]
+    fn the_hold_of_a_container_is_read_only_when_one_of_its_leases_could_move() {
+        let main = topology("/src/app", true);
+        let mut table = Table::new();
+        grant(&mut table, &main, &[("http", 3000)], |_| true);
+        let read = Cell::new(0);
+        let hold = || {
+            read.set(read.get() + 1);
+            Hold::Stopped
+        };
+        let running = || BTreeSet::from([(PathBuf::from("/src/app"), "web".to_owned())]);
+        for (port, may_move, reads) in [(3000, true, 0), (4000, false, 0), (4000, true, 1)] {
+            let (ports, declared) = (port_configs(&[("http", port)]), BTreeSet::from([port]));
+            let request = LeaseRequest {
+                hold: Some(ReadHold(&hold)),
+                may_move: MayMove(&|_, _| may_move),
+                ..request(&main, &ports, &declared, &running)
+            };
+
+            grant_settled(&mut table, &request, |_| true, |_, _| false).unwrap();
+
+            assert_eq!(read.get(), reads, "{port}, may move: {may_move}");
+        }
+    }
+
+    #[test]
+    fn a_lease_the_request_may_not_move_stays_with_its_declaration_and_yields_its_port_to_no_other() {
+        let main = topology("/src/app", true);
+        let mut table = Table::new();
+        grant(&mut table, &main, &[("http", 3000)], |_| true);
+        let key = table.keys().next().unwrap().clone();
+        let (ports, declared) = (port_configs(&[("http", 4000)]), BTreeSet::from([4000]));
+        let request = LeaseRequest {
+            may_move: MayMove(&|service, port_name| (service, port_name) != ("web", "http")),
+            ..request(&main, &ports, &declared, &BTreeSet::new)
+        };
+
+        // A declaration stored before procly 0.5.0 stays unknown, the one of the request is not the one it follows.
+        for stored in [Some(3000), None] {
+            table.get_mut(&key).unwrap().declared = stored;
+            let granted = grant_in(&mut table, &request, DAY, |_| true).unwrap();
+            assert_eq!(granted["http"], 3000);
+            let expected = Granted {
+                port: 3000,
+                last_used: DAY,
+                declared: stored,
+                declared_before: Vec::new(),
+            };
+            assert_eq!(table[&key], expected);
+        }
+        let other = LeaseRequest {
+            service: "api",
+            ports: &port_configs(&[("http", 3000)]),
+            ..request
+        };
+        let (granted, yielded) = grant_yielding(&mut table, &other, DAY, |_| true).unwrap();
+        assert_eq!((granted["http"], yielded), (24000, Vec::new()));
+        assert_eq!(table[&key].port, 3000);
+    }
+
+    #[test]
+    fn a_lease_remembers_every_port_it_was_declared_on_before_once_and_never_the_one_declared_now() {
+        let main = topology("/src/app", true);
+        let mut table = Table::new();
+        for (declared, before) in [
+            (3000, vec![]),
+            (4000, vec![3000]),
+            (5000, vec![3000, 4000]),
+            (3000, vec![4000, 5000]),
+            (4000, vec![5000, 3000]),
+        ] {
+            assert_eq!(grant(&mut table, &main, &[("http", declared)], |_| true), [declared]);
+            assert_eq!(table.values().next().unwrap().declared_before, before, "{declared}");
+        }
     }
 
     #[test]
@@ -2346,7 +2490,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(grant(&mut table, &main, &moved, |_| true), [4000, 3001]);
             let before = write(&table).declared_before(repository, root, web).unwrap();
-            assert_eq!(before, BTreeMap::from([("http".to_owned(), 3000)]));
+            assert_eq!(before, BTreeMap::from([("http".to_owned(), vec![3000])]));
         }
     }
 
@@ -2366,7 +2510,7 @@ mod tests {
             port: 24000,
             last_used_ms: Some(5),
             declared: None,
-            declared_before: None,
+            declared_before: Vec::new(),
         })
         .unwrap();
         assert_eq!(pinned["branch"], "develop");

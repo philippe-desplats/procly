@@ -141,6 +141,16 @@ impl Scope {
         Ok(MainDeclaration::read(&self.topology, &main, &self.config, name))
     }
 
+    /// See [`environment::undeclared_warning`]. Blocking.
+    fn undeclared_warning(&self, registry: &Registry, name: &str) -> anyhow::Result<Option<String>> {
+        Ok(environment::undeclared_warning(
+            registry,
+            &self.topology,
+            &self.config,
+            name,
+        )?)
+    }
+
     /// Fails when starting a Compose service of `order` would, as its declared port changed while another Worktree
     /// needs its container. Blocking.
     pub(super) fn refuse_still_needed(&self, registry: &Registry, order: &[String]) -> anyhow::Result<()> {
@@ -667,12 +677,9 @@ fn foreign_listening(registry: &Registry, scope: &Scope, name: &str, requested_b
         .collect()
 }
 
-/// The variables Procly injects into the Service `name` of the Worktree holding `cwd`. Blocking.
-pub(super) fn service_environment(
-    registry: &Registry,
-    name: &str,
-    cwd: &Path,
-) -> anyhow::Result<Vec<(String, String)>> {
+/// The answer of `env`: the variables Procly injects into the Service `name` of the Worktree holding `cwd`, and what is
+/// worth knowing of its Leases. Blocking.
+pub(super) fn service_environment(registry: &Registry, name: &str, cwd: &Path) -> anyhow::Result<Response> {
     let scope = Scope::of(cwd)?;
     let service = scope.service(registry, name)?;
     let mut variables = match service.declared.kind(name)? {
@@ -685,7 +692,8 @@ pub(super) fn service_environment(
         }
     };
     variables.sort();
-    Ok(variables)
+    let warnings = scope.undeclared_warning(registry, name)?.into_iter().collect();
+    Ok(Response::Env { variables, warnings })
 }
 
 /// A Service that was started or found running.
@@ -802,8 +810,17 @@ async fn start(
             }
             Started::Compose { grace, disagreement } => {
                 let mut running = up_compose(registry, scope, name, grace, env.to_owned()).await?;
+                let undeclared = {
+                    let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
+                    // Read once the Leases are granted, since the start may have been the first to need them.
+                    blocking("the Leases could not be read", move || {
+                        scope.undeclared_warning(&registry, &name)
+                    })
+                    .await
+                    .map_err(|message| Box::new(Response::Error { message, kind: None }))?
+                };
                 if let Running::Compose { warnings, .. } = &mut running {
-                    warnings.splice(0..0, disagreement);
+                    warnings.splice(0..0, disagreement.into_iter().chain(undeclared));
                 }
                 return Ok(running);
             }
@@ -1206,7 +1223,7 @@ fn prepare_compose(
         .map(|(port_name, &port)| PublishedLease {
             port_name: port_name.clone(),
             port,
-            declared_before: declared_before.get(port_name).copied(),
+            declared_before: declared_before.get(port_name).cloned().unwrap_or_default(),
             outdated: outdated
                 .iter()
                 .find(|outdated| outdated.lease.port_name == *port_name)
