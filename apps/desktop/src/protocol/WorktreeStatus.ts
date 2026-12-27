@@ -5,6 +5,7 @@ import type { ForeignProcess } from "./ForeignProcess";
 import type { JobStatus } from "./JobStatus";
 import type { LeaseHeld } from "./LeaseHeld";
 import type { ServiceStatus } from "./ServiceStatus";
+import type { StaleLease } from "./StaleLease";
 
 export type WorktreeStatus = { 
 /**
@@ -32,6 +33,12 @@ foreign?: Array<ForeignProcess>,
  * without any reads as it did before Isolated containers were reported.
  */
 containers?: Array<ContainerStatus>, 
+/**
+ * The Leases of the containers the Worktree needs that are not on their declared port because the Main worktree
+ * changed it since. A container keeps its Lease as long as a Worktree needs it, and the next `up` after that moves
+ * it. Left out when empty, and by a Daemon older than the key.
+ */
+stale_leases?: Array<StaleLease>, 
 /**
  * Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
  * outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and
