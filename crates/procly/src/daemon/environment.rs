@@ -14,7 +14,9 @@ use super::atomic_file::{self, Mode};
 use super::foreign;
 use super::health::HealthCheck;
 use super::index::{IndexError, IndexRequest};
-use super::lease::{Claimed, LeaseError, LeaseRequest, PinnedBranch, Running, WaitBudget};
+use super::lease::{
+    Claimed, Hold, LeaseError, LeaseRequest, MayMove, OutdatedLease, PinnedBranch, ReadHold, Running, WaitBudget,
+};
 use super::managed::{ManagedBlocks, ManagedError, Outcome};
 use super::mismatch::PortPlan;
 use super::resource::{LogicalResource, ResourceKey};
@@ -25,6 +27,7 @@ use crate::driver;
 use crate::driver::{Driver, DriverError};
 use crate::envfile;
 use crate::ports::{self, PortsError};
+use crate::printable;
 use crate::topology::{self, Topology, TopologyError};
 
 #[derive(Debug, thiserror::Error)]
@@ -553,6 +556,198 @@ fn grant(
     Ok(granted)
 }
 
+/// The Leases of the Service, by Port name, granted as [`injected`] grants them.
+pub(super) fn leases(
+    service: &DeclaredService<'_>,
+    leasing: Leasing,
+) -> Result<BTreeMap<String, u16>, EnvironmentError> {
+    grant(
+        service.registry,
+        service.topology,
+        service.config,
+        pinned_branch(service.topology, service.config)?,
+        service.name,
+        &service.declared.ports,
+        leasing,
+        service.budget,
+    )
+}
+
+/// The configuration of the Main worktree, as a request of another Worktree reads it for the Leases of a container both
+/// share. They are bound to the Main worktree, so its declaration is the only one that moves them.
+#[derive(Debug)]
+struct MainConfig {
+    /// Declares nothing when it cannot be read.
+    config: Config,
+    /// Whether nothing tells what the Main worktree declares.
+    unknown: Option<Unknown>,
+    /// The `procly.toml` of the Main worktree.
+    file: PathBuf,
+}
+
+/// Why nothing tells what the Main worktree declares.
+#[derive(Debug)]
+enum Unknown {
+    /// Its configuration cannot be read, for this reason.
+    Unreadable(String),
+    /// It has no `procly.toml`.
+    Absent,
+}
+
+impl MainConfig {
+    /// The configuration of the Main worktree `main`. Blocking.
+    fn read(main: &Path) -> Self {
+        let file = main.join(config::VERSIONED_FILE);
+        let (config, unknown) = match super::read_config(main) {
+            Ok(config) => (config, (!file.exists()).then_some(Unknown::Absent)),
+            // The reason alone, the error of the parser holds several lines.
+            Err(error) => (Config::default(), Some(Unknown::Unreadable(error.to_string()))),
+        };
+        Self { config, unknown, file }
+    }
+
+    /// Whether a request of a Worktree configured as `asking` may move the Lease of the Port name `port_name` of the
+    /// Service `service`: when the Main worktree declares it, or when it is known not to and this is no container
+    /// `asking` shares, as for a Service the Main worktree renamed.
+    fn may_move(&self, asking: &Config, service: &str, port_name: &str) -> bool {
+        let declares = |config: &Config| {
+            config
+                .services
+                .get(service)
+                .is_some_and(|declared| declared.ports.contains_key(port_name))
+        };
+        let shared = || {
+            asking.services.get(service).is_some_and(|declared| {
+                declared.compose.is_some() && asking.isolation(declared) != IsolationMode::Isolated
+            })
+        };
+        declares(&self.config) || (self.unknown.is_none() && !(declares(asking) && shared()))
+    }
+
+    /// Why this configuration does not declare the Service `service` and what makes it do so, `None` when it does.
+    fn undeclared(&self, service: &str) -> Option<(String, String)> {
+        if self.config.services.contains_key(service) {
+            return None;
+        }
+        let file = printable::path_line(&self.file);
+        let declare = format!("declare service {service} there");
+        Some(match &self.unknown {
+            Some(Unknown::Unreadable(reason)) => (
+                format!("its configuration cannot be read: {}", printable::line(reason)),
+                "fix it".to_owned(),
+            ),
+            Some(Unknown::Absent) => (format!("{file} does not exist"), declare),
+            None => (format!("{file} does not declare service {service}"), declare),
+        })
+    }
+}
+
+/// What `env` and `up` say of the Compose service `service` in the Worktree of `topology` when its Leases stay on other
+/// ports than `config` declares because the Main worktree does not declare the Service. `None` when nothing is to be said.
+/// Blocking: it runs git, and reads the configuration of the Main worktree and the Leases.
+pub(super) fn undeclared_warning(
+    registry: &Registry,
+    topology: &Topology,
+    config: &Config,
+    service: &str,
+) -> Result<Option<String>, EnvironmentError> {
+    let shared = config.services.get(service).filter(|declared| {
+        !topology.worktree.main && declared.compose.is_some() && config.isolation(declared) != IsolationMode::Isolated
+    });
+    let Some(declared) = shared else {
+        return Ok(None);
+    };
+    let main = topology.main()?.worktree.path;
+    let Some((reason, fix)) = MainConfig::read(&main).undeclared(service) else {
+        return Ok(None);
+    };
+    let kept: Vec<String> = granted(registry, topology, config, service)?
+        .into_iter()
+        .filter_map(|(port_name, port)| {
+            let here = declared.ports.get(&port_name)?.port;
+            (here != port).then(|| {
+                format!("Lease {service}.{port_name} stays on port {port} although this Worktree declares port {here}")
+            })
+        })
+        .collect();
+    Ok((!kept.is_empty()).then(|| {
+        format!(
+            "{}: only the Main worktree moves the Leases of a container every Worktree shares, and {reason}, {fix} to \
+             have them follow it",
+            kept.join(" and ")
+        )
+    }))
+}
+
+/// What the Main worktree declares for a Compose service whose container holds its Leases, which is the declaration
+/// those Leases follow.
+#[derive(Debug)]
+pub(super) struct MainDeclaration {
+    /// The root of the Main worktree.
+    pub(super) main: PathBuf,
+    pub(super) ports: BTreeMap<String, PortConfig>,
+    /// What `up` says in the Worktree asking when it declares other ports, as before it merges a change of the Main
+    /// worktree. `None` when both declare the same.
+    pub(super) disagreement: Option<String>,
+}
+
+impl MainDeclaration {
+    /// The declaration of the Compose service `service` in the Main worktree `main`, for a request of the Worktree of
+    /// `topology`, whose configuration is `config`. `None` for a container Isolated in another Worktree, which holds the
+    /// Leases of that one, and when the Main worktree does not declare the Service or its configuration cannot be read.
+    /// Blocking: it reads that configuration.
+    pub(super) fn read(topology: &Topology, main: &Path, config: &Config, service: &str) -> Option<Self> {
+        let declared = config.services.get(service)?;
+        if topology.worktree.main {
+            return Some(Self {
+                main: main.to_owned(),
+                ports: declared.ports.clone(),
+                disagreement: None,
+            });
+        }
+        if config.isolation(declared) == IsolationMode::Isolated {
+            return None;
+        }
+        let ports = MainConfig::read(main).config.services.remove(service)?.ports;
+        let (here, there) = (ports_text(&declared.ports), ports_text(&ports));
+        let disagreement = (here != there).then(|| {
+            format!(
+                "this Worktree declares {here} for the ports of service {service} and the Main worktree declares \
+                 {there}: the container every Worktree shares runs on the ports of the Main worktree, declare the same \
+                 ones here, as by merging its change"
+            )
+        });
+        Some(Self {
+            main: main.to_owned(),
+            ports,
+            disagreement,
+        })
+    }
+
+    /// The Leases of the Service `service` of the Repository `repository` that did not follow this declaration yet.
+    /// Blocking: it reads the Leases.
+    pub(super) fn outdated(
+        &self,
+        registry: &Registry,
+        repository: &Path,
+        service: &str,
+    ) -> Result<Vec<OutdatedLease>, StoreError> {
+        registry.leases.outdated(repository, &self.main, service, &self.ports)
+    }
+}
+
+/// Each Port name of `ports` with its declared port, such as `http = 8025, smtp = 1025`.
+fn ports_text(ports: &BTreeMap<String, PortConfig>) -> String {
+    if ports.is_empty() {
+        return "none".to_owned();
+    }
+    let ports: Vec<String> = ports
+        .iter()
+        .map(|(port_name, declared)| format!("{port_name} = {}", declared.port))
+        .collect();
+    ports.join(", ")
+}
+
 /// The Leases the Service `service` holds now, by Port name, found where [`grant`] would grant them from the Worktree
 /// of `topology`, the Main worktree for a Shared or Logical Compose service. Nothing is granted, dated nor stored, so
 /// that reading them leaves their expiry as it was. Blocking: it reads the branch of a Repository with Pinned branches.
@@ -625,6 +820,11 @@ pub(super) fn rehearse_start(
 
 /// Hands `use_request` the Lease request of the Service `service`, as [`grant`] makes it, with the Services of
 /// `stopping` counted as not running.
+///
+/// The Leases of a Shared or Logical container follow the configuration of the Main worktree, whichever Worktree asks,
+/// since they are bound to it: a Port name both declare gets the port the Main worktree declares, and one it alone
+/// declares is granted too. A Lease it does not declare stays as it is, see [`MainConfig::may_move`], and one that was
+/// never granted is granted as the Worktree asking declares it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the facts of one Lease request, each one read where it is made"
@@ -642,6 +842,7 @@ fn with_lease_request<T>(
     use_request: impl FnOnce(&LeaseRequest<'_>) -> T,
 ) -> Result<T, EnvironmentError> {
     let shared;
+    let asking = topology;
     let declared = config.services.get(service);
     let compose = declared.and_then(|declared| declared.compose.as_deref());
     let isolated = declared.is_some_and(|declared| config.isolation(declared) == IsolationMode::Isolated);
@@ -656,6 +857,17 @@ fn with_lease_request<T>(
             ports: config.pinned.get(name).and_then(|pinned| pinned.ports.get(service)),
         });
         (topology, pinned)
+    };
+    let main =
+        (compose.is_some() && !isolated && !asking.worktree.main).then(|| MainConfig::read(&topology.worktree.path));
+    let followed = main.as_ref().map_or(config, |main| &main.config);
+    let mut merged = ports.clone();
+    if let Some(declared) = followed.services.get(service).filter(|_| main.is_some()) {
+        merged.extend(declared.ports.clone());
+    }
+    let may_move = |service: &str, port_name: &str| {
+        main.as_ref()
+            .is_none_or(|main| main.may_move(config, service, port_name))
     };
     // Where the container runs from: the Main worktree, or the Worktree itself when it is Isolated.
     // Compose labels the container with the directory of its compose file, the one `settings.compose_file` declares.
@@ -678,16 +890,38 @@ fn with_lease_request<T>(
         }
         running
     };
+    let key = (
+        topology.git_common_dir.clone(),
+        service.to_owned(),
+        isolated.then(|| topology.worktree.path.clone()),
+    );
+    let hold = || {
+        // The start of the container itself, under the lock of its commands, is the only one to move its Leases then.
+        let being_started = leasing == Leasing::AsGranted
+            && registry
+                .being_started
+                .keys()
+                .contains(&(topology.worktree.path.clone(), service.to_owned()));
+        if being_started {
+            Hold::Needed
+        } else {
+            registry.composes.hold(&key, &asking.worktree.path)
+        }
+    };
+    let mut declared_ports = config.declared_ports();
+    declared_ports.extend(followed.declared_ports());
     Ok(use_request(&LeaseRequest {
         topology,
         service,
-        ports,
+        ports: &merged,
         range: config.settings.port_range,
-        declared: &config.declared_ports(),
-        declarations: &declarations(config),
+        declared: &declared_ports,
+        declarations: &declarations(followed),
         pinned,
         expiry: config.settings.lease_expiry,
         running: Running(&running),
+        hold: compose.map(|_| ReadHold(&hold)),
+        may_move: MayMove(&may_move),
         keep: leasing == Leasing::AsGranted,
         claimed: compose.map(|_| Claimed(&held_by_container)),
         budget,
@@ -798,6 +1032,42 @@ mod tests {
 
     fn lines(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    fn configured(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_worktree_moves_a_lease_of_the_main_worktree_it_declares_or_is_known_to_have_dropped() {
+        let asking = configured(
+            "[services.db]\ncompose = 'db'\nports = { db = 1, http = 2 }\n\
+             [services.cache]\ncompose = 'cache'\nports = { cache = 3 }\n\
+             [services.own]\ncompose = 'own'\nisolation = 'isolated'\nports = { own = 4 }\n\
+             [services.web]\nrun = 'x'\nports = { http = 5 }\n",
+        );
+        let main = |unknown| MainConfig {
+            config: configured("[services.db]\ncompose = 'db'\nports = { db = 1 }\n"),
+            unknown,
+            file: PathBuf::from("/src/app/procly.toml"),
+        };
+        // The Service, the Port name, whether a request moves its Lease, and whether it does when the file is absent.
+        for (service, port_name, known, absent) in [
+            ("db", "db", true, true),
+            // Containers the Worktree asking shares and the Main worktree does not declare.
+            ("db", "http", false, false),
+            ("cache", "cache", false, false),
+            // Services the Main worktree no longer has, whatever the one of that name is in the Worktree asking.
+            ("own", "own", true, false),
+            ("web", "http", true, false),
+            ("renamed", "http", true, false),
+            ("db", "renamed", true, false),
+        ] {
+            let case = format!("{service}.{port_name}");
+            assert_eq!(main(None).may_move(&asking, service, port_name), known, "{case}");
+            let main = main(Some(Unknown::Absent));
+            assert_eq!(main.may_move(&asking, service, port_name), absent, "{case}, absent");
+        }
     }
 
     #[test]

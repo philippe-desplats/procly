@@ -24,10 +24,11 @@ struct Planned {
 /// path of `down`, then brings it up again, with the Services it needs that do not run, and answers as `up` does for
 /// one Service. It starts with the environment of its last `up` and its Lease, which in the Main worktree follows the
 /// declared port as on `up` (ADR 0006), and it stops and starts nothing when a start of its order would be refused for
-/// a declared port, or for a Group over a Service it covers that runs on its own. A Service a Group covers is restarted
-/// through its Group, unless it runs on its own, which its Group cannot start over.
-/// Without a held environment, nothing is stopped and the answer is an error. A Worktree release that begins once the
-/// environment is read wins: the Restart starts nothing more and answers an error.
+/// a declared port, for a container another Worktree needs on a port that is no longer the declared one, or for a Group
+/// over a Service it covers that runs on its own. A Service a Group covers is restarted through its Group, unless it
+/// runs on its own, which its Group cannot start over. Without a held environment, nothing is stopped and the answer is
+/// an error. A Worktree release that begins once the environment is read wins: the Restart starts nothing more and
+/// answers an error.
 pub(super) async fn run(registry: &Arc<Registry>, service: String, cwd: PathBuf, peer: Option<i32>) -> Response {
     let planned = {
         let (registry, service) = (Arc::clone(registry), service.clone());
@@ -116,5 +117,6 @@ fn plan(registry: &Registry, service: &str, cwd: &Path) -> anyhow::Result<Planne
             .unwrap_or_default(),
     );
     scope.rehearse_start(registry, &order, &stopping)?;
+    scope.refuse_still_needed(registry, &order)?;
     Ok(Planned { scope, target, order })
 }

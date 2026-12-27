@@ -10,7 +10,7 @@ use crate::duration;
 use crate::printable;
 use crate::protocol::{
     ContainerStatus, EndedByDaemonStop, ForeignProcess, JobEnd, JobState, JobStatus, ServiceEnd, ServicePorts,
-    ServiceState, ServiceStatus, StatusReport,
+    ServiceState, ServiceStatus, StaleLease, StatusReport,
 };
 
 pub(crate) fn json(report: &StatusReport) -> String {
@@ -46,6 +46,20 @@ pub(crate) fn text(report: &StatusReport) -> String {
             }
             for container in &status.containers {
                 container_line(&mut text, container);
+            }
+            for stale in &status.stale_leases {
+                let _ = writeln!(text, "    {}", stale_container_lease(stale));
+            }
+            for moved in &status.moved_leases {
+                let _ = writeln!(
+                    text,
+                    "    Lease {service}.{} moved to port {} while the container of {service} was started on port {}, \
+                     the next `procly up {service}` starts it again on its Lease",
+                    moved.port_name,
+                    moved.port,
+                    moved.started_on,
+                    service = moved.service
+                );
             }
             for foreign in &status.foreign {
                 foreign_line(&mut text, foreign);
@@ -132,6 +146,21 @@ fn container_line(text: &mut String, container: &ContainerStatus) {
         "    container of service {} (compose project {}, service {}){port}, Isolated",
         container.service, container.project, container.compose
     );
+}
+
+/// That the Lease `stale` of a container some Worktree needs is not on its declared port, and what moves it there, as
+/// `up` and `status` tell it.
+pub(crate) fn stale_container_lease(stale: &StaleLease) -> String {
+    let StaleLease {
+        service,
+        port_name,
+        port,
+        declared,
+    } = stale;
+    format!(
+        "Lease {service}.{port_name} port {port} differs from its declared port {declared}, it moves there once \
+         {service} stops: run `procly down {service}` in every Worktree that needs it, then `procly up {service}`"
+    )
 }
 
 /// A Foreign process of the Worktree, with the ports it holds.
@@ -375,6 +404,23 @@ mod tests {
         );
     }
 
+    /// A process and a container started outside Procly.
+    fn foreign_processes() -> Vec<ForeignProcess> {
+        vec![
+            ForeignProcess::Process {
+                pid: 4242,
+                command: "node".to_owned(),
+                ports: vec![5173],
+            },
+            ForeignProcess::Container {
+                name: "app-db-1".to_owned(),
+                project: "app".to_owned(),
+                service: "db".to_owned(),
+                ports: vec![5432, 5433],
+            },
+        ]
+    }
+
     #[test]
     fn text_nests_worktrees_under_their_repository_and_jobs_under_their_worktree() {
         let report = StatusReport {
@@ -403,20 +449,10 @@ mod tests {
                                 },
                             ),
                         ],
-                        foreign: vec![
-                            ForeignProcess::Process {
-                                pid: 4242,
-                                command: "node".to_owned(),
-                                ports: vec![5173],
-                            },
-                            ForeignProcess::Container {
-                                name: "app-db-1".to_owned(),
-                                project: "app".to_owned(),
-                                service: "db".to_owned(),
-                                ports: vec![5432, 5433],
-                            },
-                        ],
+                        foreign: foreign_processes(),
                         containers: vec![],
+                        stale_leases: Vec::new(),
+                        moved_leases: Vec::new(),
                         leases: None,
                         ended_by_daemon_stop: None,
                     },
@@ -438,6 +474,8 @@ mod tests {
                             compose: "redis".to_owned(),
                             port: Some(24_001),
                         }],
+                        stale_leases: Vec::new(),
+                        moved_leases: Vec::new(),
                         leases: None,
                         ended_by_daemon_stop: None,
                     },
@@ -497,6 +535,8 @@ mod tests {
                     jobs: vec![],
                     foreign: vec![],
                     containers: vec![],
+                    stale_leases: Vec::new(),
+                    moved_leases: Vec::new(),
                     leases: None,
                     ended_by_daemon_stop: None,
                 }],

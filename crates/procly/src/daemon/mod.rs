@@ -469,7 +469,7 @@ async fn dispatch(
                     up::service_environment(&registry, &service, &cwd)
                 })
                 .await,
-                |variables| Response::Env { variables },
+                std::convert::identity,
             )
         }
         Request::Down { service, cwd } => answer(
