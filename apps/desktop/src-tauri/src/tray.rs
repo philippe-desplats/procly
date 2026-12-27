@@ -145,8 +145,7 @@ impl Tray {
         let model = tray_menu::model(tracker.shown(), None, local);
         let (native, header) = menu(app, &model)?;
         let icon = TrayIconBuilder::with_id(TRAY_ID)
-            .icon(image(tracker.shown())?)
-            .icon_as_template(true)
+            .icon_templated(image(tracker.shown())?)
             .menu(&native)
             .show_menu_on_left_click(true)
             .tooltip("Procly")
@@ -202,9 +201,9 @@ impl Tray {
     /// in place, so that a menu held open is not replaced under the pointer.
     fn draw(&self, drawn: &mut Drawn, app: &AppHandle, glyph: Glyph, model: Model) -> tauri::Result<()> {
         if glyph != drawn.glyph {
-            self.icon.set_icon(Some(image(glyph)?))?;
-            // Setting an image resets how the system draws it.
-            self.icon.set_icon_as_template(true)?;
+            // Sets the image and draws it as a template in one call, since a plain image resets how the system
+            // draws it.
+            self.icon.set_icon_templated(Some(image(glyph)?))?;
             drawn.glyph = glyph;
         }
         if model.shape() != drawn.model.shape() {
