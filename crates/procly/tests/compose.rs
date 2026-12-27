@@ -2998,6 +2998,11 @@ fn docker_a_worktree_that_declares_the_old_port_reuses_the_container_and_never_m
     let (fixture, moved) = declared_port_changed(true);
     assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
 
+    // Stopped outside Procly while the Main worktree needs it, it starts again on the same Lease.
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
     // Needed by the Main worktree, then by none, during its Grace period.
     for needed in [true, false] {
         if !needed {
