@@ -2586,3 +2586,593 @@ fn a_lease_only_the_engine_listens_on_while_docker_lists_no_container_is_held_by
         stderr(&text)
     );
 }
+
+/// Declares another port for `db` in the `procly.toml` of the Worktree `dir`, with a Grace period of 1 minute.
+fn declare(dir: &Path, port: u16) {
+    std::fs::write(dir.join("procly.toml"), config(port, "grace_period = \"1m\"\n")).expect("write the config");
+}
+
+/// A [`fixture`] with a Grace period of 1 minute whose Main worktree brought `db` up on its declared port, let it go
+/// when `let_go`, then declared the port returned instead.
+fn declared_port_changed(let_go: bool) -> (Fixture, u16) {
+    let fixture = fixture("grace_period = \"1m\"\n");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    if let_go {
+        assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    }
+    let moved = free_port();
+    declare(&fixture.main, moved);
+    (fixture, moved)
+}
+
+/// The Lease of `db` in `leases.json`, its port and the declared port it was granted under.
+fn stored_lease(fixture: &Fixture) -> (u64, u64) {
+    let document = std::fs::read_to_string(fixture.procly.state_dir().join("leases.json")).expect("read the leases");
+    let document: serde_json::Value = serde_json::from_str(&document).expect("the leases are JSON");
+    let lease = document["leases"]
+        .as_array()
+        .expect("a list of leases")
+        .iter()
+        .find(|lease| lease["service"] == "db" && lease["port_name"] == "db")
+        .unwrap_or_else(|| panic!("no Lease of db in {document}"));
+    (
+        lease["port"].as_u64().expect("a port"),
+        lease["declared"].as_u64().expect("a declared port"),
+    )
+}
+
+/// What `up` says once it started the container of `db`, which no Worktree needed, again on the Lease it moved.
+fn started_again(from: u16, to: u16) -> String {
+    format!(
+        "procly: warning: Lease db.db moved from port {from} to port {to}, so the container of db, which no Worktree \
+         needed, was stopped and started again on it\n"
+    )
+}
+
+/// What `up` and `status` say of the Lease of `db` a container some Worktree needs keeps.
+fn kept_until_down(port: u16, declared: u16) -> String {
+    format!(
+        "Lease db.db port {port} differs from its declared port {declared}, it moves there once db stops: run `procly \
+         down db` in every Worktree that needs it, then `procly up db`\n"
+    )
+}
+
+/// The path of `dir` as Procly names it, its symbolic links resolved.
+fn canonical(dir: &Path) -> String {
+    dir.canonicalize().expect("the Worktree exists").display().to_string()
+}
+
+#[test]
+fn docker_up_moves_a_container_in_its_grace_period_to_its_new_declared_port_and_says_so() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    fixture.procly.advance_clock(Duration::from_secs(30));
+    assert!(fixture.project.is_running(), "stopped before the Grace period ended");
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+    assert_eq!(stderr(&up), started_again(fixture.port, moved));
+    assert_eq!(stored_lease(&fixture), (moved.into(), moved.into()));
+    assert!(listens(moved), "nothing listens on {moved}");
+    wait_until_host_port_closes(fixture.port);
+    // The Grace period of the container it replaced never stops the one that is needed now.
+    fixture.procly.advance_clock(Duration::from_mins(10));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(fixture.project.is_running());
+    let again = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_eq!(stdout(&again), format!("db reused db port {moved}\n"));
+    assert_eq!(stderr(&again), "");
+}
+
+#[test]
+fn docker_up_moves_the_container_a_restarted_daemon_re_attached_to_its_new_declared_port() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    fixture.procly.kill_daemon();
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+    assert_eq!(stderr(&up), started_again(fixture.port, moved));
+}
+
+#[test]
+fn docker_env_moves_the_lease_of_a_container_in_its_grace_period_and_the_next_up_moves_the_container() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+
+    let env = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+
+    assert_eq!(db_port(&env), moved);
+    assert_eq!(stored_lease(&fixture), (moved.into(), moved.into()));
+    assert!(listens(fixture.port), "env stopped the container");
+    // The Worktree that brings it up still declares the old port: the container joins the Lease, never the reverse.
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+    assert_eq!(stderr(&up), started_again(fixture.port, moved));
+    assert!(listens(moved), "nothing listens on {moved}");
+}
+
+#[test]
+fn docker_env_keeps_the_lease_a_container_is_being_started_on_when_its_declared_port_changes_again() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("grace_period = \"1m\"\n");
+    let gate = fixture.procly.scratch().join("gate");
+    std::fs::create_dir(&gate).expect("create the gate");
+    std::fs::write(gate.join("db.go"), "").expect("open the gate");
+    let up = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PROCLY_TEST_START_GATE", &gate)
+        .args(["up", "db"])
+        .output()
+        .expect("procly runs");
+    assert_success(&up);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    for file in ["db.go", "db.waiting"] {
+        std::fs::remove_file(gate.join(file)).expect("close the gate");
+    }
+    let (moved, later) = (free_port(), free_port());
+    declare(&fixture.main, moved);
+
+    let (during, up) = std::thread::scope(|scope| {
+        let up = scope.spawn(|| fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+        eventually("the start of db to wait at the gate", || {
+            gate.join("db.waiting").exists() || up.is_finished()
+        });
+        assert!(gate.join("db.waiting").exists(), "the start never reached the gate");
+        declare(&fixture.main, later);
+        let during = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+        std::fs::write(gate.join("db.go"), "").expect("open the gate");
+        (during, up.join().expect("procly runs"))
+    });
+
+    assert_eq!(
+        db_port(&during),
+        moved,
+        "the Lease moved under a container being started"
+    );
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+}
+
+#[test]
+fn docker_a_restart_moves_the_container_only_its_worktree_needs_to_its_new_declared_port() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(false);
+
+    let restart = fixture.procly.procly_in(&fixture.main, &["restart", "db"]);
+
+    assert_success(&restart);
+    assert_eq!(stdout(&restart), format!("db restarted db port {moved}\n"));
+    assert_eq!(stderr(&restart), started_again(fixture.port, moved));
+    assert!(listens(moved), "nothing listens on {moved}");
+}
+
+#[test]
+fn docker_up_starts_a_container_stopped_outside_procly_on_its_new_declared_port() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    // Still counted for the Main worktree, the only one to need it.
+    let (fixture, moved) = declared_port_changed(false);
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+    assert_eq!(stderr(&up), "");
+    assert_eq!(stored_lease(&fixture), (moved.into(), moved.into()));
+    assert!(listens(moved), "nothing listens on {moved}");
+}
+
+#[test]
+fn docker_a_worktree_release_releases_the_lease_of_a_container_stopped_outside_procly() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    let port = fixture.port;
+    // Another Worktree is still counted, which keeps no Lease of a container that does not run.
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+
+    let dry_run = fixture
+        .procly
+        .procly_in(&fixture.main, &["worktree", "release", "--dry-run"]);
+    let release = fixture.procly.procly_in(&fixture.main, &["worktree", "release"]);
+
+    assert_success(&dry_run);
+    assert_eq!(stdout(&dry_run), format!("lease db.db port {port} would release\n"));
+    assert_success(&release);
+    assert_eq!(stdout(&release), format!("lease db.db port {port} released\n"));
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+}
+
+#[test]
+fn docker_a_worktree_release_keeps_the_lease_of_a_paused_container_and_of_one_docker_cannot_tell_about() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("grace_period = \"1m\"\n");
+    let bin = failing_docker(&fixture);
+    assert_success(&up_through(&fixture, &bin));
+    let kept = format!("lease db.db port {} kept, its container still runs\n", fixture.port);
+    assert_success(&fixture.project.docker(&["pause", "db"]));
+
+    let paused = fixture.procly.procly_in(&fixture.main, &["worktree", "release"]);
+
+    assert_success(&fixture.project.docker(&["unpause", "db"]));
+    assert!(stdout(&paused).ends_with(&kept), "{}", stdout(&paused));
+    std::fs::write(bin.join("fails"), "").expect("make docker fail");
+    let untold = fixture.procly.procly_in(&fixture.main, &["worktree", "release"]);
+    assert_eq!(stdout(&untold), format!("nothing to release\n{kept}"));
+    // An `up` that Docker cannot answer loses no count of the container either.
+    let up = up_through(&fixture, &bin);
+    assert_eq!(up.status.code(), Some(125), "{}", stderr(&up));
+    std::fs::remove_file(bin.join("fails")).expect("make docker answer");
+    let reused = up_through(&fixture, &bin);
+    assert_eq!(stdout(&reused), format!("db reused db port {}\n", fixture.port));
+}
+
+#[test]
+fn docker_a_worktree_release_keeps_the_lease_of_a_stopped_container_another_worktree_is_starting_again() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let gate = fixture.procly.scratch().join("gate");
+    std::fs::create_dir(&gate).expect("create the gate");
+    std::fs::write(gate.join("db.go"), "").expect("open the gate");
+    let up = fixture
+        .procly
+        .command()
+        .current_dir(&fixture.main)
+        .env("PROCLY_TEST_START_GATE", &gate)
+        .args(["up", "db"])
+        .output()
+        .expect("procly runs");
+    assert_success(&up);
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+    for file in ["db.go", "db.waiting"] {
+        std::fs::remove_file(gate.join(file)).expect("close the gate");
+    }
+
+    let (dry_run, release, up) = std::thread::scope(|scope| {
+        let up = scope.spawn(|| fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+        eventually("the start of db to wait at the gate", || {
+            gate.join("db.waiting").exists() || up.is_finished()
+        });
+        assert!(gate.join("db.waiting").exists(), "the start never reached the gate");
+        let dry_run = fixture
+            .procly
+            .procly_in(&fixture.main, &["worktree", "release", "--dry-run"]);
+        let release = fixture.procly.procly_in(&fixture.main, &["worktree", "release"]);
+        std::fs::write(gate.join("db.go"), "").expect("open the gate");
+        (dry_run, release, up.join().expect("procly runs"))
+    });
+
+    let kept = format!("lease db.db port {} kept, its container still runs\n", fixture.port);
+    assert!(stdout(&dry_run).ends_with(&kept), "{}", stdout(&dry_run));
+    assert!(stdout(&release).ends_with(&kept), "{}", stdout(&release));
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {}\n", fixture.port));
+}
+
+/// A stand-in `docker` that passes every call to the real one, and fails each while a `fails` file sits next to it, as
+/// an engine that is down does. Returns its directory.
+fn failing_docker(fixture: &Fixture) -> PathBuf {
+    let real = Command::new("sh")
+        .args(["-c", "command -v docker"])
+        .output()
+        .expect("sh runs");
+    let real = String::from_utf8(real.stdout).expect("a path").trim().to_owned();
+    let bin = fixture.procly.scratch().join("bin");
+    std::fs::create_dir_all(&bin).expect("create the bin directory");
+    let docker = bin.join("docker");
+    let script = format!("#!/bin/sh\n[ ! -f \"$(dirname \"$0\")/fails\" ] || exit 1\nexec \"{real}\" \"$@\"\n");
+    std::fs::write(&docker, script).expect("write the stand-in docker");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+    bin
+}
+
+#[test]
+fn docker_a_new_declared_port_is_refused_while_another_worktree_needs_the_container() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    let other = canonical(&fixture.other);
+    let refusal = format!(
+        "procly: the declared port of Port name db of service db changed from {port} to {moved}, but its container is \
+         still needed on port {port} by {other}: let it go with `cd {other} && procly down db`, then run this command \
+         again\n"
+    );
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_eq!(up.status.code(), Some(125), "{}", stderr(&up));
+    assert_eq!(stderr(&up), refusal);
+    assert_eq!(stored_lease(&fixture), (port.into(), port.into()));
+    assert_eq!(db_port(&fixture.procly.procly_in(&fixture.main, &["env", "db"])), port);
+    assert!(listens(port), "the container was stopped");
+    // Stopped outside Procly, it is still the container that Worktree needs.
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+    let stopped = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_eq!(stopped.status.code(), Some(125), "{}", stderr(&stopped));
+    assert_eq!(stderr(&stopped), refusal);
+    // The command it names frees it.
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["down", "db"]));
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+}
+
+#[test]
+fn docker_a_refused_restart_onto_a_new_declared_port_lets_go_of_nothing_and_names_every_worktree() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(false);
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.other, &["up", "db"]));
+    let (main, other) = (canonical(&fixture.main), canonical(&fixture.other));
+
+    let restart = fixture.procly.procly_in(&fixture.main, &["restart", "db"]);
+
+    assert_eq!(restart.status.code(), Some(125), "{}", stderr(&restart));
+    assert_eq!(
+        stderr(&restart),
+        format!(
+            "procly: the declared port of Port name db of service db changed from {port} to {moved}, but its container \
+             is still needed on port {port} by {main} and {other}: let it go with `cd {main} && procly down db` and \
+             `cd {other} && procly down db`, then run this command again\n"
+        )
+    );
+    let down = fixture.procly.procly_in(&fixture.other, &["down", "db"]);
+    assert_eq!(stdout(&down), "db released, 1 other Worktree still needs it\n");
+}
+
+#[test]
+fn docker_a_reuse_on_the_old_port_says_in_up_and_in_status_that_a_down_moves_the_lease() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(false);
+    let port = fixture.port;
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db reused db port {port}\n"));
+    assert_eq!(
+        stderr(&up),
+        format!("procly: warning: {}", kept_until_down(port, moved))
+    );
+    assert_eq!(db_port(&fixture.procly.procly_in(&fixture.main, &["env", "db"])), port);
+    let status = stdout(&fixture.procly.procly_in(&fixture.main, &["status"]));
+    assert!(
+        status.contains(&format!("    {}", kept_until_down(port, moved))),
+        "{status}"
+    );
+    let json = json_succeeded(&fixture.procly.procly_in(&fixture.main, &["status", "--json"]));
+    assert_eq!(
+        json["repositories"][0]["worktrees"][0]["stale_leases"],
+        serde_json::json!([{ "service": "db", "port_name": "db", "port": port, "declared": moved }]),
+        "{json}"
+    );
+    // The Worktree that does not need it is told nothing, nor is anyone once no Worktree does.
+    let other = stdout(&fixture.procly.procly_in(&fixture.other, &["status"]));
+    assert!(!other.contains("differs from its declared port"), "{other}");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    let after = fixture.procly.procly_in(&fixture.main, &["status", "--json"]);
+    assert!(!stdout(&after).contains("stale_leases"), "{}", stdout(&after));
+}
+
+#[test]
+fn docker_a_worktree_that_declares_the_old_port_reuses_the_container_and_never_moves_it_back() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+
+    // Needed by the Main worktree, then by none, during its Grace period.
+    for needed in [true, false] {
+        if !needed {
+            assert_success(&fixture.procly.procly_in(&fixture.other, &["down", "db"]));
+            assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+        }
+        let env = fixture.procly.procly_in(&fixture.other, &["env", "db"]);
+        assert_eq!(db_port(&env), moved, "needed: {needed}");
+        let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+        assert_success(&up);
+        assert_eq!(stdout(&up), format!("db reused db port {moved}\n"), "needed: {needed}");
+        assert_eq!(stderr(&up), "", "needed: {needed}");
+        assert_eq!(stored_lease(&fixture), (moved.into(), moved.into()), "needed: {needed}");
+    }
+}
+
+#[test]
+fn docker_a_worktree_that_merged_the_new_declared_port_moves_the_container_as_the_main_worktree_does() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(false);
+    declare(&fixture.other, moved);
+
+    let refused = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+
+    let main = canonical(&fixture.main);
+    assert_eq!(refused.status.code(), Some(125), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&format!("by {main}: let it go with `cd {main} && procly down db`")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    let env = fixture.procly.procly_in(&fixture.other, &["env", "db"]);
+    assert_eq!(db_port(&env), moved);
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(stdout(&up), format!("db started db port {moved}\n"));
+    assert_eq!(stderr(&up), started_again(fixture.port, moved));
+}
+
+#[test]
+fn docker_a_new_declared_port_held_by_a_process_leaves_the_container_to_its_grace_period() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    let _held = TcpListener::bind(("127.0.0.1", moved)).expect("hold the new declared port");
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_eq!(up.status.code(), Some(125), "{}", stderr(&up));
+    assert!(
+        stderr(&up).contains(&format!(
+            "the declared port {moved} of Port name db of service db is held by"
+        )),
+        "{}",
+        stderr(&up)
+    );
+    assert!(listens(fixture.port), "the container was stopped");
+    fixture.procly.advance_clock(Duration::from_secs(61));
+    eventually("the container to stop after the Grace period", || {
+        !fixture.project.is_running()
+    });
+}
+
+#[test]
+fn docker_a_container_on_a_fallback_port_is_reused_in_its_grace_period_once_its_declared_port_is_free() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("grace_period = \"1m\"\n");
+    let held = TcpListener::bind(("127.0.0.1", fixture.port)).expect("hold the declared port");
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_success(&up);
+    let fallback = db_port(&fixture.procly.procly_in(&fixture.main, &["env", "db"]));
+    assert_ne!(fallback, fixture.port);
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    drop(held);
+
+    // The declaration did not change, so nothing moves under a container that runs.
+    let env = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_eq!(db_port(&env), fallback);
+    assert_eq!(stdout(&up), format!("db reused db port {fallback}\n"));
+    assert_eq!(stderr(&up), "");
+}
+
+#[test]
+fn docker_2_port_names_whose_declared_ports_were_swapped_move_with_the_container_in_its_grace_period() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, http) = fixture_with_2_leases();
+    let db = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    common::replace_in(
+        &fixture.main.join("procly.toml"),
+        &format!("ports = {{ db = {db}, http = {http} }}"),
+        &format!("ports = {{ db = {http}, http = {db} }}"),
+    );
+
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_success(&up);
+    let env = fixture.procly.procly_in(&fixture.main, &["env", "db"]);
+    assert_eq!(db_port(&env), http);
+    assert!(
+        stdout(&env).contains(&format!("export PORT_HTTP='{db}'\n")),
+        "{}",
+        stdout(&env)
+    );
+    for (port_name, from, to) in [("db", db, http), ("http", http, db)] {
+        let moved = format!("Lease db.{port_name} moved from port {from} to port {to}");
+        assert!(stderr(&up).contains(&moved), "{}", stderr(&up));
+    }
+}
+
+/// Makes the compose file of `fixture` publish `port`, whatever its environment.
+fn publish(fixture: &Fixture, port: u16) {
+    common::replace_in(
+        &fixture.main.join("compose.yaml"),
+        "\"${DB_PORT:-1}:80\"",
+        &format!("\"{port}:80\""),
+    );
+}
+
+#[test]
+fn docker_a_compose_file_that_still_publishes_the_old_port_is_told_about_the_declared_port_change_each_time() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(true);
+    let port = fixture.port;
+    publish(&fixture, port);
+    let refusal = format!(
+        "procly: the declared port of Port name db of service db changed from {port} to {moved}, but the compose \
+         service db still publishes port {port}: publish port {moved} there, or declare port {port} again in \
+         procly.toml\n"
+    );
+
+    // The first `up` moved the Lease, so the next one finds it on the new port already.
+    for attempt in 1..=2 {
+        let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+        assert_eq!(up.status.code(), Some(125), "attempt {attempt}: {}", stderr(&up));
+        assert_eq!(stderr(&up), refusal, "attempt {attempt}");
+        assert!(fixture.project.is_running(), "attempt {attempt} stopped the container");
+    }
+}
+
+#[test]
+fn docker_a_worktree_on_the_old_port_is_told_the_compose_file_publishes_the_new_declared_port() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let (fixture, moved) = declared_port_changed(false);
+    let port = fixture.port;
+    // The Lease stays on the old port for the Main worktree, which still needs the container.
+    assert_success(&fixture.project.docker(&["stop", "db"]));
+    publish(&fixture, moved);
+
+    let up = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+
+    assert_eq!(up.status.code(), Some(125), "{}", stderr(&up));
+    assert_eq!(
+        stderr(&up),
+        format!(
+            "procly: the declared port of Port name db of service db changed from {port} to {moved} in the Main \
+             worktree, and the compose service db publishes port {moved}, but this Worktree does not declare it, so \
+             the Lease is still on port {port}: declare the ports of db here as the Main worktree does, then run this \
+             command again\n"
+        )
+    );
+}

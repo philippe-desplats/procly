@@ -914,6 +914,11 @@ pub struct WorktreeStatus {
     /// without any reads as it did before Isolated containers were reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerStatus>,
+    /// The Leases of the containers the Worktree needs that are not on their declared port because the Main worktree
+    /// changed it since. A container keeps its Lease as long as a Worktree needs it, and the next `up` after that moves
+    /// it. Left out when empty, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_leases: Vec<StaleLease>,
     /// Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
     /// outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and
     /// left out, from a Daemon older than the key and when the Leases cannot be read.
@@ -1773,6 +1778,7 @@ mod tests {
             jobs: Vec::new(),
             foreign: Vec::new(),
             containers: Vec::new(),
+            stale_leases: Vec::new(),
             leases: None,
             ended_by_daemon_stop: None,
         }

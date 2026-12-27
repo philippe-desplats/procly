@@ -35,7 +35,7 @@ Retention policy delete of db applied to the Isolated container of the removed W
 It keeps the rest, and deletes no data apart from that output directory (ADR 0004):
 
 - The Leases bound to a Pinned branch, so that the branch gets the same ports when its Worktree is recreated. Each one is printed as `kept for Pinned branch <branch>`.
-- The Leases a container still runs on, which are the Leases of the Main worktree: run in the Main worktree, the release keeps them while the container runs out its Grace period. Each one is printed as `kept, its container still runs`.
+- The Leases a container still runs on, which are the Leases of the Main worktree: run in the Main worktree, the release keeps them while the container runs out its Grace period. Each one is printed as `kept, its container still runs`. A container that stopped on its own or through `docker compose stop` keeps none, whatever its Grace period and the Worktrees that need it. When Docker cannot tell whether it runs, its Leases are kept.
 - Every Logical resource the configuration gives the Worktree, such as its Postgres databases, and for a Driver that numbers its resources, such as Redis, the indexes the Worktree holds. Each one is printed with the `procly gc` command, which lists it as an Orphan once git no longer lists the Worktree.
 - The Docker volumes, the files `worktree init` copied and the Env file.
 

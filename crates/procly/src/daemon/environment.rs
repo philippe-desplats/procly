@@ -14,7 +14,7 @@ use super::atomic_file::{self, Mode};
 use super::foreign;
 use super::health::HealthCheck;
 use super::index::{IndexError, IndexRequest};
-use super::lease::{Claimed, LeaseError, LeaseRequest, PinnedBranch, Running, WaitBudget};
+use super::lease::{Claimed, LeaseError, LeaseRequest, LetGo, OutdatedLease, PinnedBranch, Running, WaitBudget};
 use super::managed::{ManagedBlocks, ManagedError, Outcome};
 use super::mismatch::PortPlan;
 use super::resource::{LogicalResource, ResourceKey};
@@ -553,6 +553,75 @@ fn grant(
     Ok(granted)
 }
 
+/// The Leases of the Service, by Port name, granted as [`injected`] grants them.
+pub(super) fn leases(
+    service: &DeclaredService<'_>,
+    leasing: Leasing,
+) -> Result<BTreeMap<String, u16>, EnvironmentError> {
+    grant(
+        service.registry,
+        service.topology,
+        service.config,
+        pinned_branch(service.topology, service.config)?,
+        service.name,
+        &service.declared.ports,
+        leasing,
+        service.budget,
+    )
+}
+
+/// What the Main worktree declares for a Compose service whose container holds its Leases, which is the declaration
+/// those Leases follow.
+#[derive(Debug)]
+pub(super) struct MainDeclaration {
+    /// The root of the Main worktree.
+    pub(super) main: PathBuf,
+    pub(super) ports: BTreeMap<String, PortConfig>,
+    /// Whether the Worktree asking declares the same ports. One that does not, as before it merges a change of the Main
+    /// worktree, never moves the Leases of a container that runs.
+    pub(super) agrees: bool,
+}
+
+impl MainDeclaration {
+    /// The declaration of the Compose service `service` in the Main worktree `main`, for a request of the Worktree of
+    /// `topology`, whose configuration is `config`. `None` for a container Isolated in another Worktree, which holds the
+    /// Leases of that one, and when the Main worktree does not declare the Service or its configuration cannot be read.
+    /// Blocking: it reads that configuration.
+    pub(super) fn read(topology: &Topology, main: &Path, config: &Config, service: &str) -> Option<Self> {
+        let declared = config.services.get(service)?;
+        if topology.worktree.main {
+            return Some(Self {
+                main: main.to_owned(),
+                ports: declared.ports.clone(),
+                agrees: true,
+            });
+        }
+        if config.isolation(declared) == IsolationMode::Isolated {
+            return None;
+        }
+        let ports = super::read_config(main).ok()?.services.remove(service)?.ports;
+        let numbers = |ports: &BTreeMap<String, PortConfig>| -> BTreeMap<String, u16> {
+            ports.iter().map(|(name, port)| (name.clone(), port.port)).collect()
+        };
+        Some(Self {
+            main: main.to_owned(),
+            agrees: numbers(&ports) == numbers(&declared.ports),
+            ports,
+        })
+    }
+
+    /// The Leases of the Service `service` of the Repository `repository` that did not follow this declaration yet.
+    /// Blocking: it reads the Leases.
+    pub(super) fn outdated(
+        &self,
+        registry: &Registry,
+        repository: &Path,
+        service: &str,
+    ) -> Result<Vec<OutdatedLease>, StoreError> {
+        registry.leases.outdated(repository, &self.main, service, &self.ports)
+    }
+}
+
 /// The Leases the Service `service` holds now, by Port name, found where [`grant`] would grant them from the Worktree
 /// of `topology`, the Main worktree for a Shared or Logical Compose service. Nothing is granted, dated nor stored, so
 /// that reading them leaves their expiry as it was. Blocking: it reads the branch of a Repository with Pinned branches.
@@ -642,6 +711,7 @@ fn with_lease_request<T>(
     use_request: impl FnOnce(&LeaseRequest<'_>) -> T,
 ) -> Result<T, EnvironmentError> {
     let shared;
+    let asking = topology;
     let declared = config.services.get(service);
     let compose = declared.and_then(|declared| declared.compose.as_deref());
     let isolated = declared.is_some_and(|declared| config.isolation(declared) == IsolationMode::Isolated);
@@ -678,6 +748,26 @@ fn with_lease_request<T>(
         }
         running
     };
+    let key = (
+        topology.git_common_dir.clone(),
+        service.to_owned(),
+        isolated.then(|| topology.worktree.path.clone()),
+    );
+    let let_go = || {
+        // The start of the container itself, under the lock of its commands, is the only one to move its Leases then.
+        let being_started = leasing == Leasing::AsGranted
+            && registry
+                .being_started
+                .keys()
+                .contains(&(topology.worktree.path.clone(), service.to_owned()));
+        !being_started
+            && registry
+                .composes
+                .needed_by(&key)
+                .is_some_and(|worktrees| worktrees.is_empty())
+            && MainDeclaration::read(asking, &topology.worktree.path, config, service)
+                .is_some_and(|declaration| declaration.agrees)
+    };
     Ok(use_request(&LeaseRequest {
         topology,
         service,
@@ -688,6 +778,7 @@ fn with_lease_request<T>(
         pinned,
         expiry: config.settings.lease_expiry,
         running: Running(&running),
+        let_go: compose.map(|_| LetGo(&let_go)),
         keep: leasing == Leasing::AsGranted,
         claimed: compose.map(|_| Claimed(&held_by_container)),
         budget,

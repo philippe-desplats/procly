@@ -30,7 +30,7 @@ use super::foreign::{self, Container as ListedContainer, Holding};
 use super::health::HealthCheck;
 use super::isolated_record::{IsolatedRecord, IsolatedRecords};
 use super::job::{Fingerprint, JobSpec, Jobs};
-use super::lease::Leases;
+use super::lease::{Leases, OutdatedLease};
 use super::store::StoreError;
 use crate::config::{Retention, Seed};
 use crate::derived::Resource;
@@ -122,6 +122,34 @@ pub(crate) enum ComposeError {
         upper: String,
         variables: String,
     },
+    /// The declared port of the Lease changed, and the compose file did not follow.
+    #[error(
+        "the declared port of Port name {port_name} of service {service} changed from {before} to {port}, but the \
+         compose service {compose} still publishes port {before}: publish port {port} there, or declare port {before} \
+         again in procly.toml"
+    )]
+    PublishedBefore {
+        service: String,
+        compose: String,
+        port_name: String,
+        before: u16,
+        port: u16,
+    },
+    /// The declared port of the Lease changed in the Main worktree and its compose file followed, while the Lease could
+    /// not, for a Worktree that declares other ports than the Main worktree.
+    #[error(
+        "the declared port of Port name {} of service {} changed from {} to {} in the Main worktree, and the compose \
+         service {compose} publishes port {}, but this Worktree does not declare it, so the Lease is still on port {}: \
+         declare the ports of {} here as the Main worktree does, then run this command again",
+        .outdated.lease.port_name, .outdated.lease.service, .outdated.declared_before, .outdated.lease.declared,
+        .outdated.lease.declared, .outdated.lease.port, .outdated.lease.service
+    )]
+    DeclaredElsewhere { compose: String, outdated: OutdatedLease },
+    #[error("{}", still_needed(.outdated, .needed_by))]
+    StillNeeded {
+        outdated: Vec<OutdatedLease>,
+        needed_by: Vec<PathBuf>,
+    },
     #[error("the {driver} Driver of service {service} is not ready to create resources: {reason}")]
     NotReady {
         service: String,
@@ -185,6 +213,49 @@ pub(crate) enum ComposeError {
     Prepare(#[source] tokio::task::JoinError),
     #[error("the resources could not be worked out")]
     Plan(#[source] tokio::task::JoinError),
+}
+
+/// Why the Leases `outdated` of one Compose service cannot follow their declared ports: the Worktrees `needed_by` need
+/// its container, with the command that lets it go in each.
+fn still_needed(outdated: &[OutdatedLease], needed_by: &[PathBuf]) -> String {
+    let service = outdated
+        .first()
+        .map(|outdated| outdated.lease.service.as_str())
+        .unwrap_or_default();
+    let changes: Vec<String> = outdated
+        .iter()
+        .map(|OutdatedLease { lease, declared_before }| {
+            format!(
+                "the declared port of Port name {} of service {service} changed from {declared_before} to {}",
+                lease.port_name, lease.declared
+            )
+        })
+        .collect();
+    let ports: Vec<String> = outdated
+        .iter()
+        .map(|outdated| outdated.lease.port.to_string())
+        .collect();
+    let worktrees: Vec<String> = needed_by
+        .iter()
+        .map(|worktree| printable::path_line(worktree))
+        .collect();
+    let commands: Vec<String> = needed_by
+        .iter()
+        .map(|worktree| {
+            format!(
+                "`cd {} && procly down {}`",
+                shell_word(&worktree.to_string_lossy()),
+                shell_word(service)
+            )
+        })
+        .collect();
+    format!(
+        "{}, but its container is still needed on port {} by {}: let it go with {}, then run this command again",
+        changes.join(" and "),
+        ports.join(" and "),
+        worktrees.join(" and "),
+        commands.join(" and ")
+    )
 }
 
 /// Why `gc` could not drop a Logical resource.
@@ -304,6 +375,39 @@ pub(crate) struct PlannedResource {
 pub(crate) struct PublishedLease {
     pub(crate) port_name: String,
     pub(crate) port: u16,
+    /// The declared port before the change the Lease followed, when it did follow one.
+    pub(crate) declared_before: Option<u16>,
+    /// Set when the declared port changed in the Main worktree and the Lease did not follow it.
+    pub(crate) outdated: Option<OutdatedLease>,
+}
+
+/// The container a start request finds counted as running, before it is a Reuse.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    /// Whether it runs, `false` too when Docker cannot tell.
+    pub(crate) runs: bool,
+    /// The Worktrees that need it, without those whose directory no longer exists.
+    pub(crate) needed_by: BTreeSet<PathBuf>,
+    docker: Docker,
+}
+
+impl Counted {
+    /// The Lease of the Port name `port_name` the container started on, `None` when it had none.
+    pub(crate) fn started_on(&self, port_name: &str) -> Option<u16> {
+        self.docker
+            .variable(&format!("PORT_{}", port_name.to_ascii_uppercase()))?
+            .parse()
+            .ok()
+    }
+}
+
+/// What becomes of the container a start request finds counted as running, with what `up` says of it.
+#[derive(Debug)]
+pub(crate) enum Verdict {
+    /// It stays on its Leases: a Reuse while it runs, and otherwise started again on them.
+    Keep(Vec<String>),
+    /// Its Leases moved and no Worktree needs it: it is stopped, and started again on them.
+    Replace(Vec<String>),
 }
 
 /// What `up` found out about a container.
@@ -313,6 +417,8 @@ pub(crate) struct Brought {
     pub(crate) port: Option<u16>,
     /// `Err` when the container never answered its health check, carrying its recent logs.
     pub(crate) health: Result<(), (ServiceEnd, String)>,
+    /// What `up` says of a container that was already counted as running, see [`Verdict`].
+    pub(crate) warnings: Vec<String>,
 }
 
 /// A Compose service is shared by the Worktrees of one Repository, so it is keyed by the Repository and its name, and
@@ -483,41 +589,46 @@ impl Composes {
 
     /// Makes sure the container of the Compose service `key` runs for `worktree`, and waits until it is healthy.
     ///
-    /// A container that Procly started and that still runs is a Reuse, whatever the Worktree. Otherwise `prepare`
-    /// builds what it takes to start it, on a blocking thread. Either way, `plan` builds the Logical resources
-    /// of the Worktree, which are created in the container when it lacks them. A failure of `prepare` or `plan`
-    /// is returned as it is, so that the caller keeps its own error type.
-    pub(crate) async fn up<E, P, R>(
+    /// A container that Procly started and that still runs is a Reuse, whatever the Worktree, unless `judge` finds
+    /// that its Leases moved while no Worktree needs it: it is then stopped, once the compose file is known to publish
+    /// them, and started again. Otherwise `prepare` builds what it takes to start it, on a blocking thread as `judge`
+    /// runs. Either way, `plan` builds the Logical resources of the Worktree, which are created in the container when it
+    /// lacks them. A failure of `judge`, `prepare` or `plan` is returned as it is, so that the caller keeps its own
+    /// error type.
+    pub(crate) async fn up<E, J, P, R>(
         &self,
         key: ComposeKey,
         worktree: PathBuf,
         grace: Duration,
+        judge: J,
         prepare: P,
         plan: R,
     ) -> Result<Brought, E>
     where
         E: From<ComposeError> + Send + 'static,
+        J: FnOnce(&Counted) -> Result<Verdict, E> + Send + 'static,
         P: FnOnce() -> Result<ComposeSpec, E> + Send + 'static,
         R: FnOnce() -> Result<Option<ResourcePlan>, E> + Send + 'static,
     {
         let container = self.container(&key);
         let _commands = container.commands.lock().await;
         let alive = container.state().alive.clone();
+        let mut warnings = Vec::new();
+        let mut replaced = None;
         // A container stopped from outside Procly is started again below, for the Worktrees that already needed it too.
-        if let Some(mut alive) = alive
-            && alive.docker.is_running().await
-        {
-            // A Worktree whose resources cannot be created is not counted, it is not up.
-            alive.docker.create_resources(planned(plan).await?.as_ref()).await?;
-            alive.grace = grace;
-            let port = alive.port;
-            container.needed_by(alive, worktree);
-            self.ledger.recorded(&key, &container).await;
-            return Ok(Brought {
-                outcome: StartOutcome::Reused,
-                port,
-                health: Ok(()),
-            });
+        if let Some(mut alive) = alive {
+            let runs = alive.docker.is_running().await;
+            match container.judged(&alive, runs, &worktree, judge).await? {
+                Verdict::Keep(said) if runs => {
+                    alive.grace = grace;
+                    return self.reused(&key, &container, alive, worktree, plan, said).await;
+                }
+                Verdict::Keep(said) => warnings = said,
+                Verdict::Replace(said) => {
+                    warnings = said;
+                    replaced = Some(&container);
+                }
+            }
         }
 
         let spec = tokio::task::spawn_blocking(prepare)
@@ -525,7 +636,7 @@ impl Composes {
             .map_err(ComposeError::Prepare)??;
         let port = spec.health.port;
         let began = Instant::now();
-        let (docker, found) = start(&spec, &key, &self.ledger).await?;
+        let (docker, found) = start(&spec, &key, &self.ledger, replaced).await?;
         let (waited_out, closing) = match found {
             Begun::Started { waited_out, closing } => (waited_out, closing),
             Begun::Adopted(adopted) => {
@@ -551,6 +662,7 @@ impl Composes {
                     outcome: StartOutcome::Reused,
                     port,
                     health: Ok(()),
+                    warnings,
                 });
             }
         };
@@ -595,6 +707,7 @@ impl Composes {
                 outcome: StartOutcome::Started,
                 port,
                 health: Err((end, logs)),
+                warnings,
             });
         }
         container.needed_by(Alive { docker, port, grace }, worktree);
@@ -603,6 +716,34 @@ impl Composes {
             outcome: StartOutcome::Started,
             port,
             health: Ok(()),
+            warnings,
+        })
+    }
+
+    /// The Reuse of the container `key`, which runs as `alive`, by `worktree`, saying `warnings`.
+    async fn reused<E, R>(
+        &self,
+        key: &ComposeKey,
+        container: &Arc<Container>,
+        alive: Alive,
+        worktree: PathBuf,
+        plan: R,
+        warnings: Vec<String>,
+    ) -> Result<Brought, E>
+    where
+        E: From<ComposeError> + Send + 'static,
+        R: FnOnce() -> Result<Option<ResourcePlan>, E> + Send + 'static,
+    {
+        // A Worktree whose resources cannot be created is not counted, it is not up.
+        alive.docker.create_resources(planned(plan).await?.as_ref()).await?;
+        let port = alive.port;
+        container.needed_by(alive, worktree);
+        self.ledger.recorded(key, container).await;
+        Ok(Brought {
+            outcome: StartOutcome::Reused,
+            port,
+            health: Ok(()),
+            warnings,
         })
     }
 
@@ -669,6 +810,8 @@ impl Composes {
             let let_go = {
                 let mut state = container.state();
                 let Some(grace) = state.alive.as_ref().map(|alive| alive.grace) else {
+                    // Counted for a container that did not start again after it was stopped from outside Procly.
+                    state.worktrees.remove(worktree);
                     continue;
                 };
                 let removed = forget_removed(&mut state.worktrees, &key.1);
@@ -830,6 +973,48 @@ impl Composes {
                 let state = container.state();
                 let alive = state.alive.as_ref()?;
                 Some((alive.docker.project_dir.clone(), alive.docker.service.clone()))
+            })
+            .collect()
+    }
+
+    /// The containers of the Worktree `worktree` counted as running, as [`Composes::running`] tells them, that Docker
+    /// lists no more: they stopped on their own or from outside Procly. Blocking.
+    pub(crate) fn stopped_outside(&self, worktree: &Path) -> BTreeSet<(PathBuf, String)> {
+        // Copied first, since Docker takes a while to answer.
+        let counted: Vec<Docker> = self
+            .table()
+            .values()
+            .filter_map(|container| {
+                let state = container.state();
+                let docker = &state.alive.as_ref()?.docker;
+                (docker.project_dir == worktree).then(|| docker.clone())
+            })
+            .collect();
+        counted
+            .into_iter()
+            .filter(|docker| !docker.may_run())
+            .map(|docker| (docker.project_dir, docker.service))
+            .collect()
+    }
+
+    /// The Worktrees that need the container `key`, without those whose directory no longer exists, none during its
+    /// Grace period. `None` when Procly does not count it as running. Blocking, it reads the disk.
+    pub(crate) fn needed_by(&self, key: &ComposeKey) -> Option<BTreeSet<PathBuf>> {
+        let container = Arc::clone(self.table().get(key)?);
+        let counted = container.state().alive.is_some();
+        counted.then(|| container.existing_worktrees())
+    }
+
+    /// The containers of the Repository `repository` counted as running that some Worktree needs: the name of the
+    /// Compose service, the Worktree whose Leases the container holds, and the Worktrees that need it.
+    pub(crate) fn needed(&self, repository: &Path) -> Vec<(String, PathBuf, BTreeSet<PathBuf>)> {
+        self.table()
+            .iter()
+            .filter(|((path, _, _), _)| path == repository)
+            .filter_map(|((_, service, _), container)| {
+                let state = container.state();
+                let holder = state.alive.as_ref()?.docker.project_dir.clone();
+                (!state.worktrees.is_empty()).then(|| (service.clone(), holder, state.worktrees.clone()))
             })
             .collect()
     }
@@ -1151,6 +1336,49 @@ impl Container {
         state.deadline = None;
     }
 
+    /// What `judge` says of the container, which is counted as running as `alive` and really `runs` or not, for a start
+    /// request of `worktree`. One Docker is sure stopped is no longer counted as running unless another Worktree still
+    /// needs it, so that its Leases are those of a stopped Service.
+    async fn judged<E, J>(self: &Arc<Self>, alive: &Alive, runs: bool, worktree: &Path, judge: J) -> Result<Verdict, E>
+    where
+        E: From<ComposeError> + Send + 'static,
+        J: FnOnce(&Counted) -> Result<Verdict, E> + Send + 'static,
+    {
+        let (container, worktree, docker) = (Arc::clone(self), worktree.to_owned(), alive.docker.clone());
+        // Whether the Worktrees exist is read from the disk, and Docker is asked again.
+        tokio::task::spawn_blocking(move || {
+            let counted = Counted {
+                runs,
+                needed_by: container.existing_worktrees(),
+                docker,
+            };
+            let verdict = judge(&counted)?;
+            let alone = counted.needed_by.iter().all(|path| *path == worktree);
+            if !runs && alone && !counted.docker.may_run() {
+                container.stopped();
+            }
+            Ok(verdict)
+        })
+        .await
+        .map_err(ComposeError::Prepare)?
+    }
+
+    /// No longer counts the container as running, which ends any Grace period. The Worktrees that needed it stay
+    /// counted, for the start that follows.
+    fn stopped(&self) {
+        let mut state = self.state();
+        state.alive = None;
+        state.generation += 1;
+        state.deadline = None;
+    }
+
+    /// The Worktrees that need the container, without those whose directory no longer exists. Blocking.
+    fn existing_worktrees(&self) -> BTreeSet<PathBuf> {
+        let mut worktrees = self.state().worktrees.clone();
+        worktrees.retain(|worktree| worktree.exists());
+        worktrees
+    }
+
     /// The record of the container of the Service `key`, `None` when it does not run.
     fn record(&self, key: &ComposeKey) -> Option<ContainerRecord> {
         let state = self.state();
@@ -1364,7 +1592,14 @@ enum Begun {
 
 /// Starts the container of the spec, or finds it running outside Procly for Adoption, and returns the commands that
 /// drive it afterwards. Anything else holding its Leases or its container name is a conflict, and nothing is started.
-async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<(Docker, Begun), ComposeError> {
+/// The container `replaced`, which runs on other Leases, is stopped first, once the compose file is known to publish the
+/// Leases of the spec, so that a compose file to fix stops nothing.
+async fn start(
+    spec: &ComposeSpec,
+    key: &ComposeKey,
+    ledger: &Ledger,
+    replaced: Option<&Arc<Container>>,
+) -> Result<(Docker, Begun), ComposeError> {
     let mut docker = Docker {
         service: spec.name.clone(),
         compose: spec.compose.clone(),
@@ -1403,14 +1638,19 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
     }
     for published in &spec.published {
         if !service.publishes(published.port) {
-            return Err(ComposeError::NotPublished {
-                service: spec.name.clone(),
-                compose: spec.compose.clone(),
-                port_name: published.port_name.clone(),
-                port: published.port,
-                upper: published.port_name.to_ascii_uppercase(),
-                variables: spec.variables.join(", "),
-            });
+            return Err(not_published(spec, published, service));
+        }
+    }
+    if let Some(container) = replaced {
+        let alive = container.state().alive.clone();
+        if let Some(alive) = alive {
+            alive.docker.stop().await?;
+            container.stopped();
+            ledger.recorded(key, container).await;
+            eprintln!(
+                "stopped the container of service {}, which no Worktree needs, to start it again on its new Leases",
+                spec.name
+            );
         }
     }
     let leased: Vec<u16> = spec.published.iter().map(|published| published.port).collect();
@@ -1451,6 +1691,38 @@ async fn start(spec: &ComposeSpec, key: &ComposeKey, ledger: &Ledger) -> Result<
         Err(_) => Some(health_timeout(spec.health_timeout, spec.health_timeout)),
     };
     Ok((docker, Begun::Started { waited_out, closing }))
+}
+
+/// Why the Lease `published` of `spec` is not a port its compose service `service` publishes: its declared port changed
+/// and one of them did not follow, or else the compose file does not interpolate the Lease.
+fn not_published(spec: &ComposeSpec, published: &PublishedLease, service: &StackService) -> ComposeError {
+    if let Some(outdated) = &published.outdated
+        && service.publishes(outdated.lease.declared)
+    {
+        return ComposeError::DeclaredElsewhere {
+            compose: spec.compose.clone(),
+            outdated: outdated.clone(),
+        };
+    }
+    if let Some(before) = published.declared_before
+        && service.publishes(before)
+    {
+        return ComposeError::PublishedBefore {
+            service: spec.name.clone(),
+            compose: spec.compose.clone(),
+            port_name: published.port_name.clone(),
+            before,
+            port: published.port,
+        };
+    }
+    ComposeError::NotPublished {
+        service: spec.name.clone(),
+        compose: spec.compose.clone(),
+        port_name: published.port_name.clone(),
+        port: published.port,
+        upper: published.port_name.to_ascii_uppercase(),
+        variables: spec.variables.join(", "),
+    }
 }
 
 /// The compose files `docker compose` reads in a project directory when `COMPOSE_FILE` names none: the first of these,
@@ -1761,6 +2033,20 @@ impl Docker {
             }
             Err(_) => false,
         }
+    }
+
+    /// Whether Docker lists the container of the service, a paused or a restarting one included, or cannot tell.
+    /// Blocking.
+    fn may_run(&self) -> bool {
+        let labels = [
+            format!("label=com.docker.compose.project={}", self.project),
+            format!("label=com.docker.compose.service={}", self.compose),
+        ];
+        foreign::containers(&["--filter", &labels[0], "--filter", &labels[1]], Some(&self.env)).is_none_or(|listed| {
+            listed
+                .iter()
+                .any(|container| container.is_service(&self.project, &self.compose))
+        })
     }
 
     /// What [`Docker::occupants`] finds, looked at again while every conflict is a Lease whose port may be one being

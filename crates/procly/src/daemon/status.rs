@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use super::{Registry, environment, expected, foreign, foreign_cache};
 use crate::config::{Config, IsolationMode};
 use crate::protocol::{
-    CoveredService, EndedByDaemonStop, JobStatus, LeaseHeld, RepositoryStatus, ServiceState, ServiceStatus, StaleLease,
-    StatusReport, WorktreeStatus,
+    ContainerStatus, CoveredService, EndedByDaemonStop, JobStatus, LeaseHeld, RepositoryStatus, ServiceState,
+    ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
 };
 use crate::topology::{self, Topology, Worktree};
 
@@ -58,6 +58,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
     let mut repositories: Vec<RepositoryStatus> = git_common_dirs
         .iter()
         .map(|git_common_dir| {
+            let stale_containers = stale_containers(registry, git_common_dir);
             // Without `all`, the only Repository is the one of `alone`.
             let worktrees = match alone.take() {
                 Some(placed) => vec![placed],
@@ -74,11 +75,8 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                         jobs: jobs_where(&statuses, |topology| {
                             topology.is_some_and(|topology| topology.worktree.path == placed.worktree.path)
                         }),
-                        containers: containers
-                            .iter()
-                            .filter(|(root, _)| *root == placed.worktree.path)
-                            .map(|(_, container)| container.clone())
-                            .collect(),
+                        containers: containers_of(&containers, &placed.worktree.path),
+                        stale_leases: stale_leases_of(&stale_containers, &placed.worktree.path),
                         leases: leases_of(registry, git_common_dir, &placed),
                         ended_by_daemon_stop: ended
                             .iter()
@@ -386,6 +384,49 @@ pub(super) fn stale_leases(registry: &Registry, topology: &Topology, status: &Se
         .unwrap_or_default()
 }
 
+/// The Isolated containers of the Worktree `worktree` among `containers`.
+fn containers_of(containers: &[(PathBuf, ContainerStatus)], worktree: &Path) -> Vec<ContainerStatus> {
+    containers
+        .iter()
+        .filter(|(root, _)| root == worktree)
+        .map(|(_, container)| container.clone())
+        .collect()
+}
+
+/// The Leases of `stale`, as [`stale_containers`] tells them, of the containers the Worktree `worktree` needs.
+fn stale_leases_of(stale: &[StaleContainer], worktree: &Path) -> Vec<StaleLease> {
+    stale
+        .iter()
+        .filter(|(needed_by, _)| needed_by.contains(worktree))
+        .flat_map(|(_, stale)| stale.iter().cloned())
+        .collect()
+}
+
+/// The Worktrees that need a container, and its Leases that did not follow their declared port.
+type StaleContainer = (BTreeSet<PathBuf>, Vec<StaleLease>);
+
+/// For each container of the Repository `git_common_dir` some Worktree needs, these Worktrees and its Leases whose
+/// declared port changed since in the Worktree that holds them, the Main worktree for a Shared or Logical one, by the
+/// name of the Service. A container without any, or whose configuration or Leases cannot be read, is left out. Blocking:
+/// it reads the configuration.
+fn stale_containers(registry: &Registry, git_common_dir: &Path) -> Vec<StaleContainer> {
+    let mut needed = registry.composes.needed(git_common_dir);
+    needed.sort();
+    needed
+        .into_iter()
+        .filter_map(|(service, holder, needed_by)| {
+            let config = super::read_config(&holder).ok()?;
+            let ports = &config.services.get(&service)?.ports;
+            let outdated = registry
+                .leases
+                .outdated(git_common_dir, &holder, &service, ports)
+                .ok()?;
+            let stale: Vec<StaleLease> = outdated.into_iter().map(|outdated| outdated.lease).collect();
+            (!stale.is_empty()).then_some((needed_by, stale))
+        })
+        .collect()
+}
+
 /// Where to reach the Leases of the running Service `status` of the Worktree of `topology`, as `up` gives them. Empty
 /// for an ended Service, and when the configuration or the Leases cannot be read, which the other checks report.
 /// Blocking: it reads the configuration.
@@ -466,6 +507,7 @@ mod tests {
                     port: None,
                 })
                 .collect(),
+            stale_leases: Vec::new(),
             leases: None,
             ended_by_daemon_stop: None,
         }

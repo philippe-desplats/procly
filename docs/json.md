@@ -227,6 +227,8 @@ A running Service carries `urls`, where to reach each of its Leases whose scheme
 
 A running Service of the Main worktree carries `stale_leases` when one of its Leases, or of the Services it covers for a Group, differs from its declared port: a list of `{"service":"web","port_name":"http","port":3001,"declared":3000}`, which moves to `declared` once the Service stops, see [When the declared port changes](configuration.md#when-the-declared-port-changes). The key is left out when the list is empty, and was added without a change of the schema version.
 
+A Worktree carries a `stale_leases` of its own, with entries of the same shape, for the containers of Compose services it needs: the Leases that are not on their declared port because the Main worktree changed it, which move once no Worktree needs the container, see [When the declared port of a container changes](configuration.md#when-the-declared-port-of-a-container-changes). The key is left out when the list is empty, was added without a change of the schema version, and a Daemon older than the key sends none. In the text, each one is a line under the Services of the Worktree.
+
 A Worktree lists the Isolated containers Procly runs for it under `containers` when it has some, each with `service`, the compose `project` of the Worktree, the `compose` service and the `port` its health check probes, see [Isolated mode](configuration.md#isolated-mode). The key was added without a change of the schema version, and is left out when the list is empty:
 
 ```json
