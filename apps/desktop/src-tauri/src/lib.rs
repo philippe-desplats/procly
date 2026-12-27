@@ -462,6 +462,8 @@ mod tests {
                         jobs: Vec::new(),
                         foreign: Vec::new(),
                         containers: Vec::new(),
+                        stale_leases: Vec::new(),
+                        moved_leases: Vec::new(),
                         leases: None,
                         ended_by_daemon_stop: None,
                     }],

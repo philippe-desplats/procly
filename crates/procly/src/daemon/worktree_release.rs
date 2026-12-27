@@ -1,6 +1,7 @@
 //! Worktree release: what a Worktree holds in Procly undone before it is removed, its data kept (ADR 0004) apart from
 //! the output files of its Services, whose directory goes once nothing of the Worktree runs.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -124,7 +125,8 @@ fn release_leases(
     branch: Option<&str>,
     mut report: ReleaseReport,
 ) -> anyhow::Result<ReleaseReport> {
-    let running = registry.running();
+    let stopped = registry.composes.stopped_outside(&topology.worktree.path);
+    let running = running_without(registry, &stopped);
     let (leases, kept) =
         registry
             .leases
@@ -148,10 +150,19 @@ fn release_leases(
         Vec::new()
     });
     // Last, once nothing the release stopped runs, so that no output file of the Worktree is written any more.
-    let (deleted, not_deleted) = delete_output_directory(registry, topology);
+    let (deleted, not_deleted) = delete_output_directory(registry, topology, &stopped);
     report.deleted_output_directory = deleted;
     report.warnings.extend(not_deleted);
     Ok(report)
+}
+
+/// What the Daemon counts as running now, without the containers `stopped` on their own or from outside Procly, which it
+/// still counts for the Worktrees that need them and their Grace period. One being started again is running.
+fn running_without(registry: &Registry, stopped: &BTreeSet<(PathBuf, String)>) -> BTreeSet<(PathBuf, String)> {
+    let mut running = registry.running();
+    running.retain(|held| !stopped.contains(held));
+    running.extend(registry.being_started.keys());
+    running
 }
 
 /// The report a release of the Worktree of `topology` would give, computed from what the Daemon holds and the disk
@@ -187,15 +198,9 @@ fn dry_run_of(registry: &Registry, topology: &Topology, branch: Option<&str>) ->
         .collect();
     // What still runs once the release is done: the Services of the Worktree and the Isolated containers are gone, so
     // that only a container left to its Grace period keeps a Lease of the Worktree.
-    let mut running = registry.running();
-    running.retain(|(path, _)| path != worktree);
-    running.extend(
-        registry
-            .composes
-            .running()
-            .into_iter()
-            .filter(|(path, service)| !is_stopped(path, service)),
-    );
+    let mut running = running_without(registry, &registry.composes.stopped_outside(worktree));
+    let containers = registry.composes.running();
+    running.retain(|held| held.0 != *worktree || (containers.contains(held) && !is_stopped(&held.0, &held.1)));
     report.services.extend(
         stopped_isolated
             .into_iter()
@@ -243,11 +248,18 @@ fn output_directory(registry: &Registry, topology: &Topology) -> Option<PathBuf>
 /// Deletes the output directory of the Worktree of `topology` once nothing of the Worktree runs any more, and returns
 /// it. When the deletion fails, possibly once part of it is gone, it returns no directory and a warning naming it and
 /// the error, which the Daemon logs too. A Service, a Job or a container of the Worktree that still runs keeps it, as
-/// does a directory already gone. Blocking, it deletes from the state directory.
-fn delete_output_directory(registry: &Registry, topology: &Topology) -> (Option<PathBuf>, Option<String>) {
+/// does a directory already gone, and a container of `stopped`, see [`running_without`], does not. Blocking, it deletes
+/// from the state directory.
+fn delete_output_directory(
+    registry: &Registry,
+    topology: &Topology,
+    stopped: &BTreeSet<(PathBuf, String)>,
+) -> (Option<PathBuf>, Option<String>) {
     let worktree = &topology.worktree.path;
-    let runs =
-        registry.running().iter().any(|(path, _)| path == worktree) || !registry.jobs.running_in(worktree).is_empty();
+    let runs = running_without(registry, stopped)
+        .iter()
+        .any(|(path, _)| path == worktree)
+        || !registry.jobs.running_in(worktree).is_empty();
     let Some(directory) = output_directory(registry, topology).filter(|_| !runs) else {
         return (None, None);
     };

@@ -1095,13 +1095,15 @@ fn env(state: &StateDir, service: &str, json: bool) -> anyhow::Result<ExitCode> 
             cwd,
         },
     )? {
-        Response::Env { variables } => {
+        Response::Env { variables, warnings } => {
             if json {
                 json::print(&json::Env {
                     service,
                     variables: json::Variables(&variables),
+                    warnings: &warnings,
                 })?;
             } else {
+                warn_all(&warnings);
                 print(&envfile::exports(&variables))?;
             }
             Ok(ExitCode::SUCCESS)

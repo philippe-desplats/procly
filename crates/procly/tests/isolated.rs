@@ -1580,6 +1580,48 @@ fn docker_a_restart_of_an_isolated_service_stops_its_container_and_starts_it_aga
     assert!(fixture.procly.daemon_log().contains("down db of"));
 }
 
+#[test]
+fn docker_an_isolated_container_of_the_main_worktree_moves_to_its_new_declared_port_after_a_down() {
+    let Some(_docker) = require_docker() else {
+        return;
+    };
+    let fixture = fixture("");
+    let port = fixture.port;
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["up", "db"]));
+    let moved = free_port();
+    std::fs::write(fixture.main.join("procly.toml"), config(moved)).expect("write the config");
+
+    let reuse = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+
+    assert_eq!(printed_port(&reuse), port);
+    let kept = format!(
+        "Lease db.db port {port} differs from its declared port {moved}, it moves there once db stops: run `procly \
+         down db` in every Worktree that needs it, then `procly up db`\n"
+    );
+    assert_eq!(stderr(&reuse), format!("procly: warning: {kept}"));
+    let status = stdout(&fixture.procly.procly_in(&fixture.main, &["status"]));
+    assert!(status.contains(&kept), "{status}");
+    // Another Worktree runs a container of its own, on its own Lease, whatever the Main worktree declares.
+    std::fs::write(fixture.other.join("procly.toml"), config(moved)).expect("write the config");
+    for outcome in ["started", "reused"] {
+        let other = fixture.procly.procly_in(&fixture.other, &["up", "db"]);
+        assert_success(&other);
+        assert!(
+            stdout(&other).starts_with(&format!("db {outcome} ")),
+            "{}",
+            stdout(&other)
+        );
+        assert_eq!(stderr(&other), "");
+    }
+    let status = stdout(&fixture.procly.procly_in(&fixture.other, &["status"]));
+    assert!(!status.contains("Lease db.db"), "{status}");
+    assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
+    let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
+    assert_success(&up);
+    assert_eq!(printed_port(&up), moved);
+    assert_eq!(stderr(&up), "");
+}
+
 /// Removes the compose project `name` of `dir`, whose compose file needs `PCL_MARKER`, when the test ends.
 struct NeedsMarker<'a>(&'a Project);
 

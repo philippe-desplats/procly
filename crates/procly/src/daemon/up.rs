@@ -3,15 +3,17 @@
 //! The configuration of the Worktree is read once per request into a [`Scope`], so that every step of one `up` sees
 //! the same declarations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::compose::{ComposeError, ComposeKey, ComposeSpec, Isolated, PlannedResource, PublishedLease, ResourcePlan};
+use super::compose::{
+    ComposeError, ComposeKey, ComposeSpec, Counted, Isolated, PlannedResource, PublishedLease, ResourcePlan, Verdict,
+};
 use super::doctor::held_by;
 use super::ended::ServiceRun;
-use super::environment::{self, DeclaredService, Leasing};
+use super::environment::{self, DeclaredService, Leasing, MainDeclaration};
 use super::health::HealthCheck;
 use super::held::Admission;
 use super::lease::{Scope as LeaseScope, WaitBudget};
@@ -22,7 +24,7 @@ use super::service::{Proof, Relation, Service, ServiceError, ServiceSpec, Start}
 use super::{Registry, blocking, expected, foreign, message, read_config, requester, starting, topology_of};
 use crate::config::{Config, IsolationMode, ServiceConfig, ServiceKind};
 use crate::driver::{self, Driver};
-use crate::protocol::{CoveredService, ErrorKind, Occupant, Response, ServiceEnd, StartOutcome, UpService};
+use crate::protocol::{CoveredService, ErrorKind, Occupant, Response, ServiceEnd, StaleLease, StartOutcome, UpService};
 use crate::topology::{self, Topology};
 use crate::{guard, ports, status};
 
@@ -130,6 +132,64 @@ impl Scope {
     pub(super) fn compose_key(&self, name: &str) -> ComposeKey {
         let owner = self.is_isolated(name).then(|| self.worktree().to_owned());
         (self.topology.git_common_dir.clone(), name.to_owned(), owner)
+    }
+
+    /// The declaration the Leases of the Compose service `name` follow, see [`MainDeclaration::read`]. Blocking,
+    /// finding the Main worktree runs git.
+    fn main_declaration(&self, name: &str) -> anyhow::Result<Option<MainDeclaration>> {
+        let main = self.topology.main()?.worktree.path;
+        Ok(MainDeclaration::read(&self.topology, &main, &self.config, name))
+    }
+
+    /// See [`environment::undeclared_warning`]. Blocking.
+    fn undeclared_warning(&self, registry: &Registry, name: &str) -> anyhow::Result<Option<String>> {
+        Ok(environment::undeclared_warning(
+            registry,
+            &self.topology,
+            &self.config,
+            name,
+        )?)
+    }
+
+    /// Fails when starting a Compose service of `order` would, as its declared port changed while another Worktree
+    /// needs its container. Blocking.
+    pub(super) fn refuse_still_needed(&self, registry: &Registry, order: &[String]) -> anyhow::Result<()> {
+        for name in order {
+            if self.declared(name)?.compose.is_none() {
+                continue;
+            }
+            if let Some(needed_by) = registry.composes.needed_by(&self.compose_key(name)) {
+                self.outdated_unless_needed(registry, name, &needed_by)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The Leases of the Compose service `name` that did not follow a declared port that changed. An error when there
+    /// are some and another Worktree than this one is among `needed_by`, those that need the container, unless this one
+    /// declares other ports than the Main worktree: it did not ask for the change, so it shares the container as it is.
+    /// Blocking.
+    fn outdated_unless_needed(
+        &self,
+        registry: &Registry,
+        name: &str,
+        needed_by: &BTreeSet<PathBuf>,
+    ) -> anyhow::Result<Vec<StaleLease>> {
+        let Some(declaration) = self.main_declaration(name)? else {
+            return Ok(Vec::new());
+        };
+        let outdated = declaration.outdated(registry, &self.topology.git_common_dir, name)?;
+        if declaration.disagreement.is_none()
+            && !outdated.is_empty()
+            && needed_by.iter().any(|path| path != self.worktree())
+        {
+            return Err(ComposeError::StillNeeded {
+                outdated,
+                needed_by: needed_by.iter().cloned().collect(),
+            }
+            .into());
+        }
+        Ok(outdated.into_iter().map(|outdated| outdated.lease).collect())
     }
 
     /// Where the container of the Compose service `name` reads its compose file from, and where an Isolated one takes
@@ -256,9 +316,9 @@ pub(super) async fn reach(
     // One warning is enough for a Portless that does not answer, the next call would fail the same way.
     let mut portless_warned = false;
     for current in order {
-        let (supervised, (outcome, via, port, health, doubt)) =
+        let (supervised, mut warnings, (outcome, via, port, health, doubt)) =
             match start(registry, scope, current, env, gitignore, admission).await {
-                Ok(running) => (running.supervised(), running.wait().await),
+                Ok(mut running) => (running.supervised(), running.take_warnings(), running.wait().await),
                 Err(response) => {
                     return match *response {
                         Response::Conflict { service, conflicts, .. } => Response::Conflict {
@@ -271,7 +331,7 @@ pub(super) async fn reach(
                 }
             };
         if let Err((end, output)) = health {
-            let warnings = holder_warnings(registry, scope, supervised.as_deref(), env).await;
+            warnings.extend(holder_warnings(registry, scope, supervised.as_deref(), env).await);
             return Response::Unhealthy {
                 service: current.clone(),
                 outcome,
@@ -297,10 +357,10 @@ pub(super) async fn reach(
             Ok(reach) => reach,
             Err(message) => return Response::Error { message, kind: None },
         };
-        let mut warnings = Vec::new();
         if scope.config.settings.portless && !portless_warned {
-            warnings.extend(alias(registry, scope, current, &leased).await);
-            portless_warned = !warnings.is_empty();
+            let failed = alias(registry, scope, current, &leased).await;
+            portless_warned = failed.is_some();
+            warnings.extend(failed);
         }
         warnings.extend(doubt.map(|doubt| doubt_warning(current, doubt)));
         drop(admitted);
@@ -443,6 +503,14 @@ impl Running {
         }
     }
 
+    /// What `up` says of the container of a Compose service it found, taken out of it.
+    fn take_warnings(&mut self) -> Vec<String> {
+        match self {
+            Self::Compose { warnings, .. } => std::mem::take(warnings),
+            Self::Process { .. } | Self::Covered { .. } => Vec::new(),
+        }
+    }
+
     /// Waits for the health of the Service.
     async fn wait(self) -> Waited {
         match self {
@@ -463,7 +531,9 @@ impl Running {
                 let health = group.healthy().await.map_err(|end| (end, group.output()));
                 (StartOutcome::Reused, Some(name), port, health, doubt)
             }
-            Self::Compose { outcome, port, health } => (outcome, None, port, health, None),
+            Self::Compose {
+                outcome, port, health, ..
+            } => (outcome, None, port, health, None),
         }
     }
 }
@@ -607,12 +677,9 @@ fn foreign_listening(registry: &Registry, scope: &Scope, name: &str, requested_b
         .collect()
 }
 
-/// The variables Procly injects into the Service `name` of the Worktree holding `cwd`. Blocking.
-pub(super) fn service_environment(
-    registry: &Registry,
-    name: &str,
-    cwd: &Path,
-) -> anyhow::Result<Vec<(String, String)>> {
+/// The answer of `env`: the variables Procly injects into the Service `name` of the Worktree holding `cwd`, and what is
+/// worth knowing of its Leases. Blocking.
+pub(super) fn service_environment(registry: &Registry, name: &str, cwd: &Path) -> anyhow::Result<Response> {
     let scope = Scope::of(cwd)?;
     let service = scope.service(registry, name)?;
     let mut variables = match service.declared.kind(name)? {
@@ -625,7 +692,8 @@ pub(super) fn service_environment(
         }
     };
     variables.sort();
-    Ok(variables)
+    let warnings = scope.undeclared_warning(registry, name)?.into_iter().collect();
+    Ok(Response::Env { variables, warnings })
 }
 
 /// A Service that was started or found running.
@@ -653,6 +721,8 @@ enum Running {
         outcome: StartOutcome,
         port: Option<u16>,
         health: Result<(), (ServiceEnd, String)>,
+        /// What `up` says of a container it found counted as running.
+        warnings: Vec<String>,
     },
 }
 
@@ -738,7 +808,22 @@ async fn start(
                 drop(admitted);
                 service.ended().await;
             }
-            Started::Compose { grace } => return up_compose(registry, scope, name, grace, env.to_owned()).await,
+            Started::Compose { grace, disagreement } => {
+                let mut running = up_compose(registry, scope, name, grace, env.to_owned()).await?;
+                let undeclared = {
+                    let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
+                    // Read once the Leases are granted, since the start may have been the first to need them.
+                    blocking("the Leases could not be read", move || {
+                        scope.undeclared_warning(&registry, &name)
+                    })
+                    .await
+                    .map_err(|message| Box::new(Response::Error { message, kind: None }))?
+                };
+                if let Running::Compose { warnings, .. } = &mut running {
+                    warnings.splice(0..0, disagreement.into_iter().chain(undeclared));
+                }
+                return Ok(running);
+            }
         }
     }
 }
@@ -770,6 +855,8 @@ enum Started {
     /// A Compose service, whose container is started by [`up_compose`].
     Compose {
         grace: Duration,
+        /// What `up` says when this Worktree declares other ports for it than the Main worktree.
+        disagreement: Option<String>,
     },
 }
 
@@ -806,6 +893,9 @@ fn start_service(
         ServiceKind::Compose { .. } => {
             return Ok(Started::Compose {
                 grace: scope.config.grace_period(declared),
+                disagreement: scope
+                    .main_declaration(name)?
+                    .and_then(|declaration| declaration.disagreement),
             });
         }
         ServiceKind::Group { covers, .. } => Relation::Group { covers },
@@ -977,13 +1067,13 @@ async fn up_compose(
     // it as stopped, until `composes.up` returns, once the container is recorded or its start has failed, so that
     // `plan_resources` keeps the Leases it runs on.
     let hold = Arc::new(Mutex::new(None));
-    let prepare = {
-        let (registry, scope, name, env) = (Arc::clone(registry), scope.clone(), name.to_owned(), env.clone());
-        let (hold, worktree) = (Arc::clone(&hold), worktree.clone());
-        move || {
+    let take_hold = {
+        let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
+        let hold = Arc::clone(&hold);
+        move || -> anyhow::Result<()> {
             // The Worktree whose Leases the container holds, as they are granted: the Main worktree for a shared one.
             let holder = if isolated {
-                worktree
+                scope.worktree().to_owned()
             } else {
                 scope.topology.main()?.worktree.path
             };
@@ -991,6 +1081,21 @@ async fn up_compose(
             *hold
                 .lock()
                 .expect("the hold of a start is never poisoned, no code panics while holding it") = Some(taken);
+            Ok(())
+        }
+    };
+    let judge = {
+        let (registry, scope, name) = (Arc::clone(registry), scope.clone(), name.to_owned());
+        let take_hold = take_hold.clone();
+        move |counted: &Counted| {
+            take_hold()?;
+            judge_counted(&registry, &scope, &name, counted)
+        }
+    };
+    let prepare = {
+        let (registry, scope, name, env) = (Arc::clone(registry), scope.clone(), name.to_owned(), env.clone());
+        move || {
+            take_hold()?;
             let spec = prepare_compose(&registry, &scope, &name, env)?;
             starting::gate(&name);
             Ok(spec)
@@ -1009,7 +1114,7 @@ async fn up_compose(
     });
     let brought = registry
         .composes
-        .up::<anyhow::Error, _, _>(key, worktree, grace, prepare, plan)
+        .up::<anyhow::Error, _, _, _>(key, worktree, grace, judge, prepare, plan)
         .await;
     drop(hold);
     match brought {
@@ -1028,6 +1133,7 @@ async fn up_compose(
                 outcome: brought.outcome,
                 port: brought.port,
                 health: brought.health,
+                warnings: brought.warnings,
             })
         }
         Err(error) => match error.downcast::<ComposeError>() {
@@ -1048,8 +1154,44 @@ async fn up_compose(
     }
 }
 
-/// What it takes to start the container of the Compose service `name`. Run only when the container does not run,
-/// so that the Leases of the Main worktree are granted anew then and never under a container using them.
+/// Whether the container of the Compose service `name`, found `counted` as running, stays on its Leases, and what `up`
+/// says of it. While no Worktree needs it, its Leases are granted as for a start, and it is replaced when it did not
+/// start on them. A Worktree that needs it keeps it where it is: another one refuses an `up` onto a declared port that
+/// changed, or shares it as it is, see [`Scope::outdated_unless_needed`], and the one asking is told what moves it. One
+/// that stopped while only this Worktree needs it starts again on Leases that moved, so nothing is left to tell.
+/// Blocking.
+fn judge_counted(registry: &Registry, scope: &Scope, name: &str, counted: &Counted) -> anyhow::Result<Verdict> {
+    let outdated = scope.outdated_unless_needed(registry, name, &counted.needed_by)?;
+    let others = counted.needed_by.iter().any(|path| path != scope.worktree());
+    if !counted.runs && !others {
+        return Ok(Verdict::Keep(Vec::new()));
+    }
+    if !counted.needed_by.is_empty() {
+        return Ok(Verdict::Keep(
+            outdated.iter().map(status::stale_container_lease).collect(),
+        ));
+    }
+    let service = scope.service(registry, name)?;
+    let moved: Vec<String> = environment::leases(&service, Leasing::Starting)?
+        .into_iter()
+        .filter_map(|(port_name, port)| {
+            let from = counted.started_on(&port_name).filter(|&from| from != port)?;
+            Some(format!(
+                "Lease {name}.{port_name} moved from port {from} to port {port}, so the container of {name}, which no \
+                 Worktree needed, was stopped and started again on it"
+            ))
+        })
+        .collect();
+    Ok(if moved.is_empty() {
+        Verdict::Keep(moved)
+    } else {
+        Verdict::Replace(moved)
+    })
+}
+
+/// What it takes to start the container of the Compose service `name`. Run only when the container does not run, or runs
+/// on other Leases with no Worktree needing it, so that the Leases of the Main worktree are granted anew then and never
+/// under a container that is needed.
 fn prepare_compose(
     registry: &Registry,
     scope: &Scope,
@@ -1066,12 +1208,26 @@ fn prepare_compose(
     };
     // Granted under the lock of the container, so that 2 Worktrees starting at once never get different ports.
     let injected = environment::injected(&service, Leasing::Starting)?;
+    // What tells a compose file that did not follow a declared port that changed, or a Lease that did not.
+    let repository = &scope.topology.git_common_dir;
+    let (outdated, declared_before) = match scope.main_declaration(name)? {
+        Some(declaration) => (
+            declaration.outdated(registry, repository, name)?,
+            registry.leases.declared_before(repository, &declaration.main, name)?,
+        ),
+        None => (Vec::new(), BTreeMap::new()),
+    };
     let published = injected
         .leases
         .iter()
         .map(|(port_name, &port)| PublishedLease {
             port_name: port_name.clone(),
             port,
+            declared_before: declared_before.get(port_name).cloned().unwrap_or_default(),
+            outdated: outdated
+                .iter()
+                .find(|outdated| outdated.lease.port_name == *port_name)
+                .cloned(),
         })
         .collect();
     // What the compose file may interpolate a Lease from: `PORT_<NAME>`, and the Derived variables of the Service.
@@ -1085,8 +1241,13 @@ fn prepare_compose(
     let mut env = env;
     env.extend(injected.variables);
     let (project_dir, isolated) = scope.project(name)?;
+    let needed_by = registry
+        .composes
+        .needed_by(&scope.compose_key(name))
+        .unwrap_or_default();
     Ok(ComposeSpec {
         name: name.to_owned(),
+        needed_by: needed_by.into_iter().collect(),
         compose: compose.to_owned(),
         project_dir,
         compose_file: scope.config.settings.compose_file.clone(),

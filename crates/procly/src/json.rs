@@ -157,6 +157,9 @@ impl<'a> Reached<'a> {
 pub(crate) struct Env<'a> {
     pub(crate) service: &'a str,
     pub(crate) variables: Variables<'a>,
+    /// What is worth knowing of its Leases, left out when empty.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub(crate) warnings: &'a [String],
 }
 
 /// Variables as a JSON object, in the order `env` exports them.

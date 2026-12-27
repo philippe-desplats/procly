@@ -248,7 +248,7 @@ services:
 
 The container is in Shared mode when the Service sets no `driver`, and in Logical mode when it does unless `isolation` says otherwise, see [Isolation mode](#isolation-mode) and [Logical resources and Drivers](#logical-resources-and-drivers). In both, one container serves every Worktree of the Repository, from the compose file of the Main worktree and under the compose project name that file gives. Its Leases are the ones of the Main worktree, so every Worktree reads the same ports, from `procly up` and from `procly env`. A Pinned branch never changes them, and they do not expire while the container runs, nor right after it stops. The Leases reach the compose file through the environment of `docker compose`: `PORT_<NAME>`, `PORT`, the Derived variables of the Service, `PROCLY` and `PROCLY_SERVICE`. The compose file must publish each Lease, which Procly checks with `docker compose config`, and `procly up` fails with 125 naming the variables the compose file may interpolate when it does not. A Service set to `isolation = "isolated"` runs one container per Worktree instead, on the Leases of that Worktree, see [Isolated mode](#isolated-mode).
 
-Containers of Shared and Logical Services are counted by Worktree. The first `procly up` starts the container (`started`), a `procly up` from any Worktree while it runs is a Reuse (`reused`). `procly down` lets the Worktree go of the container and prints how many other Worktrees still need it, or when it stops. Once the last Worktree let go, the container stops after the Grace period with `docker compose stop`: it is never removed, and its volumes are kept. A `procly up` before the Grace period ends keeps it running. A Worktree needs the container from its `procly up` until its own `procly down db` or `procly down`: stopping a Service that needs `db` leaves `db` counted, as `needs` is about starting. One limit in v0.1: `docker compose up` also starts the `depends_on` services of the compose file that do not run yet, and Procly neither counts nor stops them. When the Grace period of the Service ends, only its own container stops, and those dependencies keep running until a `docker compose stop` of their own. Procly cannot tell whether another compose service, or a developer, still needs them, and it never stops a container it does not own. Declare such a dependency as a Compose service of its own, listed in `needs`, to have it counted and stopped like any other.
+Containers of Shared and Logical Services are counted by Worktree. The first `procly up` starts the container (`started`), a `procly up` from any Worktree while it runs is a Reuse (`reused`). `procly down` lets the Worktree go of the container and prints how many other Worktrees still need it, or when it stops. Once the last Worktree let go, the container stops after the Grace period with `docker compose stop`: it is never removed, and its volumes are kept. A `procly up` before the Grace period ends keeps it running, unless its declared port changed meanwhile, see [When the declared port of a container changes](#when-the-declared-port-of-a-container-changes). A Worktree needs the container from its `procly up` until its own `procly down db` or `procly down`: stopping a Service that needs `db` leaves `db` counted, as `needs` is about starting. One limit in v0.1: `docker compose up` also starts the `depends_on` services of the compose file that do not run yet, and Procly neither counts nor stops them. When the Grace period of the Service ends, only its own container stops, and those dependencies keep running until a `docker compose stop` of their own. Procly cannot tell whether another compose service, or a developer, still needs them, and it never stops a container it does not own. Declare such a dependency as a Compose service of its own, listed in `needs`, to have it counted and stopped like any other.
 
 `procly up` fails with 125 and a message that names what to install when `docker` is not on the `PATH` of the command or `docker compose` is not v2. When `docker` answers `unknown flag` or `docker: unknown command` instead, it found no compose plugin, which may well be installed: the message names the `HOME` and `DOCKER_CONFIG` that `docker` ran with rather than a page to install it from, see [When docker finds no compose plugin](doctor.md#when-docker-finds-no-compose-plugin). The Daemon records each container it started or adopted in `containers.json` of its state directory, with the Worktrees that need it and the end of a running Grace period, so a Daemon that exits or crashes leaves its containers running and the next Daemon resumes their counts and Grace periods, see [The Daemon across crashes and sessions](daemon.md#containers-after-a-crash-or-a-restart). A Worktree whose directory no longer exists, removed without `procly down`, stops counting. `procly status` does not list the Shared and Logical containers, which serve every Worktree, only Process services, Groups, Jobs and the Isolated containers of the Worktree, see [Isolated mode](#isolated-mode) and [JSON output](json.md#status).
 
@@ -615,10 +615,66 @@ In the Main worktree, a Lease follows the declared port of `procly.toml`. Each L
   ```
 
   Releasing the Leases of the Main worktree is the fix that stops nothing outside Procly, so it comes first whenever it helps: the next start draws the port again and falls back to the Pool or the Range while the declared port stays held. The holder is a process or a container, a running Service of the Main worktree, freed with `procly down <service>`, a Lease of another Worktree or Repository, freed by `procly worktree release` in that Worktree, or a Lease of a Pinned branch, which is never released, so release the Main worktree or declare another port. 2 Services that declare the same port are named too. The declared port counts as free only when nothing holds it at any address, as for every other port, so a connection left in `TIME_WAIT` holds it too. When what holds the port does not answer, the message says first that a port a Service released a moment ago frees itself within a minute, and `procly up` can be run again then, and otherwise how to find a live holder, with `procly worktree release` and `lsof -nP -iTCP:<port>`. When a process is found on the port, the message names it and never says that the port frees itself.
-- A refused start moves nothing: `procly up` checks the Leases of every Service of its start order, those a Group covers included, before the first start and before any of them moves or yields, and `procly restart` checks them before it stops the Service, which keeps running on its Lease. `procly up` checks a Compose service only when it starts it.
+- A refused start moves nothing: `procly up` checks the Leases of every Service of its start order, those a Group covers included, before the first start and before any of them moves or yields, and `procly restart` checks them before it stops the Service, which keeps running on its Lease. `procly up` checks a Compose service only when it starts it, or moves its container.
 - A running Service keeps its Lease until it stops, as it listens on it. So does a Service being started, from the moment `procly up`, `procly restart` or the start of its Group is granted its Leases until it is recorded as running: a `procly env` run meanwhile, or the Logical resources planned during the start of a Compose service, get the Lease it starts on, even when its declared port frees in between. A start that fails leaves the Lease as a stopped Service leaves it, and the next `procly env` or `procly up` may move it to the declared port. `procly status` prints `Lease web.http port 3001 differs from its declared port 3000, it moves there once web stops` under it, the document carries the Lease under `stale_leases`, and `procly doctor` fails its `leased_ports` check with `cd <worktree> && procly down web && procly up web` as the fix. For a Group, the Leases of the Services it covers are reported under the Group.
 
 A declared port that was taken at the first grant under the same declaration is still a fallback as above, not an error: the Lease keeps its port silently while the declared port stays held, and moves once it is free. A Lease stored by procly 0.5.0 or older carries no declared port, so its declaration is unknown: it takes the current declaration as its own, moves to the declared port when that port is free, and otherwise keeps its port silently, as 0.5.0 did. A declaration edited while 0.5.0 ran is therefore not refused, only kept. Other Worktrees, the Pools, the Range and Pinned branches keep the behaviour described above.
+
+#### When the declared port of a container changes
+
+The container of a Shared or Logical Compose service holds the Leases of the Main worktree and can outlive the Worktrees that need it, so its Leases follow a changed declared port as soon as no Worktree needs it, also while its Grace period runs:
+
+- The next `procly env` moves the Lease and leaves the container alone. The next `procly up` stops the container and starts it again on its new Leases, once the compose file is known to publish them, answers `started` and says so on stderr, or under `warnings` with `--json`:
+
+  ```
+  procly: warning: Lease db.db moved from port 5433 to port 42432, so the container of db, which no Worktree needed, was stopped and started again on it
+  ```
+
+- While another Worktree needs the container, the Lease stays, and `procly up` and `procly restart` fail with 125 and stop nothing, naming the Worktrees that need it and the command that lets it go in each:
+
+  ```
+  procly: the declared port of Port name db of service db changed from 5433 to 42432, but its container is still needed on port 5433 by /home/me/app-login: let it go with `cd /home/me/app-login && procly down db`, then run this command again
+  ```
+
+- While the Worktree asking is the only one that needs it, `procly up` is a Reuse on the old port, as for a running Process service, and says what moves it. `procly status` prints the same line in each Worktree that needs the container, and its document carries the Lease under the `stale_leases` of the Worktree. `procly restart` lets the container go first, so it moves it:
+
+  ```
+  Lease db.db port 5433 differs from its declared port 42432, it moves there once db stops: run `procly down db` in every Worktree that needs it, then `procly up db`
+  ```
+
+- The declaration that counts is the one of the Main worktree, whose compose file the container runs from, whichever Worktree starts it. A Worktree that declares other ports for the Service, as before it merges a change, gets the ports of the Main worktree in `procly env` and `procly up`, and `procly up` says so each time. A Port name the Main worktree alone declares is granted there too. While another Worktree needs a container on the old port, such a Worktree shares it as it is instead of being refused, since it did not ask for the change:
+
+  ```
+  procly: warning: this Worktree declares db = 5433 for the ports of service db and the Main worktree declares db = 42432: the container every Worktree shares runs on the ports of the Main worktree, declare the same ones here, as by merging its change
+  ```
+
+- A request of another Worktree moves such a Lease only when the Main worktree declares the Service. While the configuration of the Main worktree cannot be read, while it has no `procly.toml`, or while that file does not declare the Service, the Lease stays where it is, whatever the Worktree asking declares and whether the container runs, runs out its Grace period or stopped. That Worktree gets the port of the Lease from `procly env`, `procly up` and `procly restart`, and `procly env` and `procly up` say why when it declares another one, on stderr or under `warnings` with `--json`:
+
+  ```
+  procly: warning: Lease db.db stays on port 5433 although this Worktree declares port 42432: only the Main worktree moves the Leases of a container every Worktree shares, and /home/me/app/procly.toml does not declare service db, declare service db there to have them follow it
+  ```
+
+  The reason is `/home/me/app/procly.toml does not exist` for an absent file, and `its configuration cannot be read: invalid TOML in /home/me/app/procly.toml` for one that does not parse. In these 2 cases the request takes no port from any other Lease of the Main worktree either. A container that has no Lease yet gets the ports the Worktree asking declares. A Port name the Main worktree does not declare, for a Service it does declare, follows the same rule: its Lease stays.
+
+- Only a changed declaration moves a container that runs. One on a fallback port keeps it during its Grace period, even once its declared port is free, and takes the declared port on its first start after it stopped.
+- A container that stopped on its own, or through `docker compose stop`, is started on the Leases of a stopped Service, which `procly env` gives too, unless another Worktree still needs it.
+- When the compose file did not follow the change and still publishes the old port, `procly up` fails with 125 and names the change instead of asking for a port to interpolate, and a container that runs is left alone:
+
+  ```
+  procly: the declared port of Port name db of service db changed from 5433 to 42432, but the compose service postgres still publishes port 5433: publish port 42432 there, or declare port 5433 again in /home/me/app/procly.toml
+  ```
+
+  The file is the one of the Main worktree, whichever Worktree asks. A compose file that is several changes of the declared port behind is told about the port it still publishes the same way.
+
+- The Lease can therefore move before the container does, after a `procly env` or such a refusal. Until the container is started again or stops, `procly status` says so in the Main worktree, and its document carries the Lease under `moved_leases`:
+
+  ```
+  Lease db.db moved to port 42432 while the container of db was started on port 5433, the next `procly up db` starts it again on its Lease
+  ```
+
+An Isolated container of the Main worktree is needed by that Worktree alone and stops with `procly down`, so its Leases follow the declared port once it stopped, and `procly up` and `procly status` say so until then.
+
+#### The variables of the Leases
 
 The Service receives its Leases in its environment, after the environment of the `procly up` that started it, so they win over the caller's:
 
@@ -784,6 +840,8 @@ $ eval "$(procly env web)" && pnpm --filter web test
 ```
 
 With `--json`, the variables are the object `variables`, in the same order. See [JSON output](json.md).
+
+When the Lease of a shared container stays on another port than this Worktree declares because the Main worktree does not declare it, a warning on stderr says why, or `warnings` with `--json`, see [When the declared port of a container changes](#when-the-declared-port-of-a-container-changes).
 
 ```console
 $ procly env --json web

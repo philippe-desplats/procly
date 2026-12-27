@@ -135,6 +135,14 @@ A Service whose Leases or container name are held outside Procly has a `result` 
 
 A Group asked to start over a Service it covers that runs on its own, see [Groups](configuration.md#groups), also exits with 5, with or without a Service named, but prints no document: what keeps the Group from starting and the `procly down` command of each Service it covers that runs are on stderr, as without `--json`. Nothing is started or stopped then, see [exit codes](exit-codes.md). Up to v0.5.0 it exited with 125.
 
+## `env`
+
+`variables` holds the variables of the Service by name, see [`procly env`](configuration.md#procly-env). `warnings` lists what is worth knowing of its Leases, such as the one of a shared container that [stays on another port than this Worktree declares](configuration.md#when-the-declared-port-of-a-container-changes). It is left out when there is nothing to say, and was added without a change of the schema version. Without `--json` each warning is on stderr as `procly: warning: ...`, and stdout holds the `export` lines alone.
+
+```json
+{"schema_version":1,"service":"db","variables":{"PORT":"5433","PORT_DB":"5433","PROCLY":"1","PROCLY_SERVICE":"db"}}
+```
+
 ## `down`
 
 ```console
@@ -226,6 +234,10 @@ A Worktree lists its Foreign processes under `foreign` when it has some, see [Fo
 A running Service carries `urls`, where to reach each of its Leases whose scheme Procly knows, by Port name, by the rule of the `urls` of [`up`](#up): `{"https":"https://localhost:24004"}` for a Port named `https`, `{"http":"http://localhost:4101"}` for the Lease the health check of a Process service probes. The key is left out when the map is empty: for an ended Service, a Group, whose Leases are the ones of the Services it covers, and a Lease of no known scheme. It was added without a change of the schema version, and a Daemon older than the key sends none. In the text, the line of the Service shows the URL where it showed the port, `service web healthy https://localhost:24004 port 24004`, see [What `procly up` prints](configuration.md#what-procly-up-prints).
 
 A running Service of the Main worktree carries `stale_leases` when one of its Leases, or of the Services it covers for a Group, differs from its declared port: a list of `{"service":"web","port_name":"http","port":3001,"declared":3000}`, which moves to `declared` once the Service stops, see [When the declared port changes](configuration.md#when-the-declared-port-changes). The key is left out when the list is empty, and was added without a change of the schema version.
+
+A Worktree carries a `stale_leases` of its own, with entries of the same shape, for the containers of Compose services it needs: the Leases that are not on their declared port because the Main worktree changed it, which move once no Worktree needs the container, see [When the declared port of a container changes](configuration.md#when-the-declared-port-of-a-container-changes). The key is left out when the list is empty, was added without a change of the schema version, and a Daemon older than the key sends none. In the text, each one is a line under the Services of the Worktree.
+
+A Worktree carries `moved_leases` when one of its Leases moved while the container of its Compose service did not, a list of `{"service":"db","port_name":"db","port":42432,"started_on":5433}`: `port` is the Lease and `started_on` the port the container was started on, until the next `procly up` starts it again or it stops. The key follows the same rules as `stale_leases`.
 
 A Worktree lists the Isolated containers Procly runs for it under `containers` when it has some, each with `service`, the compose `project` of the Worktree, the `compose` service and the `port` its health check probes, see [Isolated mode](configuration.md#isolated-mode). The key was added without a change of the schema version, and is left out when the list is empty:
 
