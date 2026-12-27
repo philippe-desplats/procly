@@ -135,16 +135,6 @@ pub(crate) enum ComposeError {
         before: u16,
         port: u16,
     },
-    /// The declared port of the Lease changed in the Main worktree and its compose file followed, while the Lease could
-    /// not, for a Worktree that declares other ports than the Main worktree.
-    #[error(
-        "the declared port of Port name {} of service {} changed from {} to {} in the Main worktree, and the compose \
-         service {compose} publishes port {}, but this Worktree does not declare it, so the Lease is still on port {}: \
-         declare the ports of {} here as the Main worktree does, then run this command again",
-        .outdated.lease.port_name, .outdated.lease.service, .outdated.declared_before, .outdated.lease.declared,
-        .outdated.lease.declared, .outdated.lease.port, .outdated.lease.service
-    )]
-    DeclaredElsewhere { compose: String, outdated: OutdatedLease },
     #[error("{}", still_needed(.outdated, .needed_by))]
     StillNeeded {
         outdated: Vec<OutdatedLease>,
@@ -313,6 +303,8 @@ pub(crate) struct ComposeSpec {
     pub(crate) name: String,
     /// The service of the compose file the Service maps to.
     pub(crate) compose: String,
+    /// The Worktrees that need the container already, stopped from outside Procly.
+    pub(crate) needed_by: Vec<PathBuf>,
     /// Where the compose file is read from: the Main worktree, or the Worktree of an Isolated container.
     pub(crate) project_dir: PathBuf,
     /// The compose file `settings.compose_file` declares, relative to `project_dir`, `None` for the one
@@ -377,7 +369,8 @@ pub(crate) struct PublishedLease {
     pub(crate) port: u16,
     /// The declared port before the change the Lease followed, when it did follow one.
     pub(crate) declared_before: Option<u16>,
-    /// Set when the declared port changed in the Main worktree and the Lease did not follow it.
+    /// Set when the declared port changed in the Main worktree and the Lease did not follow it, for the Worktrees that
+    /// need the container.
     pub(crate) outdated: Option<OutdatedLease>,
 }
 
@@ -392,12 +385,25 @@ pub(crate) struct Counted {
 }
 
 impl Counted {
-    /// The Lease of the Port name `port_name` the container started on, `None` when it had none.
+    /// See [`Docker::started_on`].
     pub(crate) fn started_on(&self, port_name: &str) -> Option<u16> {
-        self.docker
-            .variable(&format!("PORT_{}", port_name.to_ascii_uppercase()))?
-            .parse()
-            .ok()
+        self.docker.started_on(port_name)
+    }
+}
+
+/// A container counted as running, with the Leases it started on.
+#[derive(Debug)]
+pub(crate) struct StartedContainer {
+    pub(crate) service: String,
+    /// The Worktree whose Leases it holds.
+    pub(crate) holder: PathBuf,
+    docker: Docker,
+}
+
+impl StartedContainer {
+    /// See [`Docker::started_on`].
+    pub(crate) fn started_on(&self, port_name: &str) -> Option<u16> {
+        self.docker.started_on(port_name)
     }
 }
 
@@ -1003,6 +1009,25 @@ impl Composes {
         let container = Arc::clone(self.table().get(key)?);
         let counted = container.state().alive.is_some();
         counted.then(|| container.existing_worktrees())
+    }
+
+    /// The containers of the Repository `repository` counted as running, by the name of their Service.
+    pub(crate) fn started(&self, repository: &Path) -> Vec<StartedContainer> {
+        let mut started: Vec<_> = self
+            .table()
+            .iter()
+            .filter(|((path, _, _), _)| path == repository)
+            .filter_map(|((_, service, _), container)| {
+                let docker = container.state().alive.as_ref()?.docker.clone();
+                Some(StartedContainer {
+                    service: service.clone(),
+                    holder: docker.project_dir.clone(),
+                    docker,
+                })
+            })
+            .collect();
+        started.sort_by(|a, b| a.service.cmp(&b.service));
+        started
     }
 
     /// The containers of the Repository `repository` counted as running that some Worktree needs: the name of the
@@ -1698,9 +1723,9 @@ fn not_published(spec: &ComposeSpec, published: &PublishedLease, service: &Stack
     if let Some(outdated) = &published.outdated
         && service.publishes(outdated.lease.declared)
     {
-        return ComposeError::DeclaredElsewhere {
-            compose: spec.compose.clone(),
-            outdated: outdated.clone(),
+        return ComposeError::StillNeeded {
+            outdated: vec![outdated.clone()],
+            needed_by: spec.needed_by.clone(),
         };
     }
     if let Some(before) = published.declared_before
@@ -1959,6 +1984,13 @@ impl Docker {
             Some(major) if major < 2 => Err(unavailable(format!("found docker compose {version}"))),
             _ => Ok(()),
         }
+    }
+
+    /// The Lease of the Port name `port_name` the container started on, `None` when it had none.
+    fn started_on(&self, port_name: &str) -> Option<u16> {
+        self.variable(&format!("PORT_{}", port_name.to_ascii_uppercase()))?
+            .parse()
+            .ok()
     }
 
     /// The value of `name` in the environment `docker` runs in, where the last of 2 entries of a name wins.

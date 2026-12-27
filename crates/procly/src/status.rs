@@ -50,6 +50,17 @@ pub(crate) fn text(report: &StatusReport) -> String {
             for stale in &status.stale_leases {
                 let _ = writeln!(text, "    {}", stale_container_lease(stale));
             }
+            for moved in &status.moved_leases {
+                let _ = writeln!(
+                    text,
+                    "    Lease {service}.{} moved to port {} while the container of {service} was started on port {}, \
+                     the next `procly up {service}` starts it again on its Lease",
+                    moved.port_name,
+                    moved.port,
+                    moved.started_on,
+                    service = moved.service
+                );
+            }
             for foreign in &status.foreign {
                 foreign_line(&mut text, foreign);
             }
@@ -393,6 +404,23 @@ mod tests {
         );
     }
 
+    /// A process and a container started outside Procly.
+    fn foreign_processes() -> Vec<ForeignProcess> {
+        vec![
+            ForeignProcess::Process {
+                pid: 4242,
+                command: "node".to_owned(),
+                ports: vec![5173],
+            },
+            ForeignProcess::Container {
+                name: "app-db-1".to_owned(),
+                project: "app".to_owned(),
+                service: "db".to_owned(),
+                ports: vec![5432, 5433],
+            },
+        ]
+    }
+
     #[test]
     fn text_nests_worktrees_under_their_repository_and_jobs_under_their_worktree() {
         let report = StatusReport {
@@ -421,21 +449,10 @@ mod tests {
                                 },
                             ),
                         ],
-                        foreign: vec![
-                            ForeignProcess::Process {
-                                pid: 4242,
-                                command: "node".to_owned(),
-                                ports: vec![5173],
-                            },
-                            ForeignProcess::Container {
-                                name: "app-db-1".to_owned(),
-                                project: "app".to_owned(),
-                                service: "db".to_owned(),
-                                ports: vec![5432, 5433],
-                            },
-                        ],
+                        foreign: foreign_processes(),
                         containers: vec![],
                         stale_leases: Vec::new(),
+                        moved_leases: Vec::new(),
                         leases: None,
                         ended_by_daemon_stop: None,
                     },
@@ -458,6 +475,7 @@ mod tests {
                             port: Some(24_001),
                         }],
                         stale_leases: Vec::new(),
+                        moved_leases: Vec::new(),
                         leases: None,
                         ended_by_daemon_stop: None,
                     },
@@ -518,6 +536,7 @@ mod tests {
                     foreign: vec![],
                     containers: vec![],
                     stale_leases: Vec::new(),
+                    moved_leases: Vec::new(),
                     leases: None,
                     ended_by_daemon_stop: None,
                 }],

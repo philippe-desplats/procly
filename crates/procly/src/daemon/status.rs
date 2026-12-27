@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use super::{Registry, environment, expected, foreign, foreign_cache};
 use crate::config::{Config, IsolationMode};
 use crate::protocol::{
-    ContainerStatus, CoveredService, EndedByDaemonStop, JobStatus, LeaseHeld, RepositoryStatus, ServiceState,
-    ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
+    ContainerStatus, CoveredService, EndedByDaemonStop, JobStatus, LeaseHeld, MovedLease, RepositoryStatus,
+    ServiceState, ServiceStatus, StaleLease, StatusReport, WorktreeStatus,
 };
 use crate::topology::{self, Topology, Worktree};
 
@@ -77,6 +77,7 @@ pub(super) fn report(registry: &Registry, cwd: &Path, all: bool) -> anyhow::Resu
                         }),
                         containers: containers_of(&containers, &placed.worktree.path),
                         stale_leases: stale_leases_of(&stale_containers, &placed.worktree.path),
+                        moved_leases: moved_leases(registry, git_common_dir, &placed.worktree.path),
                         leases: leases_of(registry, git_common_dir, &placed),
                         ended_by_daemon_stop: ended
                             .iter()
@@ -402,6 +403,35 @@ fn stale_leases_of(stale: &[StaleContainer], worktree: &Path) -> Vec<StaleLease>
         .collect()
 }
 
+/// The Leases bound to the Worktree `worktree` of the Repository `git_common_dir` that the container of their Service
+/// was not started on, by the name of the Service. Empty when the Leases cannot be read. Blocking: it reads the document
+/// on the first request.
+fn moved_leases(registry: &Registry, git_common_dir: &Path, worktree: &Path) -> Vec<MovedLease> {
+    let mut started = registry.composes.started(git_common_dir);
+    started.retain(|container| container.holder == worktree);
+    if started.is_empty() {
+        return Vec::new();
+    }
+    let leases = registry
+        .leases
+        .held_by(git_common_dir, worktree, None)
+        .unwrap_or_default();
+    started
+        .iter()
+        .flat_map(|container| leases.iter().map(move |lease| (container, lease)))
+        .filter(|(container, lease)| lease.service == container.service)
+        .filter_map(|(container, lease)| {
+            let started_on = container.started_on(&lease.port_name)?;
+            (started_on != lease.port).then(|| MovedLease {
+                service: lease.service.clone(),
+                port_name: lease.port_name.clone(),
+                port: lease.port,
+                started_on,
+            })
+        })
+        .collect()
+}
+
 /// The Worktrees that need a container, and its Leases that did not follow their declared port.
 type StaleContainer = (BTreeSet<PathBuf>, Vec<StaleLease>);
 
@@ -508,6 +538,7 @@ mod tests {
                 })
                 .collect(),
             stale_leases: Vec::new(),
+            moved_leases: Vec::new(),
             leases: None,
             ended_by_daemon_stop: None,
         }

@@ -4,6 +4,7 @@ import type { EndedByDaemonStop } from "./EndedByDaemonStop";
 import type { ForeignProcess } from "./ForeignProcess";
 import type { JobStatus } from "./JobStatus";
 import type { LeaseHeld } from "./LeaseHeld";
+import type { MovedLease } from "./MovedLease";
 import type { ServiceStatus } from "./ServiceStatus";
 import type { StaleLease } from "./StaleLease";
 
@@ -39,6 +40,12 @@ containers?: Array<ContainerStatus>,
  * it. Left out when empty, and by a Daemon older than the key.
  */
 stale_leases?: Array<StaleLease>, 
+/**
+ * The Leases of the Worktree that moved while the container of their Service did not, as `procly env` moves one
+ * during the Grace period of the container, or an `up` that then failed. The next `up` starts the container again
+ * on them. Left out when empty, and by a Daemon older than the key.
+ */
+moved_leases?: Array<MovedLease>, 
 /**
  * Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
  * outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and

@@ -155,20 +155,24 @@ impl Scope {
         Ok(())
     }
 
-    /// The Leases of the Compose service `name` that did not follow a declared port that changed, empty for a Worktree
-    /// that declares other ports than the Main worktree. An error when there are some and another Worktree than this one
-    /// is among `needed_by`, those that need the container. Blocking.
+    /// The Leases of the Compose service `name` that did not follow a declared port that changed. An error when there
+    /// are some and another Worktree than this one is among `needed_by`, those that need the container, unless this one
+    /// declares other ports than the Main worktree: it did not ask for the change, so it shares the container as it is.
+    /// Blocking.
     fn outdated_unless_needed(
         &self,
         registry: &Registry,
         name: &str,
         needed_by: &BTreeSet<PathBuf>,
     ) -> anyhow::Result<Vec<StaleLease>> {
-        let Some(declaration) = self.main_declaration(name)?.filter(|declaration| declaration.agrees) else {
+        let Some(declaration) = self.main_declaration(name)? else {
             return Ok(Vec::new());
         };
         let outdated = declaration.outdated(registry, &self.topology.git_common_dir, name)?;
-        if !outdated.is_empty() && needed_by.iter().any(|path| path != self.worktree()) {
+        if declaration.disagreement.is_none()
+            && !outdated.is_empty()
+            && needed_by.iter().any(|path| path != self.worktree())
+        {
             return Err(ComposeError::StillNeeded {
                 outdated,
                 needed_by: needed_by.iter().cloned().collect(),
@@ -796,7 +800,13 @@ async fn start(
                 drop(admitted);
                 service.ended().await;
             }
-            Started::Compose { grace } => return up_compose(registry, scope, name, grace, env.to_owned()).await,
+            Started::Compose { grace, disagreement } => {
+                let mut running = up_compose(registry, scope, name, grace, env.to_owned()).await?;
+                if let Running::Compose { warnings, .. } = &mut running {
+                    warnings.splice(0..0, disagreement);
+                }
+                return Ok(running);
+            }
         }
     }
 }
@@ -828,6 +838,8 @@ enum Started {
     /// A Compose service, whose container is started by [`up_compose`].
     Compose {
         grace: Duration,
+        /// What `up` says when this Worktree declares other ports for it than the Main worktree.
+        disagreement: Option<String>,
     },
 }
 
@@ -864,6 +876,9 @@ fn start_service(
         ServiceKind::Compose { .. } => {
             return Ok(Started::Compose {
                 grace: scope.config.grace_period(declared),
+                disagreement: scope
+                    .main_declaration(name)?
+                    .and_then(|declaration| declaration.disagreement),
             });
         }
         ServiceKind::Group { covers, .. } => Relation::Group { covers },
@@ -1125,10 +1140,13 @@ async fn up_compose(
 /// Whether the container of the Compose service `name`, found `counted` as running, stays on its Leases, and what `up`
 /// says of it. While no Worktree needs it, its Leases are granted as for a start, and it is replaced when it did not
 /// start on them. A Worktree that needs it keeps it where it is: another one refuses an `up` onto a declared port that
-/// changed, and the one asking is told what moves it. Blocking.
+/// changed, or shares it as it is, see [`Scope::outdated_unless_needed`], and the one asking is told what moves it. One
+/// that stopped while only this Worktree needs it starts again on Leases that moved, so nothing is left to tell.
+/// Blocking.
 fn judge_counted(registry: &Registry, scope: &Scope, name: &str, counted: &Counted) -> anyhow::Result<Verdict> {
     let outdated = scope.outdated_unless_needed(registry, name, &counted.needed_by)?;
-    if !counted.runs {
+    let others = counted.needed_by.iter().any(|path| path != scope.worktree());
+    if !counted.runs && !others {
         return Ok(Verdict::Keep(Vec::new()));
     }
     if !counted.needed_by.is_empty() {
@@ -1206,8 +1224,13 @@ fn prepare_compose(
     let mut env = env;
     env.extend(injected.variables);
     let (project_dir, isolated) = scope.project(name)?;
+    let needed_by = registry
+        .composes
+        .needed_by(&scope.compose_key(name))
+        .unwrap_or_default();
     Ok(ComposeSpec {
         name: name.to_owned(),
+        needed_by: needed_by.into_iter().collect(),
         compose: compose.to_owned(),
         project_dir,
         compose_file: scope.config.settings.compose_file.clone(),

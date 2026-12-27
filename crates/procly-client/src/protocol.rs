@@ -919,6 +919,11 @@ pub struct WorktreeStatus {
     /// it. Left out when empty, and by a Daemon older than the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_leases: Vec<StaleLease>,
+    /// The Leases of the Worktree that moved while the container of their Service did not, as `procly env` moves one
+    /// during the Grace period of the container, or an `up` that then failed. The next `up` starts the container again
+    /// on them. Left out when empty, and by a Daemon older than the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_leases: Vec<MovedLease>,
     /// Every Lease the Worktree holds, main and secondary Port names, whether its Service runs or not: its own and,
     /// outside the Main worktree, those of the Pinned branch checked out in it. Empty when it holds none. `None`, and
     /// left out, from a Daemon older than the key and when the Leases cannot be read.
@@ -1026,6 +1031,18 @@ pub struct StaleLease {
     pub port: u16,
     /// The port `procly.toml` declares for the Port name.
     pub declared: u16,
+}
+
+/// A Lease the container of its Compose service was not started on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct MovedLease {
+    pub service: String,
+    pub port_name: String,
+    /// The port of the Lease.
+    pub port: u16,
+    /// The port the container was started on.
+    pub started_on: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1779,6 +1796,7 @@ mod tests {
             foreign: Vec::new(),
             containers: Vec::new(),
             stale_leases: Vec::new(),
+            moved_leases: Vec::new(),
             leases: None,
             ended_by_daemon_stop: None,
         }

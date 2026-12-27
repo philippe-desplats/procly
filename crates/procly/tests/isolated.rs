@@ -1613,6 +1613,8 @@ fn docker_an_isolated_container_of_the_main_worktree_moves_to_its_new_declared_p
         );
         assert_eq!(stderr(&other), "");
     }
+    let status = stdout(&fixture.procly.procly_in(&fixture.other, &["status"]));
+    assert!(!status.contains("Lease db.db"), "{status}");
     assert_success(&fixture.procly.procly_in(&fixture.main, &["down", "db"]));
     let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
     assert_success(&up);

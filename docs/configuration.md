@@ -642,13 +642,25 @@ The container of a Shared or Logical Compose service holds the Leases of the Mai
   Lease db.db port 5433 differs from its declared port 42432, it moves there once db stops: run `procly down db` in every Worktree that needs it, then `procly up db`
   ```
 
-- The declaration that counts is the one of the Main worktree. A Worktree that declares the same ports for the Service moves the Lease, or is refused, as the Main worktree is. One that declares other ports, as before it merges the change, reuses the container that runs and never moves its Lease back.
+- The declaration that counts is the one of the Main worktree, whose compose file the container runs from, whichever Worktree starts it. A Worktree that declares other ports for the Service, as before it merges a change, gets the ports of the Main worktree in `procly env` and `procly up`, and `procly up` says so each time. A Port name the Main worktree alone declares is granted there too. While another Worktree needs a container on the old port, such a Worktree shares it as it is instead of being refused, since it did not ask for the change:
+
+  ```
+  procly: warning: this Worktree declares db = 5433 for the ports of service db and the Main worktree declares db = 42432: the container every Worktree shares runs on the ports of the Main worktree, declare the same ones here, as by merging its change
+  ```
+
+  While the `procly.toml` of the Main worktree cannot be read, a request of another Worktree leaves the Leases of the Main worktree where they are.
 - Only a changed declaration moves a container that runs. One on a fallback port keeps it during its Grace period, even once its declared port is free, and takes the declared port on its first start after it stopped.
 - A container that stopped on its own, or through `docker compose stop`, is started on the Leases of a stopped Service, unless another Worktree still needs it.
 - When the compose file did not follow the change and still publishes the old port, `procly up` fails with 125 and names the change instead of asking for a port to interpolate, and a container that runs is left alone:
 
   ```
   procly: the declared port of Port name db of service db changed from 5433 to 42432, but the compose service postgres still publishes port 5433: publish port 42432 there, or declare port 5433 again in procly.toml
+  ```
+
+- The Lease can therefore move before the container does, after a `procly env` or such a refusal. Until the container is started again or stops, `procly status` says so in the Main worktree, and its document carries the Lease under `moved_leases`:
+
+  ```
+  Lease db.db moved to port 42432 while the container of db was started on port 5433, the next `procly up db` starts it again on its Lease
   ```
 
 An Isolated container of the Main worktree is needed by that Worktree alone and stops with `procly down`, so its Leases follow the declared port once it stopped, and `procly up` and `procly status` say so until then.

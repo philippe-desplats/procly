@@ -229,6 +229,8 @@ A running Service of the Main worktree carries `stale_leases` when one of its Le
 
 A Worktree carries a `stale_leases` of its own, with entries of the same shape, for the containers of Compose services it needs: the Leases that are not on their declared port because the Main worktree changed it, which move once no Worktree needs the container, see [When the declared port of a container changes](configuration.md#when-the-declared-port-of-a-container-changes). The key is left out when the list is empty, was added without a change of the schema version, and a Daemon older than the key sends none. In the text, each one is a line under the Services of the Worktree.
 
+A Worktree carries `moved_leases` when one of its Leases moved while the container of its Compose service did not, a list of `{"service":"db","port_name":"db","port":42432,"started_on":5433}`: `port` is the Lease and `started_on` the port the container was started on, until the next `procly up` starts it again or it stops. The key follows the same rules as `stale_leases`.
+
 A Worktree lists the Isolated containers Procly runs for it under `containers` when it has some, each with `service`, the compose `project` of the Worktree, the `compose` service and the `port` its health check probes, see [Isolated mode](configuration.md#isolated-mode). The key was added without a change of the schema version, and is left out when the list is empty:
 
 ```json
