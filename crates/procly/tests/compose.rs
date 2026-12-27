@@ -3076,6 +3076,8 @@ fn docker_a_container_on_a_fallback_port_is_reused_in_its_grace_period_once_its_
         return;
     };
     let fixture = fixture("grace_period = \"1m\"\n");
+    // The fallback comes from the Range, which parallel tests must not share.
+    fixture.procly.narrow_range();
     let held = TcpListener::bind(("127.0.0.1", fixture.port)).expect("hold the declared port");
     let up = fixture.procly.procly_in(&fixture.main, &["up", "db"]);
     assert_success(&up);
