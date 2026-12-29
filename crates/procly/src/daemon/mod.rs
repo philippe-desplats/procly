@@ -261,6 +261,7 @@ async fn serve(state: &StateDir, executable: PathBuf) -> anyhow::Result<()> {
         jobs: Arc::default(),
         services: Services::new(
             clock.clone(),
+            Arc::clone(&leases),
             ServiceRecords::new(state.services()),
             OutputFiles::new(state.outputs(), executable.clone()),
         ),

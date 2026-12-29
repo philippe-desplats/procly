@@ -483,17 +483,41 @@ impl Leases {
         Ok(granted)
     }
 
+    /// Drops the Leases of the Repository `repository` that no Service used for `expiry`, as a grant does first, for an
+    /// `up` that may grant none. The document is written only when a Lease was dropped. Blocking: it reads the document
+    /// on the first request.
+    pub(crate) fn sweep(&self, repository: &Path, expiry: Duration, running: Running<'_>) -> Result<(), StoreError> {
+        let now = self.clock.since_epoch();
+        let mut table = self
+            .table
+            .lock()
+            .expect("the lease table mutex is never poisoned, no code panics while holding it");
+        let table = match &mut *table {
+            Some(table) => table,
+            None => table.insert(self.read(now)?),
+        };
+        let mut swept = table.clone();
+        expire(&mut swept, repository, expiry, &(running.0)(), now);
+        if swept.len() != table.len() {
+            self.write(&swept)?;
+            *table = swept;
+        }
+        Ok(())
+    }
+
     /// Dates the Leases of the Service `service` of `worktree` as used now, for a Service that just ended. Leases of
-    /// a Pinned branch are left alone, they never expire. Blocking: it writes the document.
+    /// a Pinned branch are left alone, they never expire. Blocking: it reads the document on the first request and writes
+    /// it.
     pub(crate) fn touch(&self, worktree: &Path, service: &str) -> Result<(), StoreError> {
         let now = self.clock.since_epoch();
         let mut table = self
             .table
             .lock()
             .expect("the lease table mutex is never poisoned, no code panics while holding it");
-        // Read on the grant that started the Service, so only a failed read leaves nothing to date.
-        let Some(table) = &mut *table else {
-            return Ok(());
+        // Not read yet when a previous Daemon started the Service and this one was asked for no Lease since.
+        let table = match &mut *table {
+            Some(table) => table,
+            None => table.insert(self.read(now)?),
         };
         let mut touched = table.clone();
         for (key, granted) in &mut touched {
@@ -828,12 +852,17 @@ impl Leases {
     }
 }
 
-/// Drops the Leases of the Repository of `request` that no Service used for `request.expiry`, after marking the
-/// Leases of the Services of `running` as used at `now`. A Lease of a Pinned branch never expires.
+/// Drops the Leases of the Repository `repository` that no Service used for `expiry`, after marking the Leases of the
+/// Services of `running` as used at `now`. A Lease of a Pinned branch never expires.
 ///
-/// Leases of other Repositories are left to their own settings, they expire on the next request from them.
-fn expire(table: &mut Table, request: &LeaseRequest<'_>, running: &BTreeSet<(PathBuf, String)>, now: Duration) {
-    let repository = &request.topology.git_common_dir;
+/// Leases of other Repositories are left to their own settings, they expire on the next grant or `up` from them.
+fn expire(
+    table: &mut Table,
+    repository: &Path,
+    expiry: Duration,
+    running: &BTreeSet<(PathBuf, String)>,
+    now: Duration,
+) {
     for (key, granted) in table.iter_mut() {
         if let Scope::Worktree(worktree) = &key.scope
             && key.repository == *repository
@@ -845,7 +874,7 @@ fn expire(table: &mut Table, request: &LeaseRequest<'_>, running: &BTreeSet<(Pat
     table.retain(|key, granted| {
         key.repository != *repository
             || matches!(key.scope, Scope::Branch(_))
-            || now.saturating_sub(granted.last_used) < request.expiry
+            || now.saturating_sub(granted.last_used) < expiry
     });
 }
 
@@ -1035,7 +1064,8 @@ fn attempt(
 ) -> Option<Result<Attempted, LeaseError>> {
     let mut running = (request.running.0)();
     let mut table = table.clone();
-    expire(&mut table, request, &running, now);
+    let repository = &request.topology.git_common_dir;
+    expire(&mut table, repository, request.expiry, &running, now);
     if follows_while_counted(&table, request) {
         running.remove(&(request.topology.worktree.path.clone(), request.service.to_owned()));
     }
@@ -2218,9 +2248,11 @@ mod tests {
         let in_use = BTreeSet::from([(PathBuf::from("/src/app-a"), "api".to_owned())]);
         let request = request(&topology, &ports, &declared, &BTreeSet::new);
 
-        expire(&mut table, &request, &in_use, 29 * DAY);
+        let repository = &request.topology.git_common_dir;
+
+        expire(&mut table, repository, request.expiry, &in_use, 29 * DAY);
         assert_eq!(table.len(), 4);
-        expire(&mut table, &request, &in_use, 30 * DAY);
+        expire(&mut table, repository, request.expiry, &in_use, 30 * DAY);
 
         assert_eq!(
             table.keys().cloned().collect::<BTreeSet<_>>(),
@@ -2443,6 +2475,43 @@ mod tests {
             assert_eq!(grant(&mut table, &main, &[("http", declared)], |_| true), [declared]);
             assert_eq!(table.values().next().unwrap().declared_before, before, "{declared}");
         }
+    }
+
+    #[test]
+    fn a_sweep_stores_the_drop_of_the_expired_leases_and_keeps_those_in_use_or_of_another_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, clock) = (directory.path().join("leases.json"), directory.path().join("clock"));
+        let (unused, running) = (topology("/src/app-a", false), topology("/src/app-b", false));
+        let elsewhere = Topology {
+            git_common_dir: PathBuf::from("/src/other/.git"),
+            ..topology("/src/other", true)
+        };
+        let mut table = Table::new();
+        for topology in [&unused, &running, &elsewhere] {
+            grant(&mut table, topology, &[("http", 3000)], |_| true);
+        }
+        for granted in table.values_mut() {
+            granted.last_used = Duration::ZERO;
+        }
+        let stored = || Leases::new(path.clone(), Clock::file(clock.clone()));
+        stored().write(&table).unwrap();
+        std::fs::write(&clock, (30 * DAY).as_millis().to_string()).unwrap();
+        let in_use = || BTreeSet::from([(running.worktree.path.clone(), "web".to_owned())]);
+
+        stored()
+            .sweep(&unused.git_common_dir, 30 * DAY, Running(&in_use))
+            .unwrap();
+
+        let kept: BTreeSet<PathBuf> = stored()
+            .bound_to_worktrees()
+            .unwrap()
+            .into_iter()
+            .map(|lease| lease.worktree)
+            .collect();
+        assert_eq!(
+            kept,
+            BTreeSet::from([running.worktree.path.clone(), elsewhere.worktree.path.clone()])
+        );
     }
 
     #[test]

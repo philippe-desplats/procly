@@ -6,7 +6,7 @@ use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{Procly, assert_success, free_port, git, git_repository, listens, stdout, test_server};
+use common::{Procly, assert_success, days_last_used, free_port, git, git_repository, listens, stdout, test_server};
 use tokio::net::TcpSocket;
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -714,6 +714,37 @@ fn a_lease_counts_as_used_until_its_service_ends() {
     let other = worktree("app-other");
 
     assert_ne!(port_of(&procly.procly_in(&other, &["up", "web"])), leased);
+}
+
+#[test]
+fn the_leases_of_a_service_are_dated_by_the_time_its_down_answers() {
+    let procly = Procly::with_clock();
+    let main = git_repository(procly.scratch(), "app");
+    let config = format!("{}idle = {{ stop = false }}\n", web_declaring(free_port()));
+    write(&main, "procly.toml", &config);
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+
+    procly.advance_clock(Duration::from_hours(29 * 24));
+    assert_success(&procly.procly_in(&main, &["down", "web"]));
+
+    assert_eq!(days_last_used(&procly), [("web".to_owned(), 29)]);
+}
+
+#[test]
+fn the_leases_of_a_service_a_previous_daemon_started_are_dated_by_the_time_its_down_answers() {
+    let procly = Procly::with_clock();
+    let main = git_repository(procly.scratch(), "app");
+    let config = format!("{}idle = {{ stop = false }}\n", web_declaring(free_port()));
+    write(&main, "procly.toml", &config);
+    assert_success(&procly.procly_in(&main, &["up", "web"]));
+    procly.kill_daemon();
+
+    procly.advance_clock(Duration::from_hours(29 * 24));
+    // The first request of the new Daemon, which has granted no Lease yet.
+    let down = procly.procly_in(&main, &["down", "web"]);
+
+    assert!(stdout(&down).contains("web"), "{}", stdout(&down));
+    assert_eq!(days_last_used(&procly), [("web".to_owned(), 29)]);
 }
 
 #[test]

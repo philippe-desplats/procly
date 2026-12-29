@@ -17,6 +17,7 @@ use super::cpu::groups_cpu;
 use super::ended::ServiceRun;
 use super::health::{ALIVE_BEFORE_HEALTHY, HealthCheck};
 use super::idle::{IdleTracker, Sample};
+use super::lease::Leases;
 use super::listeners::listening_ports;
 use super::mismatch::{Expectation, REPORT_GRACE};
 use super::output_file::{self, OutputFiles, Tail};
@@ -125,6 +126,8 @@ fn running_at(table: &HashMap<ServiceKey, Arc<Service>>, key: &ServiceKey) -> Op
 #[derive(Debug)]
 pub(crate) struct Services {
     clock: Clock,
+    /// Dated again when a Service ends, so that one which ran longer than the expiry keeps them.
+    leases: Arc<Leases>,
     records: Arc<ServiceRecords>,
     outputs: OutputFiles,
     table: Mutex<HashMap<ServiceKey, Arc<Service>>>,
@@ -210,9 +213,10 @@ enum ServiceState {
 }
 
 impl Services {
-    pub(crate) fn new(clock: Clock, records: ServiceRecords, outputs: OutputFiles) -> Self {
+    pub(crate) fn new(clock: Clock, leases: Arc<Leases>, records: ServiceRecords, outputs: OutputFiles) -> Self {
         Self {
             clock,
+            leases,
             records: Arc::new(records),
             outputs,
             table: Mutex::default(),
@@ -285,6 +289,7 @@ impl Services {
         let service = spawn(
             spec()?,
             self.clock.clone(),
+            Arc::clone(&self.leases),
             Arc::clone(&self.records),
             self.outputs.clone(),
         )?;
@@ -576,6 +581,7 @@ impl Services {
             record,
             tail,
             self.clock.clone(),
+            Arc::clone(&self.leases),
             Arc::clone(&self.records),
         ));
     }
@@ -784,6 +790,7 @@ struct Process {
 fn spawn(
     spec: ServiceSpec,
     clock: Clock,
+    leases: Arc<Leases>,
     records: Arc<ServiceRecords>,
     outputs: OutputFiles,
 ) -> Result<Arc<Service>, ServiceError> {
@@ -807,7 +814,15 @@ fn spawn(
         tree,
         unproven: tokio::sync::Mutex::default(),
     });
-    tokio::spawn(supervise(Arc::clone(&service), spec, clock, records, outputs, process));
+    tokio::spawn(supervise(
+        Arc::clone(&service),
+        spec,
+        clock,
+        leases,
+        records,
+        outputs,
+        process,
+    ));
     Ok(service)
 }
 
@@ -852,12 +867,32 @@ async fn record_restart(records: &Arc<ServiceRecords>, spec: &ServiceSpec, proce
     let _ = tokio::task::spawn_blocking(move || record_run(&records, record, pgid, &tree)).await;
 }
 
-/// Ends the Service with `end`, once it is no longer recorded, so that a Daemon starting right after never finds a
-/// Service that ended.
-async fn finish(service: &Service, records: &Arc<ServiceRecords>, topology: &Topology, name: &str, end: ServiceEnd) {
-    let (records, worktree, name) = (Arc::clone(records), topology.worktree.path.clone(), name.to_owned());
-    // Writing the document syncs it to disk, which must not park a runtime worker.
-    let _ = tokio::task::spawn_blocking(move || records.remove(worktree, name)).await;
+/// Ends the Service with `end`, once its Leases are dated as used until now and it is no longer recorded, so that no
+/// request made after its end finds Leases that look unused since its start, and a Daemon starting right after never
+/// finds a Service that ended. A Group holds the Leases of the Services it covers.
+async fn finish(
+    service: &Service,
+    leases: &Arc<Leases>,
+    records: &Arc<ServiceRecords>,
+    topology: &Topology,
+    name: &str,
+    end: ServiceEnd,
+) {
+    let (leases, records) = (Arc::clone(leases), Arc::clone(records));
+    let (worktree, name, covers) = (topology.worktree.path.clone(), name.to_owned(), service.covers.clone());
+    // Writing the documents syncs them to disk, which must not park a runtime worker.
+    let _ = tokio::task::spawn_blocking(move || {
+        let holders = if covers.is_empty() {
+            std::slice::from_ref(&name)
+        } else {
+            &covers
+        };
+        if let Err(error) = holders.iter().try_for_each(|holder| leases.touch(&worktree, holder)) {
+            eprintln!("cannot date the Leases of a service that ended: {error:#}");
+        }
+        records.remove(worktree, name);
+    })
+    .await;
     service.state.send_replace(ServiceState::Ended(end));
 }
 
@@ -968,6 +1003,7 @@ async fn supervise(
     service: Arc<Service>,
     spec: ServiceSpec,
     clock: Clock,
+    leases: Arc<Leases>,
     records: Arc<ServiceRecords>,
     outputs: OutputFiles,
     first: Process,
@@ -1022,7 +1058,7 @@ async fn supervise(
 
         let crashed = exited_by_itself && !service.is_stopping();
         if !(crashed && ever_healthy && spec.restart.attempts > 0) {
-            finish(&service, &records, &spec.topology, &spec.name, ended).await;
+            finish(&service, &leases, &records, &spec.topology, &spec.name, ended).await;
             return;
         }
         if healthy && clock.now().saturating_sub(started) >= STABLE_RUN {
@@ -1041,7 +1077,7 @@ async fn supervise(
                 let end = ServiceEnd::Failed {
                     restarts: spec.restart.attempts,
                 };
-                finish(&service, &records, &spec.topology, &spec.name, end).await;
+                finish(&service, &leases, &records, &spec.topology, &spec.name, end).await;
                 return;
             }
             let delay = spec.restart.delay_before(restarts);
@@ -1059,7 +1095,7 @@ async fn supervise(
                     .borrow()
                     .clone()
                     .expect("the stop was requested, which is what ended the wait");
-                finish(&service, &records, &spec.topology, &spec.name, end).await;
+                finish(&service, &leases, &records, &spec.topology, &spec.name, end).await;
                 return;
             }
             match launch(&spec, &service.output, &outputs, &service.tree) {
@@ -1113,6 +1149,7 @@ async fn supervise_reattached(
     record: ServiceRecord,
     tail: Option<Tail>,
     clock: Clock,
+    leases: Arc<Leases>,
     records: Arc<ServiceRecords>,
 ) {
     let pgid = Pid::from_raw(record.pgid);
@@ -1162,7 +1199,7 @@ async fn supervise_reattached(
     if let Some(tail) = tail {
         tail.finish().await;
     }
-    finish(&service, &records, &record.topology(), &record.service, end).await;
+    finish(&service, &leases, &records, &record.topology(), &record.service, end).await;
 }
 
 /// What a Service found running after a restart of the Daemon does about its Lease.
