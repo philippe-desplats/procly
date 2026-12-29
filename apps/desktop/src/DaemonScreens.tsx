@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { APP_VERSION } from "./app-version";
 import { BrandMark } from "./BrandMark";
@@ -215,8 +215,9 @@ function useEnterOnNothing(act: () => void): void {
 function DaemonNotRunning({ store, doctor }: { store: DaemonStore; doctor: DoctorStore }) {
   const start = useAction(() => store.startDaemon());
   const button = useRef<HTMLButtonElement>(null);
-  // The button takes the focus when the screen opens, and again once a start ended, since it was disabled meanwhile.
-  useEffect(() => {
+  // The button takes the focus when the screen opens, and again once a start ended, since it was disabled meanwhile. In
+  // a layout effect, so that the screen never shows the end of a start before the button has the focus back.
+  useLayoutEffect(() => {
     if (!start.pending) {
       button.current?.focus();
     }
