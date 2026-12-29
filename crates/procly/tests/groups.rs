@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{
-    Procly, assert_success, eventually, free_port, git_repository, json_succeeded, listens, stderr, stdout, test_server,
+    Procly, assert_success, days_last_used, eventually, free_port, git_repository, json_succeeded, listens, stderr,
+    stdout, test_server,
 };
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -1011,6 +1012,34 @@ fn the_leases_of_the_services_a_group_covers_are_dated_again_once_it_ends() {
     assert_ne!(
         port_of(&procly.procly_in(&worktree_with(&main, "app-other", &config), &["up", "web"])),
         leased
+    );
+}
+
+#[test]
+fn the_leases_of_the_services_a_group_of_a_previous_daemon_covers_are_dated_by_the_time_its_down_answers() {
+    let procly = Procly::with_clock();
+    let main = git_repository(procly.scratch(), "app");
+    let config = format!(
+        "[services.web]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {web} }}\n\
+         [services.api]\nrun = '{server} --port {{ports.http}}'\nports = {{ http = {api} }}\n\
+         [services.dev]\ncovers = ['web', 'api']\n\
+         run = '{server} --port $PORT_WEB_HTTP & exec {server} --port $PORT_API_HTTP'\nidle = {{ stop = false }}\n",
+        web = free_port(),
+        api = free_port(),
+        server = test_server().display()
+    );
+    write(&main, "procly.toml", &config);
+    assert_success(&procly.procly_in(&main, &["up", "dev"]));
+    procly.kill_daemon();
+
+    procly.advance_clock(Duration::from_hours(29 * 24));
+    // The first request of the new Daemon, which has granted no Lease yet.
+    let down = procly.procly_in(&main, &["down", "dev"]);
+
+    assert!(stdout(&down).contains("dev"), "{}", stdout(&down));
+    assert_eq!(
+        days_last_used(&procly),
+        [("api".to_owned(), 29), ("web".to_owned(), 29)]
     );
 }
 

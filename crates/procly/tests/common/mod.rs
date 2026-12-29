@@ -668,6 +668,25 @@ pub fn require_docker() -> Option<DockerTurn> {
     }
 }
 
+/// The Service of each Lease of the document in the state directory of `procly`, with the day it was last used on, on
+/// the test clock, in the order of the names.
+pub fn days_last_used(procly: &Procly) -> Vec<(String, u64)> {
+    let text = std::fs::read_to_string(procly.state_dir().join("leases.json")).expect("read the Leases");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("a JSON document");
+    let mut days: Vec<(String, u64)> = document["leases"]
+        .as_array()
+        .expect("the Leases")
+        .iter()
+        .map(|lease| {
+            let last_used = lease["last_used_ms"].as_u64().expect("a reading of the clock");
+            let service = lease["service"].as_str().expect("the name of a Service");
+            (service.to_owned(), last_used / (24 * 3600 * 1000))
+        })
+        .collect();
+    days.sort();
+    days
+}
+
 /// The one JSON document `output` holds on stdout, which must end with a newline and carry nothing else.
 pub fn json_document(output: &Output) -> serde_json::Value {
     let text = stdout(output);

@@ -6,7 +6,7 @@ use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{Procly, assert_success, free_port, git, git_repository, listens, stdout, test_server};
+use common::{Procly, assert_success, days_last_used, free_port, git, git_repository, listens, stdout, test_server};
 use tokio::net::TcpSocket;
 
 /// Writes `content` to `name` at the root of the Worktree `dir`.
@@ -716,18 +716,6 @@ fn a_lease_counts_as_used_until_its_service_ends() {
     assert_ne!(port_of(&procly.procly_in(&other, &["up", "web"])), leased);
 }
 
-/// The day each Lease of the document in the state directory of `procly` was last used on, on the test clock.
-fn days_last_used(procly: &Procly) -> Vec<u64> {
-    let text = std::fs::read_to_string(procly.state_dir().join("leases.json")).expect("read the Leases");
-    let document: serde_json::Value = serde_json::from_str(&text).expect("a JSON document");
-    document["leases"]
-        .as_array()
-        .expect("the Leases")
-        .iter()
-        .map(|lease| lease["last_used_ms"].as_u64().expect("a reading of the clock") / (24 * 3600 * 1000))
-        .collect()
-}
-
 #[test]
 fn the_leases_of_a_service_are_dated_by_the_time_its_down_answers() {
     let procly = Procly::with_clock();
@@ -739,7 +727,7 @@ fn the_leases_of_a_service_are_dated_by_the_time_its_down_answers() {
     procly.advance_clock(Duration::from_hours(29 * 24));
     assert_success(&procly.procly_in(&main, &["down", "web"]));
 
-    assert_eq!(days_last_used(&procly), [29]);
+    assert_eq!(days_last_used(&procly), [("web".to_owned(), 29)]);
 }
 
 #[test]
@@ -756,7 +744,7 @@ fn the_leases_of_a_service_a_previous_daemon_started_are_dated_by_the_time_its_d
     let down = procly.procly_in(&main, &["down", "web"]);
 
     assert!(stdout(&down).contains("web"), "{}", stdout(&down));
-    assert_eq!(days_last_used(&procly), [29]);
+    assert_eq!(days_last_used(&procly), [("web".to_owned(), 29)]);
 }
 
 #[test]
