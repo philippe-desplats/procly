@@ -277,6 +277,8 @@ pub(super) async fn up(
         let (registry, scope, order) = (Arc::clone(registry), scope.clone(), order.clone());
         // Reading the Leases and probing their ports is blocking.
         blocking(START_FAILED, move || {
+            // Here rather than left to the grants of the starts, since a Service found running is granted nothing.
+            environment::sweep(&registry, &scope.topology, &scope.config)?;
             // A Compose service is judged when its container starts, a running one keeps its ports.
             let judged: Vec<String> = order
                 .into_iter()
@@ -904,9 +906,8 @@ fn start_service(
             None => Relation::Alone,
         },
     };
-    // Dated again once it ends, so that a Service which ran longer than the expiry keeps its Leases. A Group holds
-    // the Leases of the Services it covers.
-    let touched = match relation {
+    // The Services whose Leases it holds: a Group holds those of the Services it covers.
+    let holders = match relation {
         Relation::Group { covers } => covers.to_vec(),
         Relation::Covered { .. } | Relation::Alone => vec![name.to_owned()],
     };
@@ -914,7 +915,7 @@ fn start_service(
     // as stopped, until the start is recorded or has failed, when the hold is dropped.
     let mut hold = None;
     let start = registry.services.start::<anyhow::Error>(&worktree, name, relation, || {
-        hold = Some(registry.being_started.hold(&worktree, &touched));
+        hold = Some(registry.being_started.hold(&worktree, &holders));
         let spec = service_spec(registry, scope, name, env)?;
         starting::gate(name);
         Ok(spec)
@@ -936,7 +937,6 @@ fn start_service(
             });
         }
         Start::Ready {
-            ref service,
             outcome: StartOutcome::Started,
             ..
         } => {
@@ -949,19 +949,6 @@ fn start_service(
             };
             let runs = |other: &str| registry.services.runs(&worktree, other);
             registry.ended.started(&worktree, &started, runs);
-            let (registry, service) = (Arc::clone(registry), Arc::clone(service));
-            tokio::spawn(async move {
-                service.ended().await;
-                let touched = tokio::task::spawn_blocking(move || {
-                    touched
-                        .iter()
-                        .try_for_each(|name| registry.leases.touch(&worktree, name))
-                })
-                .await;
-                if let Ok(Err(error)) = touched {
-                    eprintln!("cannot date the Leases of a service that ended: {error:#}");
-                }
-            });
         }
         Start::Ready { .. } | Start::Stopping(_) => {}
     }

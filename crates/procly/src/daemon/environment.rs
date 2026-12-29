@@ -556,6 +556,18 @@ fn grant(
     Ok(granted)
 }
 
+/// Drops the Leases of the Repository of `topology` that expired, and their Portless aliases with them as [`grant`]
+/// does, for an `up` whose Services all run already: it grants nothing, and would leave them. Blocking.
+pub(super) fn sweep(registry: &Registry, topology: &Topology, config: &Config) -> Result<(), StoreError> {
+    registry.leases.sweep(
+        &topology.git_common_dir,
+        config.settings.lease_expiry,
+        Running(&|| registry.running()),
+    )?;
+    registry.portless.prune_if_idle(&registry.leases);
+    Ok(())
+}
+
 /// The Leases of the Service, by Port name, granted as [`injected`] grants them.
 pub(super) fn leases(
     service: &DeclaredService<'_>,

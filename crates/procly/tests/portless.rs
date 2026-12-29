@@ -498,6 +498,33 @@ fn an_expired_lease_loses_its_alias() {
 }
 
 #[test]
+fn an_up_that_reuses_its_service_removes_the_alias_of_an_expired_lease_and_keeps_its_own() {
+    let machine = Machine::with_clock();
+    let main = machine.repository(ON);
+    // Never stopped for being idle, so that the clock jumps by days while it runs and the last `up` is a Reuse.
+    let kept_running = format!("{ON}idle_stop = false\n");
+    write_config(&main, &kept_running);
+    let login = git_worktree_add(&main, "app-login");
+    write_config(&login, ON);
+    let in_login = port_of(&machine.run(&login, &["up", "web"]));
+    assert_success(&machine.run(&login, &["down", "web"]));
+    let in_main = port_of(&machine.run(&main, &["up", "web"]));
+
+    // Past the expiry of both Leases, had the Service of the Main worktree not run all along.
+    machine.procly.advance_clock(Duration::from_hours(31 * 24));
+    let reused = machine.run(&main, &["up", "web"]);
+
+    assert!(stdout(&reused).contains("reused"), "{}", stdout(&reused));
+    assert_eq!(port_of(&reused), in_main);
+    machine.assert_calls(&[
+        format!("alias app-login.web {in_login}"),
+        format!("alias web {in_main}"),
+        "alias --remove app-login.web".to_owned(),
+        format!("alias web {in_main}"),
+    ]);
+}
+
+#[test]
 fn gc_apply_removes_the_alias_of_the_orphan_leases_it_deletes() {
     let machine = Machine::new();
     let main = machine.repository(ON);
