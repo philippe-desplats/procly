@@ -9,7 +9,7 @@ use procly_client::protocol::{DecodeError, Response};
 use crate::daemon::CommandError;
 use crate::poller::Answer;
 
-/// The mark, 36 px tall, as `scripts/export-glyphs.ts` draws it from `glyphs/mark.svg`.
+/// The mark, 36 px tall in an image of 44 px, as `scripts/export-glyphs.ts` draws it from `glyphs/mark.svg`.
 const MARK_PNG: &[u8] = include_bytes!("../icons/tray-mark.png");
 
 /// The mark with a bite and a dot, from `glyphs/mark-needs-you.svg`.

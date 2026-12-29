@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { Resvg } from "@resvg/resvg-js";
 import { describe, expect, it } from "vitest";
 
 import { exportGlyphs, GLYPHS, ICONS } from "./export-glyphs";
@@ -23,9 +24,24 @@ async function header(path: string): Promise<{ png: boolean; width: number; heig
   };
 }
 
+/** The first and the last row of a PNG that draw anything, counted from the top. */
+async function drawnRows(path: string): Promise<[number, number]> {
+  const { width, height } = await header(path);
+  const href = `data:image/png;base64,${(await readFile(path)).toString("base64")}`;
+  const { pixels } = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><image width="${width}" height="${height}" href="${href}"/></svg>`,
+  ).render();
+  const drawn = Array.from({ length: height }, (_, row) => row).filter((row) =>
+    pixels
+      .subarray(row * width * 4, (row + 1) * width * 4)
+      .some((channel, index) => index % 4 === 3 && channel > 0),
+  );
+  return [drawn[0] ?? -1, drawn.at(-1) ?? -1];
+}
+
 describe("the glyph export script", () => {
   it(
-    "draws the 3 template PNGs of the tray from the SVG sources, each 36 px tall",
+    "draws the 3 template PNGs of the tray from the SVG sources, each 44 px tall",
     async () => {
       const out = await mkdtemp(join(tmpdir(), "procly-glyphs-"));
 
@@ -38,12 +54,27 @@ describe("the glyph export script", () => {
       ]);
       const sizes = await Promise.all(written.slice(0, 3).map(header));
       expect(sizes.map((size) => size.png)).toEqual([true, true, true]);
-      expect(sizes.map((size) => size.height)).toEqual([36, 36, 36]);
+      expect(sizes.map((size) => size.height)).toEqual([44, 44, 44]);
       // The mark and its outline are 12 units wide on a 3 px grid, the bite widens the mark to 13.85 units.
       expect(sizes[0]?.width).toBe(36);
       expect(sizes[1]?.width).toBeGreaterThanOrEqual(41);
       expect(sizes[1]?.width).toBeLessThanOrEqual(42);
       expect(sizes[2]?.width).toBe(36);
+    },
+    EXPORT_TIMEOUT_MS,
+  );
+
+  it(
+    "draws each template glyph 36 px tall between 2 margins of 4 px, so that macOS shows it 18 pt tall",
+    async () => {
+      const out = await mkdtemp(join(tmpdir(), "procly-glyphs-"));
+
+      const written = await exportGlyphs(GLYPHS, out);
+
+      const shipped = written.slice(0, 3).map((path) => join(fileURLToPath(ICONS), basename(path)));
+      for (const path of [...written.slice(0, 3), ...shipped]) {
+        expect(await drawnRows(path)).toEqual([4, 39]);
+      }
     },
     EXPORT_TIMEOUT_MS,
   );
