@@ -1,6 +1,0 @@
-[advisories]
-# RUSTSEC-2026-0724, zbus: a message with an unknown header field can cut a program off from D-Bus.
-# zbus 6 is patched (6.9.0). zbus 5.19.0 stays, pulled by tauri-plugin-notification 2.8 and tauri-plugin-opener 2.7,
-# with no patched 5.x release and no stable plugin release on zbus 6 yet. Only the Linux desktop app talks to D-Bus,
-# and the effect is a denial of service of that app. Remove this entry once both plugins move to zbus 6.
-ignore = ["RUSTSEC-2026-0724"]
